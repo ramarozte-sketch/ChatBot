@@ -5,9 +5,11 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
-/** Guarda definicoes, projetos, memoria, prompts e conversas no telemovel. */
+/** Guarda definicoes, projetos, memoria, prompts, imagens e conversas no telemovel. */
 class Store(context: Context) {
     private val chatsDir = File(context.filesDir, "chats").apply { mkdirs() }
+    val imagesDir = File(context.filesDir, "imagens").apply { mkdirs() }
+    private val imagesFile = File(context.filesDir, "imagens.json")
     private val projectsFile = File(context.filesDir, "projects.json")
     private val memoryFile = File(context.filesDir, "memory.json")
     private val promptsFile = File(context.filesDir, "prompts.json")
@@ -15,12 +17,13 @@ class Store(context: Context) {
 
     // ---------- Definicoes ----------
     fun loadSettings(): Settings = Settings(
-        baseUrl = prefs.getString("baseUrl", "") ?: "",
-        apiKey = prefs.getString("apiKey", "") ?: "",
+        baseUrl = str("baseUrl"),
+        remoteUrl = str("remoteUrl"),
+        apiKey = str("apiKey"),
         serverType = enumOr(prefs.getString("serverType", null), ServerType.OPEN_WEBUI),
-        defaultModel = prefs.getString("defaultModel", "") ?: "",
+        defaultModel = str("defaultModel"),
         temperature = prefs.getFloat("temperature", 0.6f),
-        globalInstructions = prefs.getString("globalInstructions", "") ?: "",
+        globalInstructions = str("globalInstructions"),
         theme = enumOr(prefs.getString("theme", null), ThemeMode.SYSTEM),
         style = enumOr(prefs.getString("style", null), ResponseStyle.NORMAL),
         thinking = prefs.getBoolean("thinking", true),
@@ -28,11 +31,31 @@ class Store(context: Context) {
         autoReadLinks = prefs.getBoolean("autoReadLinks", true),
         memoryEnabled = prefs.getBoolean("memoryEnabled", true),
         speechRate = prefs.getFloat("speechRate", 1.0f),
+        autoTitles = prefs.getBoolean("autoTitles", true),
+        followups = prefs.getBoolean("followups", true),
+        notifications = prefs.getBoolean("notifications", true),
+        syncOpenWebUI = prefs.getBoolean("syncOpenWebUI", false),
+        cloudUrl = str("cloudUrl"),
+        cloudKey = str("cloudKey"),
+        cloudModel = str("cloudModel"),
+        githubToken = str("githubToken"),
+        githubRepo = str("githubRepo"),
+        imageEngine = enumOr(prefs.getString("imageEngine", null), ImageEngine.LOCAL),
+        comfyUrl = str("comfyUrl"),
+        imageCheckpoint = str("imageCheckpoint"),
+        pollinationsKey = str("pollinationsKey"),
+        connectorsEnabled = prefs.getBoolean("connectorsEnabled", false),
+        connectorsUrl = str("connectorsUrl"),
+        connectorsKey = str("connectorsKey"),
+        confirmActions = prefs.getBoolean("confirmActions", true),
     )
+
+    private fun str(key: String): String = prefs.getString(key, "") ?: ""
 
     fun saveSettings(s: Settings) {
         prefs.edit()
             .putString("baseUrl", s.baseUrl.trim())
+            .putString("remoteUrl", s.remoteUrl.trim())
             .putString("apiKey", s.apiKey.trim())
             .putString("serverType", s.serverType.name)
             .putString("defaultModel", s.defaultModel)
@@ -45,6 +68,23 @@ class Store(context: Context) {
             .putBoolean("autoReadLinks", s.autoReadLinks)
             .putBoolean("memoryEnabled", s.memoryEnabled)
             .putFloat("speechRate", s.speechRate)
+            .putBoolean("autoTitles", s.autoTitles)
+            .putBoolean("followups", s.followups)
+            .putBoolean("notifications", s.notifications)
+            .putBoolean("syncOpenWebUI", s.syncOpenWebUI)
+            .putString("cloudUrl", s.cloudUrl.trim())
+            .putString("cloudKey", s.cloudKey.trim())
+            .putString("cloudModel", s.cloudModel.trim())
+            .putString("githubToken", s.githubToken.trim())
+            .putString("githubRepo", s.githubRepo.trim())
+            .putString("imageEngine", s.imageEngine.name)
+            .putString("comfyUrl", s.comfyUrl.trim())
+            .putString("imageCheckpoint", s.imageCheckpoint.trim())
+            .putString("pollinationsKey", s.pollinationsKey.trim())
+            .putBoolean("connectorsEnabled", s.connectorsEnabled)
+            .putString("connectorsUrl", s.connectorsUrl.trim())
+            .putString("connectorsKey", s.connectorsKey.trim())
+            .putBoolean("confirmActions", s.confirmActions)
             .apply()
     }
 
@@ -127,6 +167,42 @@ class Store(context: Context) {
         promptsFile.writeText(arr.toString())
     }
 
+    // ---------- Imagens ----------
+    fun loadImages(): List<GeneratedImage> = runCatching {
+        val arr = JSONArray(imagesFile.readText())
+        (0 until arr.length()).map {
+            val o = arr.getJSONObject(it)
+            GeneratedImage(
+                id = o.getString("id"),
+                file = o.getString("file"),
+                prompt = o.optString("prompt", ""),
+                engine = o.optString("engine", ""),
+                width = o.optInt("width", 0),
+                height = o.optInt("height", 0),
+                seed = o.optLong("seed", 0L),
+                createdAt = o.optLong("createdAt", 0L),
+            )
+        }.filter { File(imagesDir, it.file).exists() }
+    }.getOrDefault(emptyList())
+
+    fun saveImages(list: List<GeneratedImage>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject()
+                    .put("id", it.id)
+                    .put("file", it.file)
+                    .put("prompt", it.prompt)
+                    .put("engine", it.engine)
+                    .put("width", it.width)
+                    .put("height", it.height)
+                    .put("seed", it.seed)
+                    .put("createdAt", it.createdAt)
+            )
+        }
+        imagesFile.writeText(arr.toString())
+    }
+
     // ---------- JSON ----------
     private fun convToJson(c: Conversation): JSONObject = JSONObject()
         .put("id", c.id)
@@ -135,10 +211,14 @@ class Store(context: Context) {
         .put("model", c.model)
         .put("pinned", c.pinned)
         .put("updatedAt", c.updatedAt)
+        .put("titled", c.titled)
+        .put("remoteId", c.remoteId ?: JSONObject.NULL)
+        .put("followups", JSONArray().apply { c.followups.forEach { put(it) } })
         .put("messages", JSONArray().apply { c.messages.forEach { put(msgToJson(it)) } })
 
     private fun convFromJson(o: JSONObject): Conversation {
         val arr = o.optJSONArray("messages") ?: JSONArray()
+        val fu = o.optJSONArray("followups") ?: JSONArray()
         return Conversation(
             id = o.getString("id"),
             title = o.optString("title", "Conversa"),
@@ -146,9 +226,31 @@ class Store(context: Context) {
             model = o.optString("model", ""),
             pinned = o.optBoolean("pinned", false),
             updatedAt = o.optLong("updatedAt", 0L),
+            titled = o.optBoolean("titled", false),
+            remoteId = if (o.isNull("remoteId")) null else o.optString("remoteId").ifBlank { null },
+            followups = (0 until fu.length()).map { fu.getString(it) },
             messages = (0 until arr.length()).map { msgFromJson(arr.getJSONObject(it)) },
         )
     }
+
+    private fun altToJson(a: Alt): JSONObject = JSONObject()
+        .put("content", a.content)
+        .put("thinking", a.thinking)
+        .put("model", a.model)
+        .put("durationMs", a.durationMs)
+        .put("tokens", a.tokens)
+        .put("tokensEstimated", a.tokensEstimated)
+        .put("error", a.error)
+
+    private fun altFromJson(o: JSONObject): Alt = Alt(
+        content = o.optString("content", ""),
+        thinking = o.optString("thinking", ""),
+        model = o.optString("model", ""),
+        durationMs = o.optLong("durationMs", 0L),
+        tokens = o.optInt("tokens", 0),
+        tokensEstimated = o.optBoolean("tokensEstimated", true),
+        error = o.optBoolean("error", false),
+    )
 
     private fun msgToJson(m: Message): JSONObject = JSONObject()
         .put("id", m.id)
@@ -162,6 +264,13 @@ class Store(context: Context) {
         .put("durationMs", m.durationMs)
         .put("tokens", m.tokens)
         .put("tokensEstimated", m.tokensEstimated)
+        .put("shown", m.shown)
+        .put("versions", JSONArray().apply { m.versions.forEach { put(altToJson(it)) } })
+        .put("toolUses", JSONArray().apply {
+            m.toolUses.forEach {
+                put(JSONObject().put("name", it.name).put("args", it.args).put("result", it.result).put("ok", it.ok))
+            }
+        })
         .put("sources", JSONArray().apply {
             m.sources.forEach { put(JSONObject().put("title", it.title).put("url", it.url)) }
         })
@@ -180,7 +289,13 @@ class Store(context: Context) {
     private fun msgFromJson(o: JSONObject): Message {
         val arr = o.optJSONArray("attachments") ?: JSONArray()
         val src = o.optJSONArray("sources") ?: JSONArray()
+        val ver = o.optJSONArray("versions") ?: JSONArray()
+        val tu = o.optJSONArray("toolUses") ?: JSONArray()
         return Message(
+            toolUses = (0 until tu.length()).map {
+                val t = tu.getJSONObject(it)
+                ToolUse(t.optString("name"), t.optString("args"), t.optString("result"), t.optBoolean("ok", true))
+            },
             id = o.optString("id", newId()),
             role = o.optString("role", "user"),
             content = o.optString("content", ""),
@@ -192,6 +307,8 @@ class Store(context: Context) {
             durationMs = o.optLong("durationMs", 0L),
             tokens = o.optInt("tokens", 0),
             tokensEstimated = o.optBoolean("tokensEstimated", true),
+            shown = o.optInt("shown", -1),
+            versions = (0 until ver.length()).map { altFromJson(ver.getJSONObject(it)) },
             sources = (0 until src.length()).map {
                 val s = src.getJSONObject(it)
                 Source(s.optString("title", ""), s.optString("url", ""))

@@ -1,17 +1,22 @@
 package pt.rui.chatlocal.ui
 
 import android.app.Application
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
 import android.provider.OpenableColumns
 import android.util.Base64
 import androidx.core.content.FileProvider
-import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
@@ -24,25 +29,50 @@ import kotlinx.coroutines.withContext
 import okhttp3.Call
 import org.json.JSONArray
 import org.json.JSONObject
+import pt.rui.chatlocal.ChatLocalApp
+import pt.rui.chatlocal.GenerationService
+import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
+import pt.rui.chatlocal.data.CLOUD_PREFIX
 import pt.rui.chatlocal.data.Conversation
+import pt.rui.chatlocal.data.GeneratedImage
+import pt.rui.chatlocal.data.ImageEngine
 import pt.rui.chatlocal.data.Message
 import pt.rui.chatlocal.data.Project
 import pt.rui.chatlocal.data.ProjectFile
 import pt.rui.chatlocal.data.SavedPrompt
+import pt.rui.chatlocal.data.ServerType
 import pt.rui.chatlocal.data.Settings
 import pt.rui.chatlocal.data.Source
 import pt.rui.chatlocal.data.Store
+import pt.rui.chatlocal.data.ToolUse
 import pt.rui.chatlocal.net.ApiClient
+import pt.rui.chatlocal.net.Endpoint
+import pt.rui.chatlocal.net.GhEntry
+import pt.rui.chatlocal.net.GhRepo
+import pt.rui.chatlocal.net.GitHubClient
+import pt.rui.chatlocal.net.ImageClient
+import pt.rui.chatlocal.net.McpClient
+import pt.rui.chatlocal.net.McpTool
+import pt.rui.chatlocal.net.RemoteChat
 import pt.rui.chatlocal.net.Speaker
 import pt.rui.chatlocal.net.WebTools
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
+import java.net.ConnectException
+import java.net.NoRouteToHostException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.random.Random
 
 enum class VoiceState { OFF, LISTENING, PAUSED, THINKING, SPEAKING }
+
+/** Pedido de confirmacao antes de um conector fazer uma acao. */
+data class ToolConfirm(val title: String, val details: String)
 
 data class UiState(
     val conversations: List<Conversation> = emptyList(),
@@ -58,6 +88,7 @@ data class UiState(
     val addingAttachment: Boolean = false,
     val loadingModels: Boolean = false,
     val modelsError: String? = null,
+    val connection: String? = null,
     val toast: String? = null,
     val memory: List<String> = emptyList(),
     val prompts: List<SavedPrompt> = emptyList(),
@@ -66,15 +97,38 @@ data class UiState(
     val listenTick: Int = 0,
     val voiceInfo: String? = null,
     val speakingId: String? = null,
+    val pendingAction: String? = null,
+    // Sincronizacao com o portatil
+    val remoteChats: List<RemoteChat> = emptyList(),
+    val remoteLoading: Boolean = false,
+    // Imagens
+    val images: List<GeneratedImage> = emptyList(),
+    val imageBusy: Boolean = false,
+    val imageStatus: String? = null,
+    val imageError: String? = null,
+    val imagePrompt: String = "",
+    // Conectores
+    val confirm: ToolConfirm? = null,
 ) {
     val activeProject: Project?
         get() = (current?.projectId ?: pendingProjectId)?.let { id -> projects.firstOrNull { it.id == id } }
 }
 
-class ChatViewModel(app: Application) : AndroidViewModel(app) {
+/**
+ * "Cerebro" da app. Vive na aplicacao (nao no ecra), por isso as respostas continuam
+ * quando sais da app; o servico em primeiro plano impede o Android de a fechar.
+ */
+class ChatViewModel(private val app: Application) {
+    private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val store = Store(app)
     private val api = ApiClient()
     private val web = WebTools()
+    private val github = GitHubClient()
+    private val imageApi = ImageClient()
+    private val mcp = McpClient()
+    private var toolsCache: List<McpTool>? = null
+    private var toolsCacheKey = ""
+    private var confirmDeferred: CompletableDeferred<Boolean>? = null
     private val speaker = Speaker(app)
 
     private val _ui = MutableStateFlow(UiState())
@@ -83,6 +137,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private var job: Job? = null
     private var call: Call? = null
     private var silentCount = 0
+    private var activeBase: String = ""
 
     init {
         val s = store.loadSettings()
@@ -93,32 +148,67 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             projects = store.loadProjects(),
             memory = store.loadMemory(),
             prompts = store.loadPrompts(),
+            images = store.loadImages(),
             selectedModel = s.defaultModel,
         )
-        if (s.isConfigured) refreshModels()
+        if (s.isConfigured || s.hasCloud) refreshModels()
     }
 
     fun consumeToast() = _ui.update { it.copy(toast = null) }
     fun toast(msg: String) = _ui.update { it.copy(toast = msg) }
     private fun setStatus(s: String?) = _ui.update { it.copy(status = s) }
 
-    // ---------------- Modelos e definicoes ----------------
+    fun setPendingAction(a: String?) = _ui.update { it.copy(pendingAction = a) }
+    fun consumeAction() = _ui.update { it.copy(pendingAction = null) }
+
+    // ---------------- Ligacao: casa / fora / nuvem ----------------
+    private fun localEndpoint(): Endpoint {
+        val s = _ui.value.settings
+        return Endpoint.local(s, activeBase.ifBlank { s.baseUrl })
+    }
+
+    /** Experimenta o endereco de casa e depois o de fora; fica com o primeiro que responde. */
+    private suspend fun resolveLocal(): Pair<Endpoint, List<String>>? {
+        val s = _ui.value.settings
+        val candidates = listOf(s.baseUrl to "Casa", s.remoteUrl to "Fora").filter { it.first.isNotBlank() }
+        var lastError: Exception? = null
+        for ((url, label) in candidates) {
+            val ep = Endpoint.local(s, url)
+            try {
+                val list = api.listModels(ep, fast = true)
+                activeBase = url
+                _ui.update { it.copy(connection = if (candidates.size > 1) label else null) }
+                return ep to list
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                lastError = e
+            }
+        }
+        val err = lastError
+        if (err != null) _ui.update { it.copy(modelsError = err.message ?: err.toString(), connection = null) }
+        return null
+    }
+
     fun refreshModels() {
         val s = _ui.value.settings
-        if (!s.isConfigured) return
+        if (!s.isConfigured && !s.hasCloud) return
         _ui.update { it.copy(loadingModels = true, modelsError = null) }
         viewModelScope.launch {
-            try {
-                val list = api.listModels(s)
-                _ui.update { st ->
-                    val keep = st.selectedModel.takeIf { it in list }
-                        ?: s.defaultModel.takeIf { it in list }
-                        ?: list.firstOrNull { it.startsWith("qwen3.6") }
-                        ?: list.firstOrNull().orEmpty()
-                    st.copy(models = list, selectedModel = keep, loadingModels = false)
-                }
-            } catch (e: Exception) {
-                _ui.update { it.copy(loadingModels = false, modelsError = e.message ?: e.toString()) }
+            val local = if (s.isConfigured) resolveLocal()?.second.orEmpty() else emptyList()
+            val cloud = if (s.hasCloud) listOf(CLOUD_PREFIX + s.cloudModel.trim()) else emptyList()
+            val list = local + cloud
+            _ui.update { st ->
+                val keep = st.selectedModel.takeIf { it in list }
+                    ?: s.defaultModel.takeIf { it in list }
+                    ?: local.firstOrNull { it.startsWith("qwen3.6") }
+                    ?: list.firstOrNull().orEmpty()
+                st.copy(
+                    models = list,
+                    selectedModel = keep,
+                    loadingModels = false,
+                    modelsError = if (local.isNotEmpty() || !s.isConfigured) null else st.modelsError,
+                )
             }
         }
     }
@@ -126,12 +216,16 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun selectModel(m: String) = _ui.update { it.copy(selectedModel = m) }
 
     /** Testa a ligacao com definicoes ainda nao guardadas. */
-    suspend fun testConnection(s: Settings): Result<List<String>> =
-        runCatching { api.listModels(s) }
+    suspend fun testConnection(s: Settings, remote: Boolean = false): Result<List<String>> =
+        runCatching { api.listModels(Endpoint.local(s, if (remote) s.remoteUrl else s.baseUrl), fast = true) }
+
+    suspend fun testCloud(s: Settings): Result<List<String>> =
+        runCatching { api.listModels(Endpoint.cloud(s)) }
 
     fun saveSettings(s: Settings) {
         store.saveSettings(s)
         speaker.rate = s.speechRate
+        activeBase = ""
         _ui.update { it.copy(settings = s, selectedModel = it.selectedModel.ifBlank { s.defaultModel }) }
         refreshModels()
     }
@@ -143,6 +237,80 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         speaker.rate = n.speechRate
         _ui.update { it.copy(settings = n) }
     }
+
+    // ---------------- Conectores (MCP no portatil) ----------------
+    /** Endereco do servidor de conectores: o configurado, ou o do portatil na porta 8765. */
+    private suspend fun connectorsUrl(): String? {
+        val s = _ui.value.settings
+        if (s.connectorsUrl.isNotBlank()) {
+            val u = Endpoint.normalize(s.connectorsUrl)
+            return if (Uri.parse(u).path.isNullOrBlank() || Uri.parse(u).path == "/") u.trimEnd('/') + "/mcp" else u
+        }
+        if (activeBase.isBlank() && s.isConfigured) resolveLocal()
+        val base = activeBase.ifBlank { s.baseUrl }
+        if (base.isBlank()) return null
+        val host = Uri.parse(Endpoint.normalize(base)).host ?: return null
+        return "http://$host:8765/mcp"
+    }
+
+    private suspend fun loadTools(force: Boolean = false): List<McpTool> {
+        val s = _ui.value.settings
+        val url = connectorsUrl() ?: return emptyList()
+        val cacheKey = url + "|" + s.connectorsKey
+        if (!force && toolsCacheKey == cacheKey) toolsCache?.let { return it }
+        val list = mcp.listTools(url, s.connectorsKey)
+        toolsCache = list
+        toolsCacheKey = cacheKey
+        return list
+    }
+
+    suspend fun testConnectors(s: Settings): Result<List<McpTool>> = runCatching {
+        val url = if (s.connectorsUrl.isNotBlank()) {
+            val u = Endpoint.normalize(s.connectorsUrl)
+            if (Uri.parse(u).path.isNullOrBlank() || Uri.parse(u).path == "/") u.trimEnd('/') + "/mcp" else u
+        } else {
+            val base = activeBase.ifBlank { s.baseUrl }
+            val host = Uri.parse(Endpoint.normalize(base)).host ?: throw IOException("Configura primeiro o endereço do portátil")
+            "http://$host:8765/mcp"
+        }
+        mcp.listTools(url, s.connectorsKey)
+    }
+
+    fun answerConfirm(ok: Boolean) {
+        confirmDeferred?.complete(ok)
+    }
+
+    private suspend fun askConfirm(tool: McpTool, args: JSONObject): Boolean {
+        val d = CompletableDeferred<Boolean>()
+        confirmDeferred = d
+        val details = args.keys().asSequence().joinToString("\n") { k -> "$k: ${args.opt(k)}" }
+        _ui.update { it.copy(confirm = ToolConfirm(tool.title, details)) }
+        return try {
+            d.await()
+        } finally {
+            confirmDeferred = null
+            _ui.update { it.copy(confirm = null) }
+        }
+    }
+
+    private fun toolsToJson(tools: List<McpTool>): JSONArray {
+        val arr = JSONArray()
+        tools.forEach { t ->
+            arr.put(
+                JSONObject().put("type", "function").put(
+                    "function",
+                    JSONObject()
+                        .put("name", t.name)
+                        .put("description", (if (t.title != t.name) "${t.title}. " else "") + t.description.take(900))
+                        .put("parameters", t.schema),
+                )
+            )
+        }
+        return arr
+    }
+
+    /** Pedido de ferramenta em construcao (chega aos bocados). */
+    private class PendingCall(var id: String, var name: String, val args: StringBuilder = StringBuilder())
 
     // ---------------- Memoria ----------------
     fun addMemory(text: String) {
@@ -213,7 +381,8 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun renameChat(id: String, title: String) = modifyChat(id) { it.copy(title = title.trim().ifBlank { it.title }) }
+    fun renameChat(id: String, title: String) =
+        modifyChat(id) { it.copy(title = title.trim().ifBlank { it.title }, titled = true) }
 
     fun togglePin(id: String) = modifyChat(id) { it.copy(pinned = !it.pinned) }
 
@@ -230,11 +399,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Muda a versao mostrada de uma resposta (‹ 1/3 ›). */
+    fun showVersion(messageId: String, delta: Int) {
+        val c = _ui.value.current ?: return
+        val n = c.copy(messages = c.messages.map { m ->
+            if (m.id != messageId || m.versions.isEmpty()) m
+            else {
+                val pos = (m.versionPosition - 1 + delta).coerceIn(0, m.versions.size)
+                m.copy(shown = if (pos == m.versions.size) -1 else pos)
+            }
+        })
+        persist(n)
+    }
+
     fun conversationMarkdown(c: Conversation): String = buildString {
         append("# ").append(c.title).append("\n\n")
         c.messages.forEach { m ->
-            append(if (m.role == "user") "## Eu\n\n" else "## Assistente (${m.model})\n\n")
-            append(splitThinking(m.content).second).append("\n\n")
+            val d = m.displayed()
+            append(if (m.role == "user") "## Eu\n\n" else "## Assistente (${d.model})\n\n")
+            append(if (m.role == "user") m.content else splitThinking(d.content).second).append("\n\n")
             if (m.sources.isNotEmpty()) {
                 append("Fontes:\n")
                 m.sources.forEachIndexed { i, s -> append("${i + 1}. [${s.title}](${s.url})\n") }
@@ -247,12 +430,143 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    getApplication<Application>().contentResolver.openOutputStream(uri)?.use {
-                        it.write(text.toByteArray(Charsets.UTF_8))
-                    }
+                    app.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
                 }.isSuccess
             }
             toast(if (ok) "Ficheiro guardado" else "Não foi possível guardar o ficheiro")
+        }
+    }
+
+    // ---------------- Sincronizacao com o Open WebUI do portatil ----------------
+    private fun canSync(): Boolean {
+        val s = _ui.value.settings
+        return s.isConfigured && s.serverType == ServerType.OPEN_WEBUI
+    }
+
+    fun loadRemoteChats() {
+        if (!canSync()) { toast("A sincronização precisa do Open WebUI configurado"); return }
+        _ui.update { it.copy(remoteLoading = true) }
+        viewModelScope.launch {
+            try {
+                if (activeBase.isBlank()) resolveLocal()
+                val list = api.listRemoteChats(localEndpoint())
+                _ui.update { it.copy(remoteChats = list, remoteLoading = false) }
+            } catch (e: Exception) {
+                _ui.update { it.copy(remoteLoading = false) }
+                toast("Não foi possível ler as conversas do portátil: ${e.message}")
+            }
+        }
+    }
+
+    fun openRemoteChat(remote: RemoteChat) {
+        viewModelScope.launch {
+            try {
+                val obj = api.getRemoteChat(localEndpoint(), remote.id)
+                val chat = obj.optJSONObject("chat") ?: JSONObject()
+                val msgs = remoteMessages(chat)
+                if (msgs.isEmpty()) { toast("Esta conversa está vazia"); return@launch }
+                val model = chat.optJSONArray("models")?.optString(0).orEmpty()
+                val existing = _ui.value.conversations.firstOrNull { it.remoteId == remote.id }
+                val conv = (existing ?: Conversation(title = obj.optString("title", remote.title), remoteId = remote.id))
+                    .copy(
+                        title = obj.optString("title", remote.title),
+                        messages = msgs,
+                        model = model,
+                        titled = true,
+                        updatedAt = System.currentTimeMillis(),
+                    )
+                store.saveConversation(conv)
+                _ui.update { st ->
+                    st.copy(conversations = store.loadConversations(), current = conv, pendingProjectId = null, temporary = false)
+                }
+            } catch (e: Exception) {
+                toast("Não foi possível abrir a conversa: ${e.message}")
+            }
+        }
+    }
+
+    private fun remoteMessages(chat: JSONObject): List<Message> {
+        val hist = chat.optJSONObject("history")
+        val map = hist?.optJSONObject("messages")
+        val currentId = hist?.optString("currentId").orEmpty()
+        val ordered = mutableListOf<JSONObject>()
+        if (map != null && currentId.isNotBlank() && map.has(currentId)) {
+            var id: String? = currentId
+            var guard = 0
+            while (id != null && map.has(id) && guard++ < 2000) {
+                val m = map.getJSONObject(id)
+                ordered.add(0, m)
+                id = if (m.isNull("parentId")) null else m.optString("parentId").ifBlank { null }
+            }
+        } else {
+            val arr = chat.optJSONArray("messages") ?: JSONArray()
+            for (i in 0 until arr.length()) ordered.add(arr.getJSONObject(i))
+        }
+        return ordered.mapNotNull { o ->
+            val role = o.optString("role")
+            if (role != "user" && role != "assistant") return@mapNotNull null
+            Message(
+                id = o.optString("id").ifBlank { pt.rui.chatlocal.data.newId() },
+                role = role,
+                content = o.optString("content"),
+                model = o.optString("model"),
+                createdAt = o.optLong("timestamp", 0L) * 1000,
+            )
+        }
+    }
+
+    private fun toOpenWebUI(c: Conversation): JSONObject {
+        val models = JSONArray().put(c.model.removePrefix(CLOUD_PREFIX))
+        val msgs = JSONArray()
+        val hist = JSONObject()
+        var parent: String? = null
+        c.messages.forEachIndexed { i, m ->
+            val d = m.displayed()
+            val o = JSONObject()
+                .put("id", m.id)
+                .put("parentId", parent ?: JSONObject.NULL)
+                .put("childrenIds", JSONArray().apply { c.messages.getOrNull(i + 1)?.let { put(it.id) } })
+                .put("role", m.role)
+                .put("content", if (m.role == "assistant") splitThinking(d.content).second else m.content)
+                .put("timestamp", m.createdAt / 1000)
+            if (m.role == "user") o.put("models", models)
+            else o.put("model", d.model.removePrefix(CLOUD_PREFIX)).put("modelName", d.model).put("done", true)
+            msgs.put(o)
+            hist.put(m.id, o)
+            parent = m.id
+        }
+        return JSONObject()
+            .put("title", c.title)
+            .put("models", models)
+            .put("params", JSONObject())
+            .put("messages", msgs)
+            .put("history", JSONObject().put("messages", hist).put("currentId", parent ?: JSONObject.NULL))
+            .put("tags", JSONArray())
+            .put("timestamp", c.updatedAt)
+    }
+
+    private fun pushRemote(c: Conversation) {
+        val s = _ui.value.settings
+        if (!s.syncOpenWebUI || !canSync() || c.temporary || c.messages.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                val id = api.saveRemoteChat(localEndpoint(), c.remoteId, toOpenWebUI(c))
+                if (id != c.remoteId) {
+                    val latest = _ui.value.conversations.firstOrNull { it.id == c.id } ?: c
+                    val n = latest.copy(remoteId = id)
+                    store.saveConversation(n)
+                    _ui.update { st ->
+                        st.copy(
+                            conversations = store.loadConversations(),
+                            current = if (st.current?.id == n.id) st.current?.copy(remoteId = id) else st.current,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Sincronizacao em segundo plano: falhas nao interrompem a conversa
+            }
         }
     }
 
@@ -276,6 +590,48 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             .map { ProjectFile(it.name, it.text.orEmpty()) }
             .onFailure { toast(it.message ?: "Não foi possível ler o ficheiro") }
             .getOrNull()
+    }
+
+    // ---------------- GitHub ----------------
+    suspend fun ghRepos(): Result<List<GhRepo>> = runCatching { github.repos(_ui.value.settings.githubToken) }
+
+    suspend fun ghList(repo: String, path: String): Result<List<GhEntry>> =
+        runCatching { github.list(_ui.value.settings.githubToken, repo, path) }
+
+    fun ghAttachFile(repo: String, path: String) {
+        updateSettings { it.copy(githubRepo = repo) }
+        _ui.update { it.copy(addingAttachment = true) }
+        viewModelScope.launch {
+            try {
+                val text = github.file(_ui.value.settings.githubToken, repo, path)
+                val att = Attachment(name = path.substringAfterLast('/'), mime = "text/plain", text = "Repositório: $repo\nFicheiro: $path\n\n$text")
+                _ui.update { it.copy(attachments = it.attachments + att) }
+            } catch (e: Exception) {
+                toast(e.message ?: "Erro no GitHub")
+            } finally {
+                _ui.update { it.copy(addingAttachment = false) }
+            }
+        }
+    }
+
+    fun ghAttachLastError(repo: String) {
+        updateSettings { it.copy(githubRepo = repo) }
+        _ui.update { it.copy(addingAttachment = true) }
+        viewModelScope.launch {
+            try {
+                val log = github.lastFailedLog(_ui.value.settings.githubToken, repo)
+                val att = Attachment(
+                    name = "Erro Actions: ${repo.substringAfter('/')}",
+                    mime = "text/plain",
+                    text = "Log da compilação falhada no GitHub Actions — $repo — ${log.title}\n\n${log.text}",
+                )
+                _ui.update { it.copy(attachments = it.attachments + att) }
+            } catch (e: Exception) {
+                toast(e.message ?: "Erro no GitHub")
+            } finally {
+                _ui.update { it.copy(addingAttachment = false) }
+            }
+        }
     }
 
     // ---------------- Anexos ----------------
@@ -319,16 +675,14 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     fun removeAttachment(a: Attachment) = _ui.update { it.copy(attachments = it.attachments - a) }
 
     fun newPhotoUri(): Uri {
-        val app = getApplication<Application>()
         val dir = File(app.cacheDir, "fotos").apply { mkdirs() }
         val file = File(dir, "foto_${System.currentTimeMillis()}.jpg")
         return FileProvider.getUriForFile(app, "${app.packageName}.fotos", file)
     }
 
     private fun displayName(uri: Uri): String {
-        val cr = getApplication<Application>().contentResolver
         runCatching {
-            cr.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
                 if (c.moveToFirst()) {
                     val n = c.getString(0)
                     if (!n.isNullOrBlank()) return n
@@ -339,7 +693,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadImage(uri: Uri): Attachment {
-        val cr = getApplication<Application>().contentResolver
+        val cr = app.contentResolver
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
         val maxSide = 1280
@@ -362,8 +716,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun loadText(uri: Uri): Attachment {
-        val cr = getApplication<Application>().contentResolver
-        val bytes = cr.openInputStream(uri)?.use { it.readBytes() } ?: error("Não foi possível ler o ficheiro")
+        val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("Não foi possível ler o ficheiro")
         if (bytes.size > 600_000) error("Ficheiro demasiado grande (máximo ~600 KB). Envia só a parte relevante.")
         if (bytes.take(4000).any { it == 0.toByte() }) error("Este ficheiro não é de texto")
         return Attachment(name = displayName(uri), mime = "text/plain", text = String(bytes, Charsets.UTF_8))
@@ -444,7 +797,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val st = _ui.value
         if (st.streaming) return false
         if (text.isBlank() && st.attachments.isEmpty()) return false
-        if (!st.settings.isConfigured) {
+        if (!st.settings.isConfigured && !st.settings.hasCloud) {
             toast("Configura o endereço do servidor nas Definições"); return false
         }
         val model = st.selectedModel.ifBlank { st.settings.defaultModel }
@@ -462,7 +815,12 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             model = model,
             temporary = st.temporary,
         )
-        val conv = base.copy(messages = base.messages + user, model = model, updatedAt = System.currentTimeMillis())
+        val conv = base.copy(
+            messages = base.messages + user,
+            model = model,
+            followups = emptyList(),
+            updatedAt = System.currentTimeMillis(),
+        )
         _ui.update { it.copy(current = conv, attachments = emptyList(), pendingProjectId = null) }
         runAssistant(conv, model)
         return true
@@ -473,16 +831,25 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         job?.cancel()
     }
 
-    fun regenerate() {
+    /** Gera de novo a ultima resposta (guarda a anterior como versao). Pode usar outro modelo. */
+    fun regenerate(model: String? = null) {
         val st = _ui.value
         if (st.streaming) return
         val c = st.current ?: return
         val idx = c.messages.indexOfLast { it.role == "user" }
         if (idx < 0) return
-        val model = st.selectedModel.ifBlank { c.model }
-        val trimmed = c.copy(messages = c.messages.subList(0, idx + 1), model = model)
+        val old = c.messages.getOrNull(idx + 1)?.takeIf { it.role == "assistant" }
+        val versions = old?.let { m -> m.versions + m.current() }.orEmpty()
+        val useModel = model ?: st.selectedModel.ifBlank { c.model }
+        val trimmed = c.copy(messages = c.messages.subList(0, idx + 1), model = useModel, followups = emptyList())
         _ui.update { it.copy(current = trimmed) }
-        runAssistant(trimmed, model)
+        runAssistant(trimmed, useModel, versions)
+    }
+
+    fun retryWithCloud() {
+        val s = _ui.value.settings
+        if (!s.hasCloud) { toast("Configura o modelo da nuvem nas Definições"); return }
+        regenerate(CLOUD_PREFIX + s.cloudModel.trim())
     }
 
     /** Volta a por a mensagem na caixa de texto e apaga o que veio depois. Devolve o texto. */
@@ -493,15 +860,20 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         val idx = c.messages.indexOfFirst { it.id == messageId }
         if (idx < 0) return null
         val msg = c.messages[idx]
-        val trimmed = c.copy(messages = c.messages.subList(0, idx), updatedAt = System.currentTimeMillis())
+        val trimmed = c.copy(messages = c.messages.subList(0, idx), updatedAt = System.currentTimeMillis(), followups = emptyList())
         persist(trimmed)
         _ui.update { it.copy(current = trimmed, attachments = msg.attachments) }
         return msg.content
     }
 
-    private fun runAssistant(conv: Conversation, model: String) {
-        val assistant = Message(role = "assistant", content = "", model = model)
+    private fun isConnectionError(e: Throwable): Boolean =
+        e is ConnectException || e is SocketTimeoutException || e is UnknownHostException || e is NoRouteToHostException ||
+            (e.cause?.let { isConnectionError(it) } ?: false)
+
+    private fun runAssistant(conv: Conversation, model: String, versions: List<Alt> = emptyList()) {
+        val assistant = Message(role = "assistant", content = "", model = model, versions = versions)
         _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, status = null) }
+        GenerationService.start(app, "A gerar resposta…")
 
         job = viewModelScope.launch {
             val text = StringBuilder()
@@ -510,28 +882,129 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
             var firstAt = 0L
             var usage = 0
             var err: String? = null
+            val isCloud = model.startsWith(CLOUD_PREFIX)
+            val realModel = model.removePrefix(CLOUD_PREFIX)
             try {
                 prepareContext()
                 setStatus(null)
                 val cur = _ui.value.current ?: return@launch
                 val history = cur.messages.filter { it.id != assistant.id }
                 val s = _ui.value.settings
-                val c = api.newChatCall(s, model, buildPayload(history, cur.projectId), s.thinking)
-                call = c
-                api.stream(c) { d ->
-                    if (d.completionTokens > 0) usage = d.completionTokens
-                    if (d.content.isEmpty() && d.reasoning.isEmpty()) return@stream
-                    val now = System.currentTimeMillis()
-                    val snap = synchronized(text) {
-                        if (firstAt == 0L) firstAt = now
-                        text.append(d.content)
-                        think.append(d.reasoning)
-                        if (now - lastUi > 50) text.toString() to think.toString() else null
+                var ep = if (isCloud) Endpoint.cloud(s) else {
+                    if (activeBase.isBlank()) resolveLocal()
+                    localEndpoint()
+                }
+                // Conectores disponiveis (servidor MCP no portatil)
+                val tools: List<McpTool> = if (s.connectorsEnabled) {
+                    try {
+                        setStatus("A ligar aos conectores…")
+                        loadTools()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        toast("Conectores indisponíveis: ${e.message}")
+                        emptyList()
+                    } finally {
+                        setStatus(null)
                     }
-                    if (snap != null) {
-                        lastUi = now
-                        updateAssistant(assistant.id) { it.copy(content = snap.first, thinking = snap.second) }
+                } else emptyList()
+                val connUrl = if (tools.isNotEmpty()) connectorsUrl().orEmpty() else ""
+                val toolsJson = toolsToJson(tools)
+                val payload = buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty())
+                val toolUses = mutableListOf<ToolUse>()
+                var viaProxy = true
+                var attempt = 0
+                var round = 0
+                while (true) {
+                    val calls = sortedMapOf<Int, PendingCall>()
+                    val roundText = StringBuilder()
+                    val offerTools = tools.isNotEmpty() && round < MAX_TOOL_ROUNDS
+                    val c = api.newChatCall(ep, realModel, payload, s.temperature, s.thinking, if (offerTools) toolsJson else null, viaProxy)
+                    call = c
+                    try {
+                        api.stream(c) { d ->
+                            if (d.completionTokens > 0) usage = d.completionTokens
+                            if (d.toolCalls.isNotEmpty()) synchronized(text) {
+                                d.toolCalls.forEach { tc ->
+                                    val pc = calls.getOrPut(tc.index) { PendingCall(tc.id, tc.name) }
+                                    if (tc.id.isNotBlank()) pc.id = tc.id
+                                    if (tc.name.isNotBlank()) pc.name = tc.name
+                                    pc.args.append(tc.arguments)
+                                }
+                            }
+                            if (d.content.isEmpty() && d.reasoning.isEmpty()) return@stream
+                            val now = System.currentTimeMillis()
+                            val snap = synchronized(text) {
+                                if (firstAt == 0L) firstAt = now
+                                text.append(d.content)
+                                roundText.append(d.content)
+                                think.append(d.reasoning)
+                                if (now - lastUi > 50) text.toString() to think.toString() else null
+                            }
+                            if (snap != null) {
+                                lastUi = now
+                                updateAssistant(assistant.id) { it.copy(content = snap.first, thinking = snap.second) }
+                            }
+                        }
+                    } catch (e: IOException) {
+                        val msg = e.message.orEmpty()
+                        // O Open WebUI nao deixou usar o atalho direto para o Ollama: tenta pelo caminho normal
+                        if (offerTools && viaProxy && ep.openWebUI && firstAt == 0L &&
+                            listOf("(401)", "(403)", "(404)", "(405)").any { msg.contains(it) }
+                        ) {
+                            viaProxy = false
+                            continue
+                        }
+                        // Mudou de rede (casa <-> fora)? Tenta o outro endereco uma vez.
+                        val retry = !isCloud && attempt == 0 && firstAt == 0L && !c.isCanceled() && isConnectionError(e)
+                        if (!retry) throw e
+                        attempt++
+                        setStatus("A procurar o portátil…")
+                        activeBase = ""
+                        ep = resolveLocal()?.first ?: throw e
+                        setStatus(null)
+                        continue
                     }
+                    if (calls.isEmpty() || !offerTools) break
+
+                    // O modelo pediu ferramentas: executa-as e volta a perguntar
+                    round++
+                    val pending = calls.values.toList()
+                    val tcArr = JSONArray()
+                    pending.forEachIndexed { k, pc ->
+                        if (pc.id.isBlank()) pc.id = "call_${round}_$k"
+                        tcArr.put(
+                            JSONObject().put("id", pc.id).put("type", "function").put(
+                                "function",
+                                JSONObject().put("name", pc.name).put("arguments", pc.args.toString().ifBlank { "{}" }),
+                            )
+                        )
+                    }
+                    payload.put(JSONObject().put("role", "assistant").put("content", roundText.toString()).put("tool_calls", tcArr))
+                    for (pc in pending) {
+                        val tool = tools.firstOrNull { it.name == pc.name }
+                        val args = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                        val outcome: Pair<String, Boolean> = when {
+                            tool == null -> "Ferramenta desconhecida: ${pc.name}" to false
+                            s.confirmActions && !tool.readOnly && !askConfirm(tool, args) ->
+                                "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
+                            else -> {
+                                setStatus("A usar: ${tool.title}…")
+                                try {
+                                    mcp.callTool(connUrl, s.connectorsKey, pc.name, args)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    ("Erro ao usar o conector: ${e.message}") to false
+                                }
+                            }
+                        }
+                        toolUses += ToolUse(tool?.title ?: pc.name, args.toString(), outcome.first.take(3000), outcome.second)
+                        updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
+                        payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(8000)))
+                    }
+                    setStatus(null)
+                    synchronized(text) { if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n") }
                 }
             } catch (e: CancellationException) {
                 // parado pelo utilizador
@@ -555,12 +1028,65 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 if (err != null && !failed) toast("Resposta interrompida: $err")
                 _ui.update { it.copy(streaming = false, status = null) }
-                _ui.value.current?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
+                val done = _ui.value.current
+                done?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
                 call = null
+                GenerationService.stop(app)
+                val s = _ui.value.settings
+                if (s.notifications && finalText.isNotBlank() && done != null) {
+                    ChatLocalApp.notifyDone(app, done.title, speakable(finalText).take(300))
+                }
                 if (_ui.value.voice == VoiceState.THINKING) {
                     speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)
                 }
+                if (!failed && finalText.isNotBlank() && done != null) {
+                    pushRemote(_ui.value.current ?: done)
+                    postProcess(done.id, model)
+                }
             }
+        }
+    }
+
+    /** Titulo automatico e perguntas sugeridas, num pedido curto ao mesmo modelo. */
+    private fun postProcess(convId: String, model: String) {
+        val st = _ui.value
+        val s = st.settings
+        val c = st.current?.takeIf { it.id == convId } ?: return
+        val needTitle = s.autoTitles && !c.titled && c.messages.count { it.role == "user" } == 1
+        val needFollow = s.followups && st.voice == VoiceState.OFF
+        if (!needTitle && !needFollow) return
+        val q = c.messages.lastOrNull { it.role == "user" }?.content.orEmpty().take(800)
+        val a = speakable(c.messages.lastOrNull { it.role == "assistant" }?.displayed()?.content.orEmpty()).take(1500)
+        val prompt = buildString {
+            append("Conversa:\nUtilizador: ").append(q).append("\nAssistente: ").append(a).append("\n\n")
+            if (needTitle) append("Cria um título curto para esta conversa (no máximo 6 palavras, em português). ")
+            if (needFollow) append("Sugere 3 perguntas curtas (no máximo 10 palavras cada) que o utilizador poderia fazer a seguir, em português, escritas como se fosse ele a perguntar. ")
+            append("Responde só com JSON neste formato: {\"title\": \"...\", \"followups\": [\"...\", \"...\", \"...\"]}")
+        }
+        viewModelScope.launch {
+            val isCloud = model.startsWith(CLOUD_PREFIX)
+            val ep = if (isCloud) Endpoint.cloud(s) else localEndpoint()
+            val txt = try {
+                api.complete(ep, model.removePrefix(CLOUD_PREFIX), "Respondes apenas com JSON válido, sem mais texto.", prompt, 250)
+            } catch (e: Exception) {
+                return@launch
+            }
+            val obj = runCatching {
+                JSONObject(txt.substring(txt.indexOf('{'), txt.lastIndexOf('}') + 1))
+            }.getOrNull() ?: return@launch
+            val title = obj.optString("title").trim().trim('"').take(60)
+            val fu = obj.optJSONArray("followups")?.let { arr ->
+                (0 until arr.length()).map { arr.optString(it).trim() }.filter { it.isNotBlank() }.take(3)
+            }.orEmpty()
+            val cur = _ui.value.current?.takeIf { it.id == convId } ?: return@launch
+            if (_ui.value.streaming) return@launch
+            val n = cur.copy(
+                title = if (needTitle && title.isNotBlank()) title else cur.title,
+                titled = cur.titled || (needTitle && title.isNotBlank()),
+                followups = if (needFollow) fu else cur.followups,
+            )
+            persist(n)
+            if (needTitle && title.isNotBlank()) pushRemote(n)
         }
     }
 
@@ -672,7 +1198,7 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
     private fun today(): String =
         SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", Locale.forLanguageTag("pt-PT")).format(Date())
 
-    private fun buildPayload(messages: List<Message>, projectId: String?): JSONArray {
+    private fun buildPayload(messages: List<Message>, projectId: String?, cloud: Boolean, withTools: Boolean = false): JSONArray {
         val st = _ui.value
         val s = st.settings
         val arr = JSONArray()
@@ -697,20 +1223,32 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            if (!s.thinking) append("\n\n/no_think")
+            if (withTools) {
+                append("\n\nTens acesso a conectores (ferramentas) que funcionam no portátil do utilizador: Tesla (via Tessie), ")
+                append("produção solar Growatt, TV Sony Bravia, soundbar Samsung, GitHub e ficheiros do portátil. ")
+                append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
+                append("Depois de usares um conector, responde com base no resultado, de forma curta.")
+            }
+            if (!s.thinking && !cloud) append("\n\n/no_think")
         }
         arr.put(JSONObject().put("role", "system").put("content", system))
 
         messages.forEach { m ->
-            if (m.role == "assistant" && (m.error || m.content.isBlank())) return@forEach
+            val d = m.displayed()
+            if (m.role == "assistant" && (d.error || d.content.isBlank())) return@forEach
             val textPart = buildString {
-                append(if (m.role == "assistant") splitThinking(m.content).second else m.content)
+                append(if (m.role == "assistant") splitThinking(d.content).second else m.content)
                 m.attachments.filter { !it.isImage && it.text != null }.forEach { a ->
                     val ext = a.name.substringAfterLast('.', "")
                     append("\n\nFicheiro anexado: ").append(a.name).append("\n```").append(ext).append('\n')
                     append(a.text).append("\n```")
                 }
                 if (m.context.isNotBlank()) append("\n\n---\n").append(m.context)
+                if (m.role == "assistant" && m.toolUses.isNotEmpty() && m.shown == -1) {
+                    append("\n\n[Conectores usados nesta resposta: ")
+                    append(m.toolUses.joinToString("; ") { "${it.name} → ${it.result.take(300)}" })
+                    append("]")
+                }
             }
             val images = m.attachments.filter { it.isImage }
             if (m.role == "user" && images.isNotEmpty()) {
@@ -730,18 +1268,156 @@ class ChatViewModel(app: Application) : AndroidViewModel(app) {
         return arr
     }
 
-    override fun onCleared() {
-        call?.cancel()
-        speaker.shutdown()
-        super.onCleared()
+    // ---------------- Imagens ----------------
+    fun setImagePrompt(p: String) = _ui.update { it.copy(imagePrompt = p) }
+    fun clearImageError() = _ui.update { it.copy(imageError = null) }
+
+    fun imageFile(img: GeneratedImage): File = File(store.imagesDir, img.file)
+
+    /** Endereco do ComfyUI: o configurado, ou o do portatil na porta 8188. */
+    private suspend fun comfyBase(): String? {
+        val s = _ui.value.settings
+        if (s.comfyUrl.isNotBlank()) return Endpoint.normalize(s.comfyUrl)
+        if (activeBase.isBlank() && s.isConfigured) resolveLocal()
+        val base = activeBase.ifBlank { s.baseUrl }
+        if (base.isBlank()) return null
+        val host = Uri.parse(Endpoint.normalize(base)).host ?: return null
+        return "http://$host:8188"
+    }
+
+    suspend fun comfyCheckpoints(): Result<List<String>> = runCatching {
+        val comfy = comfyBase() ?: throw IOException("Configura primeiro o endereço do portátil")
+        imageApi.checkpoints(comfy)
+    }
+
+    fun generateImage(prompt: String, styleSuffix: String, width: Int, height: Int, engine: ImageEngine, seed: Long? = null) {
+        if (_ui.value.imageBusy) return
+        if (prompt.isBlank()) { _ui.update { it.copy(imageError = "Escreve o que queres na imagem") }; return }
+        _ui.update { it.copy(imageBusy = true, imageError = null, imageStatus = "A preparar…") }
+        GenerationService.start(app, "A gerar imagem…")
+        viewModelScope.launch {
+            val s = _ui.value.settings
+            val useSeed = seed ?: Random.nextLong(1, Int.MAX_VALUE.toLong())
+            val full = listOf(prompt.trim(), styleSuffix).filter { it.isNotBlank() }.joinToString(", ")
+            var ok = false
+            try {
+                var w = width
+                var h = height
+                val bytes: ByteArray
+                val label: String
+                if (engine == ImageEngine.LOCAL) {
+                    val comfy = comfyBase() ?: throw IOException("Configura primeiro o endereço do portátil")
+                    _ui.update { it.copy(imageStatus = "A libertar a placa gráfica…") }
+                    if (s.isConfigured) api.unloadTextModels(localEndpoint())
+                    _ui.update { it.copy(imageStatus = "A preparar o modelo de imagem…") }
+                    val ckpt = s.imageCheckpoint.ifBlank {
+                        val list = try {
+                            imageApi.checkpoints(comfy)
+                        } catch (e: IOException) {
+                            throw IOException("Não consegui ligar ao ComfyUI em $comfy. Confirma que o \"IA Local\" está a correr no portátil.")
+                        }
+                        list.firstOrNull { it.contains("dreamshaper", true) } ?: list.firstOrNull()
+                            ?: throw IOException("O ComfyUI não tem nenhum modelo de imagem instalado")
+                    }
+                    bytes = imageApi.comfy(comfy, ckpt, full, NEGATIVE, w, h, useSeed) { msg ->
+                        _ui.update { it.copy(imageStatus = msg) }
+                    }
+                    imageApi.free(comfy)
+                    label = "Local"
+                } else {
+                    _ui.update { it.copy(imageStatus = "A gerar na nuvem…") }
+                    val r = imageApi.pollinations(full, w, h, useSeed, s.pollinationsKey)
+                    bytes = r.first
+                    w = r.second
+                    h = r.third
+                    label = "Nuvem"
+                }
+                val ext = if (bytes.size > 4 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()) "png" else "jpg"
+                val name = "img_${System.currentTimeMillis()}.$ext"
+                withContext(Dispatchers.IO) { File(store.imagesDir, name).writeBytes(bytes) }
+                val img = GeneratedImage(file = name, prompt = prompt.trim(), engine = label, width = w, height = h, seed = useSeed)
+                val list = listOf(img) + _ui.value.images
+                store.saveImages(list)
+                _ui.update { it.copy(images = list) }
+                ok = true
+            } catch (e: CancellationException) {
+                // cancelado
+            } catch (e: Exception) {
+                _ui.update { it.copy(imageError = e.message ?: e.toString()) }
+            } finally {
+                _ui.update { it.copy(imageBusy = false, imageStatus = null) }
+                GenerationService.stop(app)
+                if (ok && s.notifications) ChatLocalApp.notifyDone(app, "Imagem pronta", prompt.take(120))
+            }
+        }
+    }
+
+    /** Usa o modelo de texto para transformar uma ideia num bom prompt de imagem (em ingles). */
+    suspend fun enhanceImagePrompt(idea: String): Result<String> = runCatching {
+        val s = _ui.value.settings
+        val model = _ui.value.selectedModel.ifBlank { s.defaultModel }
+        val isCloud = model.startsWith(CLOUD_PREFIX)
+        if (!isCloud && activeBase.isBlank()) resolveLocal()
+        val ep = if (isCloud) Endpoint.cloud(s) else localEndpoint()
+        val out = api.complete(
+            ep,
+            model.removePrefix(CLOUD_PREFIX),
+            "You write prompts for the Stable Diffusion XL image generator.",
+            "Turn this idea into one detailed English image prompt (subject, setting, style, lighting, colors, composition), " +
+                "max 70 words, comma-separated, no explanations, no quotes:\n\n$idea",
+            200,
+        )
+        out.lines().firstOrNull { it.isNotBlank() }?.trim()?.trim('"') ?: throw IOException("O modelo não devolveu nada")
+    }
+
+    fun deleteImage(img: GeneratedImage) {
+        imageFile(img).delete()
+        val list = _ui.value.images.filterNot { it.id == img.id }
+        store.saveImages(list)
+        _ui.update { it.copy(images = list) }
+    }
+
+    fun saveImageToGallery(img: GeneratedImage) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                runCatching {
+                    if (Build.VERSION.SDK_INT < 29) error("Android antigo")
+                    val mime = if (img.file.endsWith(".png")) "image/png" else "image/jpeg"
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, img.file)
+                        put(MediaStore.Images.Media.MIME_TYPE, mime)
+                        put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chat Local")
+                    }
+                    val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Sem acesso à galeria")
+                    app.contentResolver.openOutputStream(uri)?.use { it.write(imageFile(img).readBytes()) }
+                }.isSuccess
+            }
+            toast(if (ok) "Guardada na galeria (Imagens › Chat Local)" else "Não foi possível guardar na galeria")
+        }
+    }
+
+    /** Uri partilhavel de uma imagem gerada. */
+    fun shareUri(img: GeneratedImage): Uri {
+        val dir = File(app.cacheDir, "partilha").apply { mkdirs() }
+        val f = File(dir, img.file)
+        imageFile(img).copyTo(f, overwrite = true)
+        return FileProvider.getUriForFile(app, "${app.packageName}.fotos", f)
+    }
+
+    fun useImageInChat(img: GeneratedImage) {
+        addImage(Uri.fromFile(imageFile(img)))
     }
 
     companion object {
         private val LINK_RE = Regex("https?://[^\\s<>\"'\\]]+")
         private val MEMORY_RE = Regex(
-            "^(lembra-te|lembra te|lembra-te sempre|memoriza|guarda na memória|guarda na memoria)\\s*(?:que|de que|:)?\\s+(.+)",
+            "^(lembra-te|lembra te|memoriza|guarda na memória|guarda na memoria)\\s*(?:que|de que|:)?\\s+(.+)",
             RegexOption.IGNORE_CASE,
         )
+        private const val MAX_TOOL_ROUNDS = 6
+        private const val NEGATIVE =
+            "blurry, low quality, worst quality, deformed, disfigured, extra fingers, bad anatomy, watermark, signature, jpeg artifacts"
 
         const val BASE_PROMPT =
             "És um assistente prestável, honesto e direto. Responde em português de Portugal, " +

@@ -17,6 +17,25 @@ data class Attachment(
 /** Fonte usada numa resposta (pesquisa na web ou link lido). */
 data class Source(val title: String, val url: String)
 
+/** Uso de uma ferramenta (conector) durante uma resposta. */
+data class ToolUse(
+    val name: String,
+    val args: String,
+    val result: String,
+    val ok: Boolean,
+)
+
+/** Uma versao de uma resposta do assistente. */
+data class Alt(
+    val content: String,
+    val thinking: String = "",
+    val model: String = "",
+    val durationMs: Long = 0,
+    val tokens: Int = 0,
+    val tokensEstimated: Boolean = true,
+    val error: Boolean = false,
+)
+
 data class Message(
     val id: String = newId(),
     val role: String, // "user" ou "assistant"
@@ -33,7 +52,21 @@ data class Message(
     val durationMs: Long = 0,
     val tokens: Int = 0,
     val tokensEstimated: Boolean = true,
-)
+    /** Versoes anteriores desta resposta (gerar de novo). */
+    val versions: List<Alt> = emptyList(),
+    /** -1 = versao atual; 0..n = versao anterior mostrada. */
+    val shown: Int = -1,
+    /** Conectores usados nesta resposta. */
+    val toolUses: List<ToolUse> = emptyList(),
+) {
+    fun current(): Alt = Alt(content, thinking, model, durationMs, tokens, tokensEstimated, error)
+
+    /** A versao que esta a ser mostrada. */
+    fun displayed(): Alt = if (shown in versions.indices) versions[shown] else current()
+
+    val versionCount: Int get() = versions.size + 1
+    val versionPosition: Int get() = if (shown in versions.indices) shown + 1 else versionCount
+}
 
 data class Conversation(
     val id: String = newId(),
@@ -45,6 +78,12 @@ data class Conversation(
     val updatedAt: Long = System.currentTimeMillis(),
     /** Conversa temporaria: nunca e guardada. */
     val temporary: Boolean = false,
+    /** Titulo ja gerado pelo modelo (ou escrito pelo utilizador). */
+    val titled: Boolean = false,
+    /** Id da conversa no Open WebUI do portatil (sincronizacao). */
+    val remoteId: String? = null,
+    /** Perguntas sugeridas depois da ultima resposta. */
+    val followups: List<String> = emptyList(),
 )
 
 data class ProjectFile(val name: String, val text: String)
@@ -63,8 +102,21 @@ data class SavedPrompt(
     val text: String,
 )
 
+/** Imagem gerada, guardada na galeria da app. */
+data class GeneratedImage(
+    val id: String = newId(),
+    val file: String,
+    val prompt: String,
+    val engine: String,
+    val width: Int,
+    val height: Int,
+    val seed: Long,
+    val createdAt: Long = System.currentTimeMillis(),
+)
+
 enum class ServerType { OPEN_WEBUI, OLLAMA }
 enum class ThemeMode { SYSTEM, LIGHT, DARK }
+enum class ImageEngine { LOCAL, CLOUD }
 
 enum class ResponseStyle(val label: String, val instruction: String) {
     NORMAL("Normal", ""),
@@ -77,8 +129,12 @@ enum class ResponseStyle(val label: String, val instruction: String) {
     ),
 }
 
+/** Prefixo dos modelos da nuvem no seletor de modelos. */
+const val CLOUD_PREFIX = "☁ "
+
 data class Settings(
     val baseUrl: String = "",
+    val remoteUrl: String = "",
     val apiKey: String = "",
     val serverType: ServerType = ServerType.OPEN_WEBUI,
     val defaultModel: String = "",
@@ -91,6 +147,29 @@ data class Settings(
     val autoReadLinks: Boolean = true,
     val memoryEnabled: Boolean = true,
     val speechRate: Float = 1.0f,
+    // Extras de conversa
+    val autoTitles: Boolean = true,
+    val followups: Boolean = true,
+    val notifications: Boolean = true,
+    val syncOpenWebUI: Boolean = false,
+    // Modelo de reforco na nuvem (API compativel com OpenAI)
+    val cloudUrl: String = "",
+    val cloudKey: String = "",
+    val cloudModel: String = "",
+    // GitHub
+    val githubToken: String = "",
+    val githubRepo: String = "",
+    // Imagens
+    val imageEngine: ImageEngine = ImageEngine.LOCAL,
+    val comfyUrl: String = "",
+    val imageCheckpoint: String = "",
+    val pollinationsKey: String = "",
+    // Conectores (servidor MCP no portatil)
+    val connectorsEnabled: Boolean = false,
+    val connectorsUrl: String = "",
+    val connectorsKey: String = "",
+    val confirmActions: Boolean = true,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
+    val hasCloud: Boolean get() = cloudUrl.isNotBlank() && cloudModel.isNotBlank()
 }

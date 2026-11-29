@@ -1,4 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Chat Local</string>
+    <string name="sc_new">Nova conversa</string>
+    <string name="sc_voice">Modo de voz</string>
+    <string name="sc_image">Gerar imagem</string>
 </resources>

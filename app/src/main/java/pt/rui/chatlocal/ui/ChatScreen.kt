@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
@@ -50,12 +51,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
+import pt.rui.chatlocal.data.CLOUD_PREFIX
 import pt.rui.chatlocal.data.Conversation
 import pt.rui.chatlocal.data.Message
 import pt.rui.chatlocal.data.Project
 import pt.rui.chatlocal.data.ResponseStyle
 import pt.rui.chatlocal.data.Source
+import pt.rui.chatlocal.data.ToolUse
 import pt.rui.chatlocal.ui.theme.RespostaStyle
 import java.util.Locale
 
@@ -68,21 +72,49 @@ private val SUGESTOES = listOf(
 
 private data class CodeRequest(val code: String, val lang: String)
 
+const val ACTION_NEW = "pt.rui.chatlocal.NOVA"
+const val ACTION_VOICE = "pt.rui.chatlocal.VOZ"
+const val ACTION_IMAGE = "pt.rui.chatlocal.IMAGEM"
+
 @Composable
 fun ChatApp(vm: ChatViewModel, sharedText: String?) {
     val st by vm.ui.collectAsState()
-    var screen by rememberSaveable { mutableStateOf(if (st.settings.isConfigured) "chat" else "settings") }
+    var screen by rememberSaveable {
+        mutableStateOf(if (st.settings.isConfigured || st.settings.hasCloud) "chat" else "settings")
+    }
+    LaunchedEffect(st.pendingAction) {
+        when (st.pendingAction) {
+            ACTION_NEW -> { vm.consumeAction(); vm.newChat(); screen = "chat" }
+            ACTION_IMAGE -> { vm.consumeAction(); screen = "images" }
+            ACTION_VOICE -> screen = "chat" // o modo de voz arranca no ecra de chat
+        }
+    }
 
-    if (screen == "settings") {
-        BackHandler(enabled = st.settings.isConfigured) { screen = "chat" }
-        SettingsScreen(vm, st, onBack = { screen = "chat" })
-    } else {
-        ChatScreen(vm, st, sharedText, openSettings = { screen = "settings" })
+    when (screen) {
+        "settings" -> {
+            BackHandler(enabled = st.settings.isConfigured || st.settings.hasCloud) { screen = "chat" }
+            SettingsScreen(vm, st, onBack = { screen = "chat" })
+        }
+        "images" -> {
+            BackHandler { screen = "chat" }
+            ImagesScreen(vm, st, onBack = { screen = "chat" })
+        }
+        else -> ChatScreen(
+            vm, st, sharedText,
+            openSettings = { screen = "settings" },
+            openImages = { screen = "images" },
+        )
     }
 }
 
 @Composable
-private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, openSettings: () -> Unit) {
+private fun ChatScreen(
+    vm: ChatViewModel,
+    st: UiState,
+    sharedText: String?,
+    openSettings: () -> Unit,
+    openImages: () -> Unit,
+) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
@@ -95,6 +127,7 @@ private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, open
     var preview by remember { mutableStateOf<CodeRequest?>(null) }
     var pendingSave by remember { mutableStateOf<String?>(null) }
     var pendingExport by remember { mutableStateOf<String?>(null) }
+    var githubDialog by remember { mutableStateOf(false) }
 
     val saveCode = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         val text = pendingSave
@@ -129,6 +162,12 @@ private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, open
         val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         if (granted) vm.startVoice() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
     }
+    LaunchedEffect(st.pendingAction) {
+        if (st.pendingAction == ACTION_VOICE) {
+            vm.consumeAction()
+            startVoiceMode()
+        }
+    }
 
     CompositionLocalProvider(LocalCodeActions provides codeActions) {
         ModalNavigationDrawer(
@@ -146,6 +185,9 @@ private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, open
                     onDelete = { deleteTarget = it },
                     onPin = { vm.togglePin(it.id) },
                     onSettings = { scope.launch { drawer.close() }; openSettings() },
+                    onImages = { scope.launch { drawer.close() }; openImages() },
+                    onLoadRemote = vm::loadRemoteChats,
+                    onOpenRemote = { vm.openRemoteChat(it); scope.launch { drawer.close() } },
                 )
             },
         ) {
@@ -179,6 +221,8 @@ private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, open
                         onInput = { input = it },
                         onSend = { if (vm.send(input)) input = "" },
                         onVoiceMode = { startVoiceMode() },
+                        onGitHub = { githubDialog = true },
+                        onImage = { vm.setImagePrompt(input); openImages() },
                         modifier = Modifier
                             .navigationBarsPadding()
                             .imePadding(),
@@ -195,6 +239,7 @@ private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, open
                             st = st,
                             conv = conv,
                             onEdit = { id -> vm.editMessage(id)?.let { input = it } },
+                            onFollowup = { q -> vm.send(q) },
                         )
                     }
                 }
@@ -234,7 +279,25 @@ private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, open
         )
     }
     preview?.let { r -> ArtifactPreview(r.code, r.lang, onClose = { preview = null }) }
+    if (githubDialog) GitHubDialog(vm, st, onDismiss = { githubDialog = false })
     if (st.voice != VoiceState.OFF) VoiceOverlay(vm, st)
+    st.confirm?.let { c ->
+        AlertDialog(
+            onDismissRequest = { vm.answerConfirm(false) },
+            icon = { Icon(Icons.Outlined.Extension, null) },
+            title = { Text("Permitir esta ação?") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(c.title, style = MaterialTheme.typography.titleMedium)
+                    if (c.details.isNotBlank()) {
+                        Text(c.details, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { vm.answerConfirm(true) }) { Text("Permitir") } },
+            dismissButton = { TextButton(onClick = { vm.answerConfirm(false) }) { Text("Recusar") } },
+        )
+    }
 }
 
 // ------------------------------------------------------------------ Barra de topo
@@ -276,10 +339,11 @@ private fun TopBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
-                        val sub = when {
+                        val first = when {
                             st.current?.temporary == true || (isEmpty && st.temporary) -> "Conversa temporária"
                             else -> st.activeProject?.name
                         }
+                        val sub = listOfNotNull(first, st.connection?.let { "Ligado: $it" }).joinToString(" · ").ifBlank { null }
                         sub?.let {
                             Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                         }
@@ -358,6 +422,9 @@ private fun DrawerContent(
     onDelete: (Conversation) -> Unit,
     onPin: (Conversation) -> Unit,
     onSettings: () -> Unit,
+    onImages: () -> Unit,
+    onLoadRemote: () -> Unit,
+    onOpenRemote: (pt.rui.chatlocal.net.RemoteChat) -> Unit,
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     val list = remember(st.conversations, query) {
@@ -381,6 +448,13 @@ private fun DrawerContent(
                 icon = { Icon(Icons.Outlined.AddComment, null) },
                 selected = false,
                 onClick = onNew,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            NavigationDrawerItem(
+                label = { Text("Imagens") },
+                icon = { Icon(Icons.Outlined.Image, null) },
+                selected = false,
+                onClick = onImages,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
             OutlinedTextField(
@@ -447,6 +521,43 @@ private fun DrawerContent(
                         onDelete = { onDelete(c) },
                         onPin = { onPin(c) },
                     )
+                }
+                if (st.settings.isConfigured && st.settings.serverType == pt.rui.chatlocal.data.ServerType.OPEN_WEBUI) {
+                    item {
+                        Row(
+                            Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            SectionLabel("No portátil (Open WebUI)", Modifier.weight(1f))
+                            if (st.remoteLoading) {
+                                CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                Spacer(Modifier.width(12.dp))
+                            } else {
+                                IconButton(onClick = onLoadRemote) {
+                                    Icon(Icons.Filled.Refresh, contentDescription = "Carregar conversas do portátil")
+                                }
+                            }
+                        }
+                    }
+                    if (st.remoteChats.isEmpty()) {
+                        item {
+                            Text(
+                                "Toca em ↻ para ver as conversas do \"IA Local\" do portátil.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                    items(st.remoteChats, key = { "r" + it.id }) { r ->
+                        NavigationDrawerItem(
+                            label = { Text(r.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            icon = { Icon(Icons.Outlined.Computer, null, modifier = Modifier.size(18.dp)) },
+                            selected = st.current?.remoteId == r.id,
+                            onClick = { onOpenRemote(r) },
+                            modifier = Modifier.padding(horizontal = 8.dp),
+                        )
+                    }
                 }
             }
             HorizontalDivider()
@@ -589,6 +700,7 @@ private fun MessageList(
     st: UiState,
     conv: Conversation,
     onEdit: (String) -> Unit,
+    onFollowup: (String) -> Unit,
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
@@ -629,10 +741,36 @@ private fun MessageList(
                         streaming = streaming && isLast,
                         status = if (isLast) st.status else null,
                         canRegenerate = isLast && !streaming,
+                        canCloud = isLast && !streaming && st.settings.hasCloud && !m.displayed().model.startsWith(CLOUD_PREFIX),
                         speaking = st.speakingId == m.id,
-                        onRegenerate = vm::regenerate,
-                        onSpeak = { vm.speakMessage(m.id, m.content) },
+                        onRegenerate = { vm.regenerate() },
+                        onCloud = { vm.retryWithCloud() },
+                        onVersion = { d -> vm.showVersion(m.id, d) },
+                        onSpeak = { vm.speakMessage(m.id, m.displayed().content) },
                     )
+                }
+            }
+            if (!streaming && conv.followups.isNotEmpty()) {
+                item(key = "sugestoes") {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        conv.followups.forEach { q ->
+                            Surface(
+                                onClick = { onFollowup(q) },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            ) {
+                                Row(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        Icons.AutoMirrored.Filled.KeyboardArrowRight, null,
+                                        tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp),
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(q, style = MaterialTheme.typography.bodyMedium)
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -701,14 +839,18 @@ private fun AssistantMessage(
     streaming: Boolean,
     status: String?,
     canRegenerate: Boolean,
+    canCloud: Boolean,
     speaking: Boolean,
     onRegenerate: () -> Unit,
+    onCloud: () -> Unit,
+    onVersion: (Int) -> Unit,
     onSpeak: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val clipboard = LocalClipboardManager.current
-    val (inlineThink, answer) = remember(m.content) { splitThinking(m.content) }
-    val thinking = (m.thinking + "\n" + inlineThink).trim()
+    val d = m.displayed()
+    val (inlineThink, answer) = remember(d.content) { splitThinking(d.content) }
+    val thinking = (d.thinking + "\n" + inlineThink).trim()
     var showThink by remember { mutableStateOf(false) }
 
     Column(Modifier.fillMaxWidth()) {
@@ -742,15 +884,19 @@ private fun AssistantMessage(
             }
         }
 
+        if (m.shown == -1 && m.toolUses.isNotEmpty()) {
+            ToolUsesView(m.toolUses)
+        }
+
         if (answer.isBlank() && streaming) {
-            if (thinking.isEmpty()) {
+            if (thinking.isEmpty() || status != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
                     CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
                     Spacer(Modifier.width(10.dp))
                     Text(status ?: "A pensar…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
-        } else if (m.error) {
+        } else if (d.error) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
@@ -784,12 +930,28 @@ private fun AssistantMessage(
             }
         }
 
-        if (!streaming && (answer.isNotBlank() || m.error)) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        if (!streaming && (answer.isNotBlank() || d.error)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
+            ) {
+                if (m.versions.isNotEmpty()) {
+                    IconButton(onClick = { onVersion(-1) }, enabled = m.versionPosition > 1, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Versão anterior", modifier = Modifier.size(18.dp))
+                    }
+                    Text(
+                        "${m.versionPosition}/${m.versionCount}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    IconButton(onClick = { onVersion(1) }, enabled = m.versionPosition < m.versionCount, modifier = Modifier.size(32.dp)) {
+                        Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Versão seguinte", modifier = Modifier.size(18.dp))
+                    }
+                }
                 IconButton(onClick = { clipboard.setText(AnnotatedString(answer)) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Copiar", modifier = Modifier.size(18.dp))
                 }
-                if (!m.error) {
+                if (!d.error) {
                     IconButton(onClick = onSpeak, modifier = Modifier.size(36.dp)) {
                         Icon(
                             if (speaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
@@ -803,12 +965,16 @@ private fun AssistantMessage(
                         Icon(Icons.Filled.Refresh, contentDescription = "Gerar de novo", modifier = Modifier.size(18.dp))
                     }
                 }
+                if (canCloud) {
+                    IconButton(onClick = onCloud, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Outlined.Cloud, contentDescription = "Tentar com o modelo da nuvem", modifier = Modifier.size(18.dp))
+                    }
+                }
                 Text(
-                    statsText(m),
+                    statsText(d),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.padding(start = 6.dp),
                 )
             }
@@ -816,7 +982,62 @@ private fun AssistantMessage(
     }
 }
 
-private fun statsText(m: Message): String {
+@Composable
+private fun ToolUsesView(uses: List<ToolUse>) {
+    var open by remember { mutableStateOf(false) }
+    Column(Modifier.padding(bottom = 6.dp)) {
+        Row(
+            Modifier
+                .clip(RoundedCornerShape(8.dp))
+                .clickable { open = !open }
+                .padding(vertical = 4.dp, horizontal = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(Icons.Outlined.Extension, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(6.dp))
+            Text(
+                if (uses.size == 1) "Usou: ${uses[0].name}" else "Usou ${uses.size} conectores",
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Icon(
+                if (open) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+        AnimatedVisibility(open) {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(start = 8.dp, top = 4.dp)) {
+                uses.forEach { u ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(10.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (u.ok) Icons.Filled.Check else Icons.Filled.Close, null,
+                                    tint = if (u.ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(14.dp),
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(u.name, style = MaterialTheme.typography.labelLarge)
+                            }
+                            if (u.args.length > 2) {
+                                Text(u.args, style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 3, overflow = TextOverflow.Ellipsis)
+                            }
+                            Text(u.result, style = MaterialTheme.typography.bodySmall, maxLines = 8, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private fun statsText(m: Alt): String {
     val parts = mutableListOf<String>()
     if (m.model.isNotBlank()) parts += m.model
     if (m.durationMs > 0 && m.tokens > 0) {
@@ -907,6 +1128,8 @@ private fun Composer(
     onInput: (String) -> Unit,
     onSend: () -> Unit,
     onVoiceMode: () -> Unit,
+    onGitHub: () -> Unit,
+    onImage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -986,6 +1209,7 @@ private fun Composer(
                     if (s.webSearch) add("web")
                     if (s.style != ResponseStyle.NORMAL) add("style")
                     if (!s.thinking) add("think")
+                    if (s.connectorsEnabled) add("tools")
                 }
                 if (chips.isNotEmpty()) {
                     Row(
@@ -997,6 +1221,7 @@ private fun Composer(
                                 "web" -> OptionChip("Pesquisa web", Icons.Outlined.Language) { vm.updateSettings { it.copy(webSearch = false) } }
                                 "style" -> OptionChip(s.style.label, Icons.Outlined.Style) { vm.updateSettings { it.copy(style = ResponseStyle.NORMAL) } }
                                 "think" -> OptionChip("Rápido", Icons.Outlined.Bolt) { vm.updateSettings { it.copy(thinking = true) } }
+                                "tools" -> OptionChip("Conectores", Icons.Outlined.Extension) { vm.updateSettings { it.copy(connectorsEnabled = false) } }
                             }
                         }
                     }
@@ -1049,6 +1274,16 @@ private fun Composer(
                                 onClick = { attachMenu = false; pickFile.launch(arrayOf("*/*")) },
                             )
                             DropdownMenuItem(
+                                text = { Text("Do GitHub (ficheiro ou erro)") },
+                                leadingIcon = { Icon(Icons.Outlined.Code, null) },
+                                onClick = { attachMenu = false; onGitHub() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Gerar imagem") },
+                                leadingIcon = { Icon(Icons.Outlined.Brush, null) },
+                                onClick = { attachMenu = false; onImage() },
+                            )
+                            DropdownMenuItem(
                                 text = { Text("Página web (link)") },
                                 leadingIcon = { Icon(Icons.Outlined.Link, null) },
                                 onClick = { attachMenu = false; linkDialog = true },
@@ -1077,6 +1312,12 @@ private fun Composer(
                                 leadingIcon = { Icon(Icons.Outlined.Language, null) },
                                 trailingIcon = { Switch(checked = s.webSearch, onCheckedChange = null) },
                                 onClick = { vm.updateSettings { it.copy(webSearch = !it.webSearch) } },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Conectores (Tesla, casa, GitHub, PC)") },
+                                leadingIcon = { Icon(Icons.Outlined.Extension, null) },
+                                trailingIcon = { Switch(checked = s.connectorsEnabled, onCheckedChange = null) },
+                                onClick = { vm.updateSettings { it.copy(connectorsEnabled = !it.connectorsEnabled) } },
                             )
                             DropdownMenuItem(
                                 text = { Text("Raciocínio alargado") },

@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="nova"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_chat"
+        android:shortcutShortLabel="@string/sc_new">
+        <intent
+            android:action="pt.rui.chatlocal.NOVA"
+            android:targetPackage="pt.rui.chatlocal"
+            android:targetClass="pt.rui.chatlocal.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="voz"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_voice"
+        android:shortcutShortLabel="@string/sc_voice">
+        <intent
+            android:action="pt.rui.chatlocal.VOZ"
+            android:targetPackage="pt.rui.chatlocal"
+            android:targetClass="pt.rui.chatlocal.MainActivity" />
+    </shortcut>
+    <shortcut
+        android:shortcutId="imagem"
+        android:enabled="true"
+        android:icon="@drawable/ic_shortcut_image"
+        android:shortcutShortLabel="@string/sc_image">
+        <intent
+            android:action="pt.rui.chatlocal.IMAGEM"
+            android:targetPackage="pt.rui.chatlocal"
+            android:targetClass="pt.rui.chatlocal.MainActivity" />
+    </shortcut>
+</shortcuts>

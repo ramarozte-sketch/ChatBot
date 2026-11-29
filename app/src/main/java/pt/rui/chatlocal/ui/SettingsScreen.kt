@@ -41,6 +41,12 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var modelMenu by remember { mutableStateOf(false) }
     var newMemory by remember { mutableStateOf("") }
     var promptEdit by remember { mutableStateOf<SavedPrompt?>(null) }
+    var remoteMsg by remember { mutableStateOf<String?>(null) }
+    var cloudMsg by remember { mutableStateOf<String?>(null) }
+    var cloudModels by remember { mutableStateOf<List<String>>(emptyList()) }
+    var cloudMenu by remember { mutableStateOf(false) }
+    var connMsg by remember { mutableStateOf<String?>(null) }
+    var imgMsg by remember { mutableStateOf<String?>(null) }
     val pt = Locale.forLanguageTag("pt-PT")
 
     fun save() {
@@ -58,7 +64,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                     }
                 },
                 actions = {
-                    TextButton(onClick = { save() }, enabled = s.baseUrl.isNotBlank()) { Text("Guardar") }
+                    TextButton(onClick = { save() }, enabled = s.baseUrl.isNotBlank() || s.hasCloud) { Text("Guardar") }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
             )
@@ -150,6 +156,31 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                     color = if (testOk) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 )
             }
+
+            // ---------------- Fora de casa ----------------
+            Section("Fora de casa")
+            Hint("Endereço do portátil quando não estás no Wi-Fi de casa (ex.: o IP do Tailscale, 100.x.y.z). A app escolhe sozinha o que funcionar.")
+            OutlinedTextField(
+                value = s.remoteUrl,
+                onValueChange = { s = s.copy(remoteUrl = it.trim()) },
+                label = { Text("Endereço fora de casa") },
+                placeholder = { Text("http://100.64.0.10:8080") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedButton(
+                enabled = s.remoteUrl.isNotBlank(),
+                onClick = {
+                    remoteMsg = "A testar…"
+                    scope.launch {
+                        remoteMsg = vm.testConnection(s, remote = true).fold(
+                            { "Ligação OK · ${it.size} modelo(s)" }, { "Falhou: ${it.message}" },
+                        )
+                    }
+                },
+            ) { Text("Testar endereço de fora") }
+            remoteMsg?.let { Hint(it) }
 
             // ---------------- Modelo ----------------
             Section("Modelo")
@@ -285,6 +316,136 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             OutlinedButton(onClick = { vm.testVoice(s.speechRate) }) { Text("Testar voz") }
             Hint("A voz usa o motor de texto para fala do Android. Para mudar a voz, vai às definições do telemóvel › Acessibilidade › Texto para voz.")
 
+            // ---------------- Extras ----------------
+            Section("Conversa")
+            SwitchRow("Títulos automáticos", "O modelo dá um título curto a cada conversa nova.", s.autoTitles) { s = s.copy(autoTitles = it) }
+            SwitchRow("Perguntas sugeridas", "No fim de cada resposta aparecem 3 perguntas para continuar.", s.followups) { s = s.copy(followups = it) }
+            SwitchRow("Notificação quando acabar", "Avisa quando uma resposta ou imagem fica pronta com a app em segundo plano.", s.notifications) { s = s.copy(notifications = it) }
+            SwitchRow(
+                "Sincronizar com o portátil",
+                "As conversas do telemóvel também aparecem no Open WebUI do portátil. No menu lateral podes abrir as do portátil.",
+                s.syncOpenWebUI,
+            ) { s = s.copy(syncOpenWebUI = it) }
+
+            // ---------------- Nuvem ----------------
+            Section("Modelo de reforço na nuvem")
+            Hint("Opcional. Um serviço compatível com a API da OpenAI (ex.: DeepSeek ou OpenRouter), pago por uso. Aparece no seletor de modelos com ☁ e no botão de nuvem de cada resposta.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = s.cloudUrl.contains("deepseek"),
+                    onClick = { s = s.copy(cloudUrl = "https://api.deepseek.com", cloudModel = s.cloudModel.ifBlank { "deepseek-chat" }) },
+                    label = { Text("DeepSeek") },
+                )
+                FilterChip(
+                    selected = s.cloudUrl.contains("openrouter"),
+                    onClick = { s = s.copy(cloudUrl = "https://openrouter.ai/api/v1") },
+                    label = { Text("OpenRouter") },
+                )
+            }
+            OutlinedTextField(
+                value = s.cloudUrl, onValueChange = { s = s.copy(cloudUrl = it.trim()) },
+                label = { Text("Endereço da API") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = s.cloudKey, onValueChange = { s = s.copy(cloudKey = it.trim()) },
+                label = { Text("Chave API") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+            ExposedDropdownMenuBox(expanded = cloudMenu, onExpandedChange = { cloudMenu = it }) {
+                OutlinedTextField(
+                    value = s.cloudModel,
+                    onValueChange = { s = s.copy(cloudModel = it.trim()) },
+                    label = { Text("Modelo") },
+                    singleLine = true,
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = cloudMenu) },
+                    modifier = Modifier.menuAnchor().fillMaxWidth(),
+                )
+                ExposedDropdownMenu(expanded = cloudMenu && cloudModels.isNotEmpty(), onDismissRequest = { cloudMenu = false }) {
+                    cloudModels.take(80).forEach { m ->
+                        DropdownMenuItem(text = { Text(m) }, onClick = { s = s.copy(cloudModel = m); cloudMenu = false })
+                    }
+                }
+            }
+            OutlinedButton(
+                enabled = s.cloudUrl.isNotBlank(),
+                onClick = {
+                    cloudMsg = "A testar…"
+                    scope.launch {
+                        vm.testCloud(s).onSuccess {
+                            cloudModels = it
+                            cloudMsg = "Ligação OK · ${it.size} modelo(s). Escolhe um na lista."
+                        }.onFailure { cloudMsg = "Falhou: ${it.message}" }
+                    }
+                },
+            ) { Text("Testar e listar modelos") }
+            cloudMsg?.let { Hint(it) }
+
+            // ---------------- Conectores ----------------
+            Section("Conectores (MCP)")
+            Hint("Ligam o modelo ao Tesla, à casa (solar, TV, soundbar), ao GitHub e aos ficheiros do portátil. Correm no portátil (\"Conectores do Rui\"). A chave está no ficheiro conectores\\config.json do portátil.")
+            SwitchRow("Usar conectores", "Também podes ligar e desligar no botão de opções do chat.", s.connectorsEnabled) { s = s.copy(connectorsEnabled = it) }
+            OutlinedTextField(
+                value = s.connectorsUrl, onValueChange = { s = s.copy(connectorsUrl = it.trim()) },
+                label = { Text("Endereço (opcional)") },
+                placeholder = { Text("Automático: portátil, porta 8765") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = s.connectorsKey, onValueChange = { s = s.copy(connectorsKey = it.trim()) },
+                label = { Text("Chave dos conectores") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+            SwitchRow("Pedir confirmação para ações", "Antes de trancar o carro, ligar a TV, escrever ficheiros, etc.", s.confirmActions) { s = s.copy(confirmActions = it) }
+            OutlinedButton(onClick = {
+                connMsg = "A testar…"
+                scope.launch {
+                    vm.testConnectors(s).onSuccess { list ->
+                        connMsg = "Ligação OK · ${list.size} ferramentas: " + list.joinToString(", ") { it.title }.take(400)
+                    }.onFailure { connMsg = "Falhou: ${it.message}" }
+                }
+            }) { Text("Testar conectores") }
+            connMsg?.let { Hint(it) }
+
+            // ---------------- GitHub ----------------
+            Section("GitHub")
+            Hint("Token pessoal (github.com › Settings › Developer settings › Fine-grained tokens) com leitura de Contents e Actions. Serve para anexar ficheiros e erros do Actions no botão +.")
+            OutlinedTextField(
+                value = s.githubToken, onValueChange = { s = s.copy(githubToken = it.trim()) },
+                label = { Text("Token do GitHub") }, singleLine = true,
+                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+
+            // ---------------- Imagens ----------------
+            Section("Imagens")
+            OutlinedTextField(
+                value = s.comfyUrl, onValueChange = { s = s.copy(comfyUrl = it.trim()) },
+                label = { Text("Endereço do ComfyUI (opcional)") },
+                placeholder = { Text("Automático: portátil, porta 8188") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = s.imageCheckpoint, onValueChange = { s = s.copy(imageCheckpoint = it.trim()) },
+                label = { Text("Modelo de imagem (opcional)") },
+                placeholder = { Text("Automático: DreamShaper XL") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedButton(onClick = {
+                imgMsg = "A testar…"
+                scope.launch {
+                    imgMsg = vm.comfyCheckpoints().fold(
+                        { if (it.isEmpty()) "ComfyUI ligado, mas sem modelos instalados." else "ComfyUI OK · modelos: " + it.joinToString(", ") },
+                        { "Falhou: ${it.message}" },
+                    )
+                }
+            }) { Text("Testar ComfyUI") }
+            imgMsg?.let { Hint(it) }
+            OutlinedTextField(
+                value = s.pollinationsKey, onValueChange = { s = s.copy(pollinationsKey = it.trim()) },
+                label = { Text("Chave Pollinations (opcional)") },
+                supportingText = { Text("Sem chave: até 768×768 px e uma imagem a cada ~45 s.") },
+                singleLine = true, visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
+            )
+
             // ---------------- Aspeto ----------------
             Section("Aspeto")
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -296,7 +457,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             Spacer(Modifier.height(8.dp))
             Button(
                 onClick = { save() },
-                enabled = s.baseUrl.isNotBlank(),
+                enabled = s.baseUrl.isNotBlank() || s.hasCloud,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Guardar") }

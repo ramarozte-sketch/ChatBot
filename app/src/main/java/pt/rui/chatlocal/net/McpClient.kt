@@ -1,0 +1,129 @@
+package pt.rui.chatlocal.net
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Ferramenta oferecida por um servidor MCP. */
+data class McpTool(
+    val name: String,
+    val title: String,
+    val description: String,
+    val schema: JSONObject,
+    val readOnly: Boolean,
+)
+
+/**
+ * Cliente MCP minimo (transporte "Streamable HTTP", JSON-RPC 2.0).
+ * Fala com o servidor "Conectores do Rui" que corre no portatil.
+ */
+class McpClient {
+    private val http = OkHttpClient.Builder()
+        .connectTimeout(8, TimeUnit.SECONDS)
+        .readTimeout(90, TimeUnit.SECONDS)
+        .callTimeout(120, TimeUnit.SECONDS)
+        .build()
+    private val json = "application/json".toMediaType()
+    private var sessionId: String? = null
+    private var sessionUrl: String? = null
+    private var nextId = 1
+
+    private fun post(url: String, key: String, body: JSONObject): JSONObject? {
+        val req = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-06-18")
+            .apply {
+                if (key.isNotBlank()) header("Authorization", "Bearer ${key.trim()}")
+                sessionId?.takeIf { sessionUrl == url }?.let { header("Mcp-Session-Id", it) }
+            }
+            .post(body.toString().toRequestBody(json))
+            .build()
+        http.newCall(req).execute().use { r ->
+            r.header("Mcp-Session-Id")?.let { sessionId = it; sessionUrl = url }
+            val text = r.body?.string().orEmpty()
+            if (r.code == 401 || r.code == 403) throw IOException("Chave dos conectores errada (${r.code}). Confirma-a nas Definições.")
+            if (r.code == 404 && sessionId != null) { sessionId = null; throw IOException("Sessão expirada") }
+            if (!r.isSuccessful) throw IOException("O servidor de conectores respondeu ${r.code}: ${text.take(200)}")
+            if (text.isBlank()) return null
+            val type = r.header("Content-Type").orEmpty()
+            val payload = if (type.contains("event-stream")) {
+                // Le a ultima mensagem "data:" do stream SSE
+                text.lines().filter { it.startsWith("data:") }.map { it.removePrefix("data:").trim() }
+                    .lastOrNull { it.startsWith("{") } ?: return null
+            } else text
+            return JSONObject(payload)
+        }
+    }
+
+    private fun rpc(url: String, key: String, method: String, params: JSONObject): JSONObject {
+        val body = JSONObject().put("jsonrpc", "2.0").put("id", nextId++).put("method", method).put("params", params)
+        val res = post(url, key, body) ?: throw IOException("Resposta vazia do servidor de conectores")
+        res.optJSONObject("error")?.let { e -> throw IOException(e.optString("message", "erro do servidor")) }
+        return res.optJSONObject("result") ?: JSONObject()
+    }
+
+    private fun initialize(url: String, key: String) {
+        sessionId = null
+        rpc(
+            url, key, "initialize",
+            JSONObject()
+                .put("protocolVersion", "2025-06-18")
+                .put("capabilities", JSONObject())
+                .put("clientInfo", JSONObject().put("name", "Chat Local").put("version", "3.0")),
+        )
+        runCatching {
+            post(url, key, JSONObject().put("jsonrpc", "2.0").put("method", "notifications/initialized"))
+        }
+    }
+
+    private fun <T> withSession(url: String, key: String, block: () -> T): T {
+        if (sessionUrl != url) initialize(url, key)
+        return try {
+            block()
+        } catch (e: IOException) {
+            if (e.message == "Sessão expirada") { initialize(url, key); block() } else throw e
+        }
+    }
+
+    suspend fun listTools(url: String, key: String): List<McpTool> = withContext(Dispatchers.IO) {
+        initialize(url, key)
+        val res = withSession(url, key) { rpc(url, key, "tools/list", JSONObject()) }
+        val arr = res.optJSONArray("tools") ?: JSONArray()
+        (0 until arr.length()).map {
+            val t = arr.getJSONObject(it)
+            val ann = t.optJSONObject("annotations")
+            McpTool(
+                name = t.optString("name"),
+                title = t.optString("title").ifBlank { ann?.optString("title").orEmpty() }.ifBlank { t.optString("name") },
+                description = t.optString("description"),
+                schema = t.optJSONObject("inputSchema") ?: JSONObject().put("type", "object").put("properties", JSONObject()),
+                readOnly = ann?.optBoolean("readOnlyHint", false) ?: false,
+            )
+        }
+    }
+
+    /** Executa uma ferramenta. Devolve (texto do resultado, correu bem). */
+    suspend fun callTool(url: String, key: String, name: String, args: JSONObject): Pair<String, Boolean> =
+        withContext(Dispatchers.IO) {
+            val res = withSession(url, key) {
+                rpc(url, key, "tools/call", JSONObject().put("name", name).put("arguments", args))
+            }
+            val content = res.optJSONArray("content") ?: JSONArray()
+            val text = buildString {
+                for (i in 0 until content.length()) {
+                    val c = content.getJSONObject(i)
+                    if (c.optString("type") == "text") append(c.optString("text")).append('\n')
+                }
+                if (isEmpty()) res.optJSONObject("structuredContent")?.let { append(it.toString()) }
+            }.trim()
+            text.ifBlank { "(sem resultado)" } to !res.optBoolean("isError", false)
+        }
+}

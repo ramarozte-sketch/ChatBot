@@ -19,13 +19,57 @@ data class Delta(
     val content: String = "",
     val reasoning: String = "",
     val completionTokens: Int = 0,
+    val toolCalls: List<ToolCallDelta> = emptyList(),
 )
 
-/**
- * Fala com o servidor local usando a API compativel com OpenAI:
- *  - Open WebUI: /api/models e /api/chat/completions (com chave API)
- *  - Ollama:     /v1/models  e /v1/chat/completions
- */
+/** Pedaco de um pedido de ferramenta feito pelo modelo (chega aos bocados no streaming). */
+data class ToolCallDelta(val index: Int, val id: String, val name: String, val arguments: String)
+
+/** Servidor de chat: o portatil (Open WebUI / Ollama) ou um servico na nuvem compativel com OpenAI. */
+data class Endpoint(
+    val base: String,
+    val key: String,
+    val chatPath: String,
+    val modelsPath: String,
+    val local: Boolean,
+    val openWebUI: Boolean,
+) {
+    companion object {
+        fun normalize(url: String): String {
+            var u = url.trim().trimEnd('/')
+            if (u.isNotEmpty() && !u.startsWith("http://") && !u.startsWith("https://")) u = "http://$u"
+            return u
+        }
+
+        fun local(s: Settings, url: String): Endpoint {
+            val owui = s.serverType == ServerType.OPEN_WEBUI
+            return Endpoint(
+                base = normalize(url),
+                key = s.apiKey.trim(),
+                chatPath = if (owui) "/api/chat/completions" else "/v1/chat/completions",
+                modelsPath = if (owui) "/api/models" else "/v1/models",
+                local = true,
+                openWebUI = owui,
+            )
+        }
+
+        fun cloud(s: Settings): Endpoint {
+            var base = normalize(s.cloudUrl)
+            if (base.startsWith("http://")) base = "https://" + base.removePrefix("http://")
+            return Endpoint(
+                base = base.removeSuffix("/chat/completions"),
+                key = s.cloudKey.trim(),
+                chatPath = "/chat/completions",
+                modelsPath = "/models",
+                local = false,
+                openWebUI = false,
+            )
+        }
+    }
+}
+
+data class RemoteChat(val id: String, val title: String, val updatedAt: Long)
+
 class ApiClient {
     private val http = OkHttpClient.Builder()
         .connectTimeout(15, TimeUnit.SECONDS)
@@ -33,26 +77,28 @@ class ApiClient {
         .writeTimeout(2, TimeUnit.MINUTES)
         .build()
 
-    private fun base(s: Settings): String {
-        var u = s.baseUrl.trim().trimEnd('/')
-        if (!u.startsWith("http://") && !u.startsWith("https://")) u = "http://$u"
-        return u
-    }
+    private val quick = http.newBuilder()
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(8, TimeUnit.SECONDS)
+        .callTimeout(10, TimeUnit.SECONDS)
+        .build()
 
-    private fun modelsPath(s: Settings) =
-        if (s.serverType == ServerType.OLLAMA) "/v1/models" else "/api/models"
+    private val medium = http.newBuilder()
+        .readTimeout(3, TimeUnit.MINUTES)
+        .callTimeout(4, TimeUnit.MINUTES)
+        .build()
 
-    private fun chatPath(s: Settings) =
-        if (s.serverType == ServerType.OLLAMA) "/v1/chat/completions" else "/api/chat/completions"
-
-    private fun Request.Builder.auth(s: Settings): Request.Builder {
-        if (s.apiKey.isNotBlank()) header("Authorization", "Bearer ${s.apiKey.trim()}")
+    private fun Request.Builder.auth(ep: Endpoint): Request.Builder {
+        if (ep.key.isNotBlank()) header("Authorization", "Bearer ${ep.key}")
         return this
     }
 
-    suspend fun listModels(s: Settings): List<String> = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(base(s) + modelsPath(s)).auth(s).get().build()
-        http.newCall(req).execute().use { r ->
+    private val json = "application/json".toMediaType()
+
+    // ---------------- Modelos ----------------
+    suspend fun listModels(ep: Endpoint, fast: Boolean = false): List<String> = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(ep.base + ep.modelsPath).auth(ep).get().build()
+        (if (fast) quick else http).newCall(req).execute().use { r ->
             val body = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException(httpError(r.code, body))
             val arr = runCatching { JSONObject(body).optJSONArray("data") }.getOrNull() ?: JSONArray()
@@ -63,20 +109,32 @@ class ApiClient {
         }
     }
 
-    fun newChatCall(s: Settings, model: String, messages: JSONArray, thinking: Boolean): Call {
+    // ---------------- Chat ----------------
+    fun newChatCall(
+        ep: Endpoint,
+        model: String,
+        messages: JSONArray,
+        temperature: Float,
+        thinking: Boolean,
+        tools: JSONArray? = null,
+        viaProxy: Boolean = true,
+    ): Call {
         val body = JSONObject()
             .put("model", model)
             .put("messages", messages)
             .put("stream", true)
-            .put("temperature", s.temperature.toDouble())
+            .put("temperature", temperature.toDouble())
             .put("stream_options", JSONObject().put("include_usage", true))
         // Pedido para desligar o raciocinio (respostas mais rapidas). Ignorado se o servidor nao suportar.
-        if (!thinking) body.put("think", false)
+        if (ep.local && !thinking) body.put("think", false)
+        if (tools != null && tools.length() > 0) body.put("tools", tools)
+        // Com ferramentas, no Open WebUI fala diretamente com o Ollama (o pedido passa sem alteracoes)
+        val path = if (viaProxy && tools != null && tools.length() > 0 && ep.openWebUI) "/ollama/v1/chat/completions" else ep.chatPath
         val req = Request.Builder()
-            .url(base(s) + chatPath(s))
-            .auth(s)
+            .url(ep.base + path)
+            .auth(ep)
             .header("Accept", "text/event-stream")
-            .post(body.toString().toRequestBody("application/json".toMediaType()))
+            .post(body.toString().toRequestBody(json))
             .build()
         return http.newCall(req)
     }
@@ -105,7 +163,107 @@ class ApiClient {
                 val delta = choices.getJSONObject(0).optJSONObject("delta") ?: continue
                 val content = delta.str("content")
                 val reasoning = delta.str("reasoning_content").ifEmpty { delta.str("reasoning") }
-                if (content.isNotEmpty() || reasoning.isNotEmpty()) onDelta(Delta(content, reasoning))
+                val calls = delta.optJSONArray("tool_calls")?.let { arr ->
+                    (0 until arr.length()).map { i ->
+                        val tc = arr.getJSONObject(i)
+                        val fn = tc.optJSONObject("function")
+                        ToolCallDelta(
+                            index = tc.optInt("index", i),
+                            id = tc.str("id"),
+                            name = fn?.str("name").orEmpty(),
+                            arguments = fn?.let { f ->
+                                if (f.isNull("arguments")) "" else f.opt("arguments")?.let { a -> if (a is JSONObject) a.toString() else a.toString() }.orEmpty()
+                            }.orEmpty(),
+                        )
+                    }
+                }.orEmpty()
+                if (content.isNotEmpty() || reasoning.isNotEmpty() || calls.isNotEmpty()) {
+                    onDelta(Delta(content, reasoning, toolCalls = calls))
+                }
+            }
+        }
+    }
+
+    /** Pedido curto sem streaming (titulos, sugestoes, melhorar descricoes de imagens). */
+    suspend fun complete(ep: Endpoint, model: String, system: String, user: String, maxTokens: Int = 300): String =
+        withContext(Dispatchers.IO) {
+            val messages = JSONArray()
+                .put(JSONObject().put("role", "system").put("content", if (ep.local) "$system\n/no_think" else system))
+                .put(JSONObject().put("role", "user").put("content", user))
+            val body = JSONObject()
+                .put("model", model)
+                .put("messages", messages)
+                .put("stream", false)
+                .put("temperature", 0.4)
+                .put("max_tokens", maxTokens)
+            if (ep.local) body.put("think", false)
+            val req = Request.Builder()
+                .url(ep.base + ep.chatPath)
+                .auth(ep)
+                .post(body.toString().toRequestBody(json))
+                .build()
+            medium.newCall(req).execute().use { r ->
+                val txt = r.body?.string().orEmpty()
+                if (!r.isSuccessful) throw IOException(httpError(r.code, txt))
+                val msg = JSONObject(txt).optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("message")
+                val content = msg?.str("content").orEmpty()
+                // Retira raciocinio que venha no texto
+                content.replace(Regex("<think>[\\s\\S]*?</think>"), "")
+                    .replace(Regex("<details[\\s\\S]*?</details>"), "")
+                    .trim()
+            }
+        }
+
+    // ---------------- Open WebUI: conversas (sincronizacao) ----------------
+    suspend fun listRemoteChats(ep: Endpoint): List<RemoteChat> = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(ep.base + "/api/v1/chats/?page=1").auth(ep).get().build()
+        http.newCall(req).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException(httpError(r.code, body))
+            val arr = JSONArray(body)
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                RemoteChat(o.optString("id"), o.optString("title", "Conversa"), o.optLong("updated_at", 0L))
+            }.filter { it.id.isNotBlank() }
+        }
+    }
+
+    suspend fun getRemoteChat(ep: Endpoint, id: String): JSONObject = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url(ep.base + "/api/v1/chats/$id").auth(ep).get().build()
+        http.newCall(req).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException(httpError(r.code, body))
+            JSONObject(body)
+        }
+    }
+
+    /** Cria (id nulo) ou atualiza uma conversa no Open WebUI. Devolve o id. */
+    suspend fun saveRemoteChat(ep: Endpoint, id: String?, chat: JSONObject): String = withContext(Dispatchers.IO) {
+        val url = ep.base + if (id == null) "/api/v1/chats/new" else "/api/v1/chats/$id"
+        val body = JSONObject().put("chat", chat).toString().toRequestBody(json)
+        val req = Request.Builder().url(url).auth(ep).post(body).build()
+        http.newCall(req).execute().use { r ->
+            val txt = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException(httpError(r.code, txt))
+            JSONObject(txt).optString("id").ifBlank { id ?: throw IOException("O servidor não devolveu o id") }
+        }
+    }
+
+    // ---------------- Libertar a placa grafica ----------------
+    /** Pede ao Ollama para descarregar os modelos de texto da memoria (antes de gerar imagens). */
+    suspend fun unloadTextModels(ep: Endpoint) = withContext(Dispatchers.IO) {
+        val prefix = if (ep.openWebUI) "/ollama" else ""
+        runCatching {
+            val req = Request.Builder().url(ep.base + "$prefix/api/ps").auth(ep).get().build()
+            val names = quick.newCall(req).execute().use { r ->
+                val o = JSONObject(r.body?.string().orEmpty())
+                val arr = o.optJSONArray("models") ?: JSONArray()
+                (0 until arr.length()).map { arr.getJSONObject(it).optString("name") }.filter { it.isNotBlank() }
+            }
+            names.forEach { name ->
+                val body = JSONObject().put("model", name).put("keep_alive", 0).toString().toRequestBody(json)
+                val r2 = Request.Builder().url(ep.base + "$prefix/api/generate").auth(ep).post(body).build()
+                runCatching { medium.newCall(r2).execute().close() }
             }
         }
     }
@@ -113,12 +271,14 @@ class ApiClient {
     private fun JSONObject.str(key: String): String = if (isNull(key)) "" else optString(key, "")
 
     private fun httpError(code: Int, body: String): String {
-        val detail = runCatching { JSONObject(body).let { it.optString("detail").ifBlank { it.toString() } } }
-            .getOrDefault(body)
-            .take(300)
+        val detail = runCatching {
+            val o = JSONObject(body)
+            o.optString("detail").ifBlank { o.optJSONObject("error")?.optString("message").orEmpty() }.ifBlank { o.toString() }
+        }.getOrDefault(body).take(300)
         return when (code) {
             401, 403 -> "Sem autorização ($code). Verifica a chave API nas Definições. $detail"
-            404 -> "Endereço não encontrado (404). Confirma o tipo de servidor e o endereço. $detail"
+            402 -> "Sem saldo ou limite atingido (402). $detail"
+            404 -> "Endereço não encontrado (404). Confirma o endereço e o tipo de servidor. $detail"
             else -> "Erro do servidor ($code): $detail"
         }
     }
