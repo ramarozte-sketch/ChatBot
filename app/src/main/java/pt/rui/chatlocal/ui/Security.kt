@@ -46,6 +46,11 @@ fun canAuthenticate(ctx: Context): Boolean =
 fun authenticate(ctx: Context, title: String, subtitle: String?, onOk: () -> Unit, onFail: () -> Unit = {}) {
     val act = ctx.findActivity()
     if (act == null || !canAuthenticate(ctx)) { onOk(); return }
+    // O pedido tem de ser feito com a app visivel; se ainda nao estiver, tenta ja a seguir
+    if (!act.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
+        act.window.decorView.postDelayed({ authenticate(ctx, title, subtitle, onOk, onFail) }, 300)
+        return
+    }
     val prompt = BiometricPrompt(
         act, ContextCompat.getMainExecutor(ctx),
         object : BiometricPrompt.AuthenticationCallback() {

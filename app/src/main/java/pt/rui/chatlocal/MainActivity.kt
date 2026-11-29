@@ -95,7 +95,7 @@ class MainActivity : FragmentActivity() {
     }
 
     companion object {
-        private const val LOCK_AFTER_MS = 30_000L
+        private const val LOCK_AFTER_MS = 10_000L
     }
 
     private fun copyToClipboard(text: String) {

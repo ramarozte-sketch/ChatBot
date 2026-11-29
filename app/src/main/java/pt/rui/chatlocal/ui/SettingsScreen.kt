@@ -61,12 +61,19 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         onBack()
     }
 
+    /** Voltar atras tambem guarda (antes, as alteracoes perdiam-se sem carregar em "Guardar"). */
+    fun back() {
+        if (s != st.settings && (s.baseUrl.isNotBlank() || s.hasCloud || !st.settings.isConfigured)) vm.saveSettings(s)
+        onBack()
+    }
+    androidx.activity.compose.BackHandler { back() }
+
     Scaffold(
         topBar = {
             TopAppBar(
                 title = { Text("Definições") },
                 navigationIcon = {
-                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
+                    IconButton(onClick = { back() }) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
                 },
                 actions = {
                     TextButton(onClick = { save() }, enabled = s.baseUrl.isNotBlank() || s.hasCloud) { Text("Guardar") }
@@ -353,8 +360,25 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
 
             // ---------------- Seguranca e assistente ----------------
             Section("Segurança")
-            SwitchRow("Bloquear a app", "Pede a impressão digital, o rosto ou o PIN ao abrir e depois de 30 s em segundo plano.", s.lockApp) { s = s.copy(lockApp = it) }
-            SwitchRow("Confirmar ações com biometria", "Ao permitir uma ação de um conector (carro, casa, comandos no portátil) pede a impressão digital.", s.lockActions) { s = s.copy(lockActions = it) }
+            SwitchRow("Bloquear a app", "Pede a impressão digital, o rosto ou o PIN ao abrir a app e sempre que voltas a ela (depois de 10 s fora).", s.lockApp) { on ->
+                if (!on) {
+                    s = s.copy(lockApp = false)
+                    vm.updateSettings { it.copy(lockApp = false) }
+                } else if (!canAuthenticate(ctx)) {
+                    vm.toast("O telemóvel não tem impressão digital, rosto nem PIN configurados.")
+                } else {
+                    // Confirma ja a biometria e guarda logo a opcao
+                    authenticate(ctx, "Ativar o bloqueio", "Confirma a tua impressão digital", onOk = {
+                        s = s.copy(lockApp = true)
+                        vm.updateSettings { it.copy(lockApp = true) }
+                        vm.toast("Bloqueio ativado")
+                    }, onFail = { vm.toast("Bloqueio não ativado") })
+                }
+            }
+            SwitchRow("Confirmar ações com biometria", "Ao permitir uma ação de um conector (carro, casa, comandos no portátil) pede a impressão digital.", s.lockActions) { on ->
+                s = s.copy(lockActions = on)
+                vm.updateSettings { it.copy(lockActions = on) }
+            }
 
             Section("Assistente do telemóvel")
             Hint("Escolhe o Chat Local como \"App de assistente digital\". Depois, ao manter premida a tecla lateral (ou ao deslizar de um canto), abre logo o modo de voz. Também tens o widget no ecrã inicial e o botão nas Definições rápidas.")
