@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- O servidor local (Open WebUI / Ollama) usa http na rede de casa -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

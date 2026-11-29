@@ -1,0 +1,1282 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+
+package pt.rui.chatlocal.ui
+
+import android.Manifest
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.speech.RecognizerIntent
+import android.util.Base64
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.automirrored.outlined.InsertDriveFile
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
+import kotlinx.coroutines.launch
+import pt.rui.chatlocal.data.Attachment
+import pt.rui.chatlocal.data.Conversation
+import pt.rui.chatlocal.data.Message
+import pt.rui.chatlocal.data.Project
+import pt.rui.chatlocal.data.ResponseStyle
+import pt.rui.chatlocal.data.Source
+import pt.rui.chatlocal.ui.theme.RespostaStyle
+import java.util.Locale
+
+private val SUGESTOES = listOf(
+    "Explica-me este erro do GitHub Actions",
+    "Revê este código Kotlin e sugere melhorias",
+    "Cria uma página HTML com um relógio animado",
+    "Quais são as novidades do Android esta semana?",
+)
+
+private data class CodeRequest(val code: String, val lang: String)
+
+@Composable
+fun ChatApp(vm: ChatViewModel, sharedText: String?) {
+    val st by vm.ui.collectAsState()
+    var screen by rememberSaveable { mutableStateOf(if (st.settings.isConfigured) "chat" else "settings") }
+
+    if (screen == "settings") {
+        BackHandler(enabled = st.settings.isConfigured) { screen = "chat" }
+        SettingsScreen(vm, st, onBack = { screen = "chat" })
+    } else {
+        ChatScreen(vm, st, sharedText, openSettings = { screen = "settings" })
+    }
+}
+
+@Composable
+private fun ChatScreen(vm: ChatViewModel, st: UiState, sharedText: String?, openSettings: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val snack = remember { SnackbarHostState() }
+    var input by rememberSaveable { mutableStateOf(sharedText.orEmpty()) }
+
+    var renameTarget by remember { mutableStateOf<Conversation?>(null) }
+    var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
+    var projectEdit by remember { mutableStateOf<Project?>(null) }
+    var preview by remember { mutableStateOf<CodeRequest?>(null) }
+    var pendingSave by remember { mutableStateOf<String?>(null) }
+    var pendingExport by remember { mutableStateOf<String?>(null) }
+
+    val saveCode = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+        val text = pendingSave
+        if (uri != null && text != null) vm.writeText(uri, text)
+        pendingSave = null
+    }
+    val exportChat = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) { uri ->
+        val text = pendingExport
+        if (uri != null && text != null) vm.writeText(uri, text)
+        pendingExport = null
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) vm.startVoice() else vm.toast("Sem acesso ao microfone não é possível usar o modo de voz")
+    }
+
+    val codeActions = remember {
+        CodeActions(
+            preview = { code, lang -> preview = CodeRequest(code, lang) },
+            save = { code, lang ->
+                pendingSave = code
+                saveCode.launch("codigo.${extensionFor(lang)}")
+            },
+        )
+    }
+
+    LaunchedEffect(st.toast) {
+        st.toast?.let { snack.showSnackbar(it); vm.consumeToast() }
+    }
+    BackHandler(enabled = drawer.isOpen) { scope.launch { drawer.close() } }
+
+    fun startVoiceMode() {
+        val granted = ContextCompat.checkSelfPermission(ctx, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (granted) vm.startVoice() else micPermission.launch(Manifest.permission.RECORD_AUDIO)
+    }
+
+    CompositionLocalProvider(LocalCodeActions provides codeActions) {
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = drawer.isOpen,
+            drawerContent = {
+                DrawerContent(
+                    st = st,
+                    onNew = { vm.newChat(); scope.launch { drawer.close() } },
+                    onOpen = { vm.openChat(it); scope.launch { drawer.close() } },
+                    onProject = { vm.newChat(it.id); scope.launch { drawer.close() } },
+                    onEditProject = { projectEdit = it },
+                    onNewProject = { projectEdit = Project(name = "", instructions = "") },
+                    onRename = { renameTarget = it },
+                    onDelete = { deleteTarget = it },
+                    onPin = { vm.togglePin(it.id) },
+                    onSettings = { scope.launch { drawer.close() }; openSettings() },
+                )
+            },
+        ) {
+            Scaffold(
+                snackbarHost = { SnackbarHost(snack) },
+                containerColor = MaterialTheme.colorScheme.background,
+                topBar = {
+                    TopBar(
+                        st = st,
+                        onMenu = { scope.launch { drawer.open() } },
+                        onNew = { vm.newChat() },
+                        onSelectModel = vm::selectModel,
+                        onRefreshModels = vm::refreshModels,
+                        onToggleTemporary = vm::toggleTemporary,
+                        onShare = { st.current?.let { shareText(ctx, it.title, vm.conversationMarkdown(it)) } },
+                        onExport = {
+                            st.current?.let {
+                                pendingExport = vm.conversationMarkdown(it)
+                                exportChat.launch(safeFileName(it.title) + ".md")
+                            }
+                        },
+                        onRename = { st.current?.let { c -> renameTarget = c } },
+                        onDelete = { st.current?.let { deleteTarget = it } },
+                    )
+                },
+                bottomBar = {
+                    Composer(
+                        vm = vm,
+                        st = st,
+                        input = input,
+                        onInput = { input = it },
+                        onSend = { if (vm.send(input)) input = "" },
+                        onVoiceMode = { startVoiceMode() },
+                        modifier = Modifier
+                            .navigationBarsPadding()
+                            .imePadding(),
+                    )
+                },
+            ) { pad ->
+                Box(Modifier.padding(pad).fillMaxSize()) {
+                    val conv = st.current
+                    if (conv == null || conv.messages.isEmpty()) {
+                        EmptyState(st, openSettings, onRetry = vm::refreshModels, onSuggestion = { input = it })
+                    } else {
+                        MessageList(
+                            vm = vm,
+                            st = st,
+                            conv = conv,
+                            onEdit = { id -> vm.editMessage(id)?.let { input = it } },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    renameTarget?.let { c ->
+        TextInputDialog(
+            title = "Renomear conversa",
+            initial = c.title,
+            onDismiss = { renameTarget = null },
+            onConfirm = { vm.renameChat(c.id, it); renameTarget = null },
+        )
+    }
+    deleteTarget?.let { c ->
+        AlertDialog(
+            onDismissRequest = { deleteTarget = null },
+            title = { Text("Eliminar conversa?") },
+            text = { Text("\"${c.title}\" vai ser apagada deste telemóvel.") },
+            confirmButton = {
+                TextButton(onClick = { vm.deleteChat(c.id); deleteTarget = null }) {
+                    Text("Eliminar", color = MaterialTheme.colorScheme.error)
+                }
+            },
+            dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Cancelar") } },
+        )
+    }
+    projectEdit?.let { p ->
+        ProjectDialog(
+            vm = vm,
+            project = p,
+            isNew = st.projects.none { it.id == p.id },
+            onDismiss = { projectEdit = null },
+            onSave = { vm.saveProject(it); projectEdit = null },
+            onDelete = { vm.deleteProject(p.id); projectEdit = null },
+        )
+    }
+    preview?.let { r -> ArtifactPreview(r.code, r.lang, onClose = { preview = null }) }
+    if (st.voice != VoiceState.OFF) VoiceOverlay(vm, st)
+}
+
+// ------------------------------------------------------------------ Barra de topo
+
+@Composable
+private fun TopBar(
+    st: UiState,
+    onMenu: () -> Unit,
+    onNew: () -> Unit,
+    onSelectModel: (String) -> Unit,
+    onRefreshModels: () -> Unit,
+    onToggleTemporary: () -> Unit,
+    onShare: () -> Unit,
+    onExport: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    var modelsOpen by remember { mutableStateOf(false) }
+    var moreOpen by remember { mutableStateOf(false) }
+    val isEmpty = st.current?.messages.isNullOrEmpty()
+    TopAppBar(
+        colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+        navigationIcon = {
+            IconButton(onClick = onMenu) { Icon(Icons.Filled.Menu, contentDescription = "Menu") }
+        },
+        title = {
+            Box {
+                Row(
+                    Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { modelsOpen = true }
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column {
+                        Text(
+                            st.selectedModel.ifBlank { "Escolher modelo" },
+                            style = MaterialTheme.typography.titleMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        val sub = when {
+                            st.current?.temporary == true || (isEmpty && st.temporary) -> "Conversa temporária"
+                            else -> st.activeProject?.name
+                        }
+                        sub?.let {
+                            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                        }
+                    }
+                    Icon(Icons.Filled.ArrowDropDown, contentDescription = null)
+                }
+                DropdownMenu(expanded = modelsOpen, onDismissRequest = { modelsOpen = false }) {
+                    if (st.models.isEmpty()) {
+                        DropdownMenuItem(
+                            text = { Text(if (st.loadingModels) "A carregar…" else "Sem modelos (toca para atualizar)") },
+                            onClick = { onRefreshModels() },
+                        )
+                    }
+                    st.models.forEach { m ->
+                        DropdownMenuItem(
+                            text = { Text(m) },
+                            leadingIcon = {
+                                if (m == st.selectedModel) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                else Spacer(Modifier.size(24.dp))
+                            },
+                            onClick = { onSelectModel(m); modelsOpen = false },
+                        )
+                    }
+                    HorizontalDivider()
+                    DropdownMenuItem(
+                        text = { Text("Atualizar lista") },
+                        leadingIcon = { Icon(Icons.Filled.Refresh, null) },
+                        onClick = { onRefreshModels(); modelsOpen = false },
+                    )
+                }
+            }
+        },
+        actions = {
+            if (isEmpty) {
+                IconButton(onClick = onToggleTemporary) {
+                    Icon(
+                        Icons.Outlined.VisibilityOff,
+                        contentDescription = "Conversa temporária",
+                        tint = if (st.temporary) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            IconButton(onClick = onNew) { Icon(Icons.Outlined.AddComment, contentDescription = "Nova conversa") }
+            if (!isEmpty) {
+                Box {
+                    IconButton(onClick = { moreOpen = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "Mais") }
+                    DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
+                        DropdownMenuItem(text = { Text("Partilhar conversa") }, leadingIcon = { Icon(Icons.Outlined.Share, null) },
+                            onClick = { moreOpen = false; onShare() })
+                        DropdownMenuItem(text = { Text("Exportar (.md)") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
+                            onClick = { moreOpen = false; onExport() })
+                        if (st.current?.temporary != true) {
+                            DropdownMenuItem(text = { Text("Renomear") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                                onClick = { moreOpen = false; onRename() })
+                        }
+                        DropdownMenuItem(text = { Text("Eliminar") }, leadingIcon = { Icon(Icons.Outlined.Delete, null) },
+                            onClick = { moreOpen = false; onDelete() })
+                    }
+                }
+            }
+        },
+    )
+}
+
+// ------------------------------------------------------------------ Gaveta lateral
+
+@Composable
+private fun DrawerContent(
+    st: UiState,
+    onNew: () -> Unit,
+    onOpen: (String) -> Unit,
+    onProject: (Project) -> Unit,
+    onEditProject: (Project) -> Unit,
+    onNewProject: () -> Unit,
+    onRename: (Conversation) -> Unit,
+    onDelete: (Conversation) -> Unit,
+    onPin: (Conversation) -> Unit,
+    onSettings: () -> Unit,
+) {
+    var query by rememberSaveable { mutableStateOf("") }
+    val list = remember(st.conversations, query) {
+        if (query.isBlank()) st.conversations
+        else st.conversations.filter { c ->
+            c.title.contains(query, true) || c.messages.any { it.content.contains(query, true) }
+        }
+    }
+    ModalDrawerSheet(
+        drawerContainerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = Modifier.width(310.dp),
+    ) {
+        Column(Modifier.fillMaxHeight().statusBarsPadding()) {
+            Text(
+                "Chat Local",
+                style = MaterialTheme.typography.titleLarge.copy(fontFamily = FontFamily.Serif),
+                modifier = Modifier.padding(start = 20.dp, top = 16.dp, bottom = 8.dp),
+            )
+            NavigationDrawerItem(
+                label = { Text("Nova conversa") },
+                icon = { Icon(Icons.Outlined.AddComment, null) },
+                selected = false,
+                onClick = onNew,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = { Text("Procurar conversas") },
+                leadingIcon = { Icon(Icons.Filled.Search, null) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp),
+            )
+
+            LazyColumn(Modifier.weight(1f)) {
+                item {
+                    Row(
+                        Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        SectionLabel("Projetos", Modifier.weight(1f))
+                        IconButton(onClick = onNewProject) { Icon(Icons.Filled.Add, contentDescription = "Novo projeto") }
+                    }
+                }
+                if (st.projects.isEmpty()) {
+                    item {
+                        Text(
+                            "Cria um projeto com instruções e ficheiros fixos (ex.: Cockpit, apps Android).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                items(st.projects, key = { "p" + it.id }) { p ->
+                    NavigationDrawerItem(
+                        label = { Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                        icon = { Icon(Icons.Outlined.Folder, null) },
+                        badge = {
+                            IconButton(onClick = { onEditProject(p) }, modifier = Modifier.size(32.dp)) {
+                                Icon(Icons.Outlined.Edit, contentDescription = "Editar projeto", modifier = Modifier.size(18.dp))
+                            }
+                        },
+                        selected = st.activeProject?.id == p.id && st.current == null,
+                        onClick = { onProject(p) },
+                        modifier = Modifier.padding(horizontal = 8.dp),
+                    )
+                }
+                item { SectionLabel("Recentes", Modifier.padding(start = 20.dp, top = 14.dp, bottom = 4.dp)) }
+                if (list.isEmpty()) {
+                    item {
+                        Text(
+                            if (query.isBlank()) "Ainda não há conversas." else "Nada encontrado.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                        )
+                    }
+                }
+                items(list, key = { it.id }) { c ->
+                    ConversationItem(
+                        c = c,
+                        selected = st.current?.id == c.id,
+                        onOpen = { onOpen(c.id) },
+                        onRename = { onRename(c) },
+                        onDelete = { onDelete(c) },
+                        onPin = { onPin(c) },
+                    )
+                }
+            }
+            HorizontalDivider()
+            NavigationDrawerItem(
+                label = { Text("Definições") },
+                icon = { Icon(Icons.Outlined.Settings, null) },
+                selected = false,
+                onClick = onSettings,
+                modifier = Modifier.padding(8.dp).navigationBarsPadding(),
+            )
+        }
+    }
+}
+
+@Composable
+private fun SectionLabel(text: String, modifier: Modifier = Modifier) {
+    Text(
+        text,
+        style = MaterialTheme.typography.labelMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = modifier,
+    )
+}
+
+@Composable
+private fun ConversationItem(
+    c: Conversation,
+    selected: Boolean,
+    onOpen: () -> Unit,
+    onRename: () -> Unit,
+    onDelete: () -> Unit,
+    onPin: () -> Unit,
+) {
+    var menu by remember { mutableStateOf(false) }
+    Box(Modifier.padding(horizontal = 8.dp)) {
+        NavigationDrawerItem(
+            label = { Text(c.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+            icon = if (c.pinned) ({ Icon(Icons.Filled.PushPin, null, modifier = Modifier.size(16.dp)) }) else null,
+            badge = {
+                IconButton(onClick = { menu = true }, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Filled.MoreHoriz, contentDescription = "Opções", modifier = Modifier.size(18.dp))
+                }
+            },
+            selected = selected,
+            onClick = onOpen,
+        )
+        Box(Modifier.align(Alignment.TopEnd)) {
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                DropdownMenuItem(text = { Text(if (c.pinned) "Desafixar" else "Fixar") },
+                    leadingIcon = { Icon(Icons.Outlined.PushPin, null) }, onClick = { menu = false; onPin() })
+                DropdownMenuItem(text = { Text("Renomear") },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, null) }, onClick = { menu = false; onRename() })
+                DropdownMenuItem(text = { Text("Eliminar") },
+                    leadingIcon = { Icon(Icons.Outlined.Delete, null) }, onClick = { menu = false; onDelete() })
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Ecra vazio
+
+@Composable
+private fun EmptyState(st: UiState, openSettings: () -> Unit, onRetry: () -> Unit, onSuggestion: (String) -> Unit) {
+    Column(
+        Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        if (st.temporary) {
+            Icon(Icons.Outlined.VisibilityOff, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(
+                "Conversa temporária",
+                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
+                textAlign = TextAlign.Center,
+            )
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "Não fica no histórico nem é guardada no telemóvel.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+        } else {
+            Icon(Icons.Filled.AutoAwesome, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(40.dp))
+            Spacer(Modifier.height(14.dp))
+            Text(
+                st.activeProject?.let { "Nova conversa em ${it.name}" } ?: "Como posso ajudar hoje?",
+                style = MaterialTheme.typography.headlineSmall.copy(fontFamily = FontFamily.Serif),
+                textAlign = TextAlign.Center,
+            )
+        }
+        Spacer(Modifier.height(20.dp))
+        when {
+            !st.settings.isConfigured -> InfoCard(
+                "Ainda não ligaste a app ao teu portátil.",
+                "Configurar servidor", openSettings,
+            )
+            st.modelsError != null -> InfoCard(
+                "Não consegui ligar ao servidor: ${st.modelsError}\n\nConfirma que o portátil está ligado, no mesmo Wi-Fi, e que o \"IA Local\" está a correr.",
+                "Tentar de novo", onRetry,
+            )
+            else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SUGESTOES.forEach { s ->
+                    Surface(
+                        onClick = { onSuggestion(s) },
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainer,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(s, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(14.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun InfoCard(text: String, action: String, onClick: () -> Unit) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text(text, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
+            Spacer(Modifier.height(12.dp))
+            Button(onClick = onClick) { Text(action) }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Mensagens
+
+@Composable
+private fun MessageList(
+    vm: ChatViewModel,
+    st: UiState,
+    conv: Conversation,
+    onEdit: (String) -> Unit,
+) {
+    val list = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val streaming = st.streaming
+    val last = conv.messages.lastOrNull()
+    val lastLen = (last?.content?.length ?: 0) + (last?.thinking?.length ?: 0)
+
+    LaunchedEffect(conv.id, conv.messages.size) {
+        if (conv.messages.isNotEmpty()) list.scrollToItem(conv.messages.lastIndex, Int.MAX_VALUE / 2)
+    }
+    LaunchedEffect(lastLen) {
+        if (streaming && !list.isScrollInProgress && conv.messages.isNotEmpty()) {
+            list.scrollToItem(conv.messages.lastIndex, Int.MAX_VALUE / 2)
+        }
+    }
+
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = list,
+            contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp),
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            itemsIndexed(conv.messages, key = { _, m -> m.id }) { i, m ->
+                val isLast = i == conv.messages.lastIndex
+                if (m.role == "user") {
+                    UserMessage(
+                        m,
+                        canEdit = !streaming,
+                        onEdit = { onEdit(m.id) },
+                        onRemember = { vm.addMemory(m.content) },
+                    )
+                } else {
+                    val sources = conv.messages.getOrNull(i - 1)?.takeIf { it.role == "user" }?.sources.orEmpty()
+                    AssistantMessage(
+                        m = m,
+                        sources = sources,
+                        streaming = streaming && isLast,
+                        status = if (isLast) st.status else null,
+                        canRegenerate = isLast && !streaming,
+                        speaking = st.speakingId == m.id,
+                        onRegenerate = vm::regenerate,
+                        onSpeak = { vm.speakMessage(m.id, m.content) },
+                    )
+                }
+            }
+        }
+        if (list.canScrollForward) {
+            SmallFloatingActionButton(
+                onClick = { scope.launch { list.animateScrollToItem(conv.messages.lastIndex, Int.MAX_VALUE / 2) } },
+                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
+            ) { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Ir para o fim") }
+        }
+    }
+}
+
+@Composable
+private fun UserMessage(m: Message, canEdit: Boolean, onEdit: () -> Unit, onRemember: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    var menu by remember { mutableStateOf(false) }
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.End) {
+        if (m.attachments.isNotEmpty()) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(bottom = 6.dp).horizontalScroll(rememberScrollState()),
+            ) {
+                m.attachments.forEach { AttachmentPreview(it, onRemove = null) }
+            }
+        }
+        if (m.content.isNotBlank()) {
+            Box {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    modifier = Modifier
+                        .widthIn(max = 320.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .combinedClickable(onClick = {}, onLongClick = { menu = true }),
+                ) {
+                    Text(m.content, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp))
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                    DropdownMenuItem(text = { Text("Copiar") }, leadingIcon = { Icon(Icons.Outlined.ContentCopy, null) },
+                        onClick = { clipboard.setText(AnnotatedString(m.content)); menu = false })
+                    if (canEdit) {
+                        DropdownMenuItem(text = { Text("Editar e reenviar") }, leadingIcon = { Icon(Icons.Outlined.Edit, null) },
+                            onClick = { menu = false; onEdit() })
+                    }
+                    DropdownMenuItem(text = { Text("Guardar na memória") }, leadingIcon = { Icon(Icons.Outlined.BookmarkAdd, null) },
+                        onClick = { menu = false; onRemember() })
+                }
+            }
+        }
+        if (m.sources.isNotEmpty()) {
+            Text(
+                "${m.sources.size} fonte(s) consultada(s)",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(top = 4.dp, end = 6.dp),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AssistantMessage(
+    m: Message,
+    sources: List<Source>,
+    streaming: Boolean,
+    status: String?,
+    canRegenerate: Boolean,
+    speaking: Boolean,
+    onRegenerate: () -> Unit,
+    onSpeak: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val clipboard = LocalClipboardManager.current
+    val (inlineThink, answer) = remember(m.content) { splitThinking(m.content) }
+    val thinking = (m.thinking + "\n" + inlineThink).trim()
+    var showThink by remember { mutableStateOf(false) }
+
+    Column(Modifier.fillMaxWidth()) {
+        if (thinking.isNotEmpty()) {
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showThink = !showThink }
+                    .padding(vertical = 4.dp, horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Icon(Icons.Outlined.Lightbulb, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                Spacer(Modifier.width(6.dp))
+                Text(
+                    if (streaming && answer.isBlank()) "A raciocinar…" else "Raciocínio",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Icon(
+                    if (showThink) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                    null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            AnimatedVisibility(showThink) {
+                Text(
+                    thinking,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(start = 18.dp, top = 4.dp, bottom = 8.dp),
+                )
+            }
+        }
+
+        if (answer.isBlank() && streaming) {
+            if (thinking.isEmpty()) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
+                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                    Spacer(Modifier.width(10.dp))
+                    Text(status ?: "A pensar…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        } else if (m.error) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.error.copy(alpha = 0.10f),
+            ) {
+                Text(answer, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(12.dp))
+            }
+        } else {
+            SelectionContainer {
+                MarkdownView(answer, RespostaStyle.copy(color = MaterialTheme.colorScheme.onBackground))
+            }
+        }
+
+        if (sources.isNotEmpty() && !streaming) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.padding(top = 8.dp).horizontalScroll(rememberScrollState()),
+            ) {
+                sources.forEachIndexed { i, s ->
+                    AssistChip(
+                        onClick = { openUrl(ctx, s.url) },
+                        label = {
+                            Text(
+                                "${i + 1}  ${domainOf(s.url)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                maxLines = 1,
+                            )
+                        },
+                        leadingIcon = { Icon(Icons.Outlined.Language, null, modifier = Modifier.size(16.dp)) },
+                    )
+                }
+            }
+        }
+
+        if (!streaming && (answer.isNotBlank() || m.error)) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                IconButton(onClick = { clipboard.setText(AnnotatedString(answer)) }, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Outlined.ContentCopy, contentDescription = "Copiar", modifier = Modifier.size(18.dp))
+                }
+                if (!m.error) {
+                    IconButton(onClick = onSpeak, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            if (speaking) Icons.Filled.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                            contentDescription = if (speaking) "Parar leitura" else "Ler em voz alta",
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+                if (canRegenerate) {
+                    IconButton(onClick = onRegenerate, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Filled.Refresh, contentDescription = "Gerar de novo", modifier = Modifier.size(18.dp))
+                    }
+                }
+                Text(
+                    statsText(m),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(start = 6.dp),
+                )
+            }
+        }
+    }
+}
+
+private fun statsText(m: Message): String {
+    val parts = mutableListOf<String>()
+    if (m.model.isNotBlank()) parts += m.model
+    if (m.durationMs > 0 && m.tokens > 0) {
+        val secs = m.durationMs / 1000.0
+        val tps = m.tokens / secs.coerceAtLeast(0.1)
+        val pt = Locale.forLanguageTag("pt-PT")
+        parts += (if (m.tokensEstimated) "~" else "") + String.format(pt, "%.1f tok/s", tps)
+        parts += String.format(pt, "%.1f s", secs)
+    }
+    return parts.joinToString(" · ")
+}
+
+private fun domainOf(url: String): String =
+    runCatching { Uri.parse(url).host?.removePrefix("www.") }.getOrNull() ?: url.take(30)
+
+private fun openUrl(ctx: Context, url: String) {
+    try {
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+    } catch (e: ActivityNotFoundException) {
+        android.widget.Toast.makeText(ctx, "Não há nenhuma app para abrir o link", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+@Composable
+private fun AttachmentPreview(a: Attachment, onRemove: (() -> Unit)?) {
+    val bmp = remember(a.base64) {
+        a.base64?.let {
+            runCatching {
+                val bytes = Base64.decode(it, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        }
+    }
+    Box {
+        if (bmp != null) {
+            Image(
+                bitmap = bmp,
+                contentDescription = a.name,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.size(64.dp).clip(RoundedCornerShape(10.dp)),
+            )
+        } else {
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                modifier = Modifier.height(64.dp).widthIn(min = 120.dp, max = 180.dp),
+            ) {
+                Row(Modifier.padding(horizontal = 10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        if (a.mime == "text/html") Icons.Outlined.Language else Icons.AutoMirrored.Outlined.InsertDriveFile,
+                        null,
+                        modifier = Modifier.size(20.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Column {
+                        Text(a.name, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        val lines = a.text?.lines()?.size ?: 0
+                        Text(
+                            if (lines > 1) "$lines linhas" else "${a.text?.length ?: 0} caracteres",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
+        if (onRemove != null) {
+            Surface(
+                onClick = onRemove,
+                shape = CircleShape,
+                color = MaterialTheme.colorScheme.onBackground.copy(alpha = 0.75f),
+                modifier = Modifier.align(Alignment.TopEnd).padding(3.dp).size(20.dp),
+            ) {
+                Icon(Icons.Filled.Close, contentDescription = "Remover", tint = MaterialTheme.colorScheme.background, modifier = Modifier.padding(3.dp))
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ Caixa de escrita
+
+@Composable
+private fun Composer(
+    vm: ChatViewModel,
+    st: UiState,
+    input: String,
+    onInput: (String) -> Unit,
+    onSend: () -> Unit,
+    onVoiceMode: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val ctx = LocalContext.current
+    var attachMenu by remember { mutableStateOf(false) }
+    var optionsMenu by remember { mutableStateOf(false) }
+    var promptsMenu by remember { mutableStateOf(false) }
+    var linkDialog by remember { mutableStateOf(false) }
+    var photoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
+    val s = st.settings
+
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        uri?.let(vm::addImage)
+    }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        uri?.let(vm::addTextFile)
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok ->
+        val u = photoUri
+        if (ok && u != null) vm.addImage(u)
+    }
+    val speech = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val txt = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
+        if (!txt.isNullOrBlank()) onInput(if (input.isBlank()) txt else "$input $txt")
+    }
+
+    // Atalho "/" para prompts guardados
+    val slashQuery = if (input.startsWith("/") && !input.contains('\n')) input.drop(1).trim() else null
+    val slashMatches = if (slashQuery == null) emptyList() else st.prompts.filter {
+        slashQuery.isEmpty() || it.title.contains(slashQuery, true)
+    }.take(5)
+
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shadowElevation = 2.dp,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+        ) {
+            Column(Modifier.padding(horizontal = 6.dp, vertical = 6.dp)) {
+                if (slashMatches.isNotEmpty()) {
+                    Column(Modifier.padding(horizontal = 8.dp, vertical = 4.dp)) {
+                        slashMatches.forEach { p ->
+                            Row(
+                                Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { onInput(p.text) }
+                                    .padding(horizontal = 8.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(Icons.Outlined.Bookmarks, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                Spacer(Modifier.width(8.dp))
+                                Text(p.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                    HorizontalDivider()
+                }
+                if (st.attachments.isNotEmpty() || st.addingAttachment) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    ) {
+                        items(st.attachments) { a -> AttachmentPreview(a, onRemove = { vm.removeAttachment(a) }) }
+                        if (st.addingAttachment) {
+                            item { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }
+                        }
+                    }
+                }
+                // Opcoes ativas (como no Claude)
+                val chips = buildList {
+                    if (s.webSearch) add("web")
+                    if (s.style != ResponseStyle.NORMAL) add("style")
+                    if (!s.thinking) add("think")
+                }
+                if (chips.isNotEmpty()) {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp).horizontalScroll(rememberScrollState()),
+                    ) {
+                        chips.forEach { c ->
+                            when (c) {
+                                "web" -> OptionChip("Pesquisa web", Icons.Outlined.Language) { vm.updateSettings { it.copy(webSearch = false) } }
+                                "style" -> OptionChip(s.style.label, Icons.Outlined.Style) { vm.updateSettings { it.copy(style = ResponseStyle.NORMAL) } }
+                                "think" -> OptionChip("Rápido", Icons.Outlined.Bolt) { vm.updateSettings { it.copy(thinking = true) } }
+                            }
+                        }
+                    }
+                }
+                TextField(
+                    value = input,
+                    onValueChange = onInput,
+                    placeholder = { Text(if (st.current == null) "Como posso ajudar?  (/ para prompts)" else "Responder…") },
+                    maxLines = 7,
+                    textStyle = MaterialTheme.typography.bodyLarge,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = Color.Transparent,
+                        unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                    ),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Anexos
+                    Box {
+                        IconButton(onClick = { attachMenu = true }) { Icon(Icons.Filled.Add, contentDescription = "Anexar") }
+                        DropdownMenu(expanded = attachMenu, onDismissRequest = { attachMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Tirar foto") },
+                                leadingIcon = { Icon(Icons.Outlined.PhotoCamera, null) },
+                                onClick = {
+                                    attachMenu = false
+                                    try {
+                                        val u = vm.newPhotoUri()
+                                        photoUri = u
+                                        takePhoto.launch(u)
+                                    } catch (e: Exception) {
+                                        vm.toast("Não foi possível abrir a câmara")
+                                    }
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Imagem ou captura de ecrã") },
+                                leadingIcon = { Icon(Icons.Outlined.Image, null) },
+                                onClick = {
+                                    attachMenu = false
+                                    pickImage.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Ficheiro de código / texto") },
+                                leadingIcon = { Icon(Icons.Outlined.AttachFile, null) },
+                                onClick = { attachMenu = false; pickFile.launch(arrayOf("*/*")) },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Página web (link)") },
+                                leadingIcon = { Icon(Icons.Outlined.Link, null) },
+                                onClick = { attachMenu = false; linkDialog = true },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Prompts guardados") },
+                                leadingIcon = { Icon(Icons.Outlined.Bookmarks, null) },
+                                onClick = { attachMenu = false; promptsMenu = true },
+                            )
+                        }
+                        DropdownMenu(expanded = promptsMenu, onDismissRequest = { promptsMenu = false }) {
+                            if (st.prompts.isEmpty()) {
+                                DropdownMenuItem(text = { Text("Ainda não tens prompts. Cria-os nas Definições.") }, onClick = { promptsMenu = false })
+                            }
+                            st.prompts.forEach { p ->
+                                DropdownMenuItem(text = { Text(p.title) }, onClick = { promptsMenu = false; onInput(p.text) })
+                            }
+                        }
+                    }
+                    // Opcoes: pesquisa web, raciocinio, estilo
+                    Box {
+                        IconButton(onClick = { optionsMenu = true }) { Icon(Icons.Filled.Tune, contentDescription = "Opções") }
+                        DropdownMenu(expanded = optionsMenu, onDismissRequest = { optionsMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Pesquisa na web") },
+                                leadingIcon = { Icon(Icons.Outlined.Language, null) },
+                                trailingIcon = { Switch(checked = s.webSearch, onCheckedChange = null) },
+                                onClick = { vm.updateSettings { it.copy(webSearch = !it.webSearch) } },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Raciocínio alargado") },
+                                leadingIcon = { Icon(Icons.Outlined.Psychology, null) },
+                                trailingIcon = { Switch(checked = s.thinking, onCheckedChange = null) },
+                                onClick = { vm.updateSettings { it.copy(thinking = !it.thinking) } },
+                            )
+                            HorizontalDivider()
+                            Text(
+                                "Estilo de resposta",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                            ResponseStyle.entries.forEach { style ->
+                                DropdownMenuItem(
+                                    text = { Text(style.label) },
+                                    leadingIcon = {
+                                        if (style == s.style) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                        else Spacer(Modifier.size(24.dp))
+                                    },
+                                    onClick = { vm.updateSettings { it.copy(style = style) }; optionsMenu = false },
+                                )
+                            }
+                        }
+                    }
+                    IconButton(onClick = { startDictation(ctx) { speech.launch(it) } }) {
+                        Icon(Icons.Outlined.Mic, contentDescription = "Ditar")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    val canSend = input.isNotBlank() || st.attachments.isNotEmpty()
+                    when {
+                        st.streaming -> FilledIconButton(
+                            onClick = vm::stop,
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.onBackground),
+                        ) { Icon(Icons.Filled.Stop, contentDescription = "Parar", tint = MaterialTheme.colorScheme.background) }
+                        canSend -> FilledIconButton(
+                            onClick = onSend,
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        ) { Icon(Icons.Filled.ArrowUpward, contentDescription = "Enviar") }
+                        else -> FilledIconButton(
+                            onClick = onVoiceMode,
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        ) { Icon(Icons.Filled.GraphicEq, contentDescription = "Modo de voz") }
+                    }
+                }
+            }
+        }
+    }
+
+    if (linkDialog) {
+        TextInputDialog(
+            title = "Ler página web",
+            initial = "https://",
+            confirmLabel = "Ler",
+            onDismiss = { linkDialog = false },
+            onConfirm = { vm.addLink(it); linkDialog = false },
+        )
+    }
+}
+
+@Composable
+private fun OptionChip(label: String, icon: androidx.compose.ui.graphics.vector.ImageVector, onRemove: () -> Unit) {
+    InputChip(
+        selected = true,
+        onClick = onRemove,
+        label = { Text(label, style = MaterialTheme.typography.labelMedium) },
+        leadingIcon = { Icon(icon, null, modifier = Modifier.size(16.dp)) },
+        trailingIcon = { Icon(Icons.Filled.Close, contentDescription = "Desligar", modifier = Modifier.size(14.dp)) },
+    )
+}
+
+private fun startDictation(ctx: Context, launch: (Intent) -> Unit) {
+    val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-PT")
+        putExtra(RecognizerIntent.EXTRA_PROMPT, "Fala agora…")
+    }
+    try {
+        launch(intent)
+    } catch (e: ActivityNotFoundException) {
+        android.widget.Toast.makeText(ctx, "Reconhecimento de voz não disponível neste telemóvel", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+private fun shareText(ctx: Context, title: String, text: String) {
+    val send = Intent(Intent.ACTION_SEND).apply {
+        type = "text/plain"
+        putExtra(Intent.EXTRA_SUBJECT, title)
+        putExtra(Intent.EXTRA_TEXT, text)
+    }
+    ctx.startActivity(Intent.createChooser(send, "Partilhar conversa"))
+}
+
+private fun safeFileName(title: String): String =
+    title.replace(Regex("[\\\\/:*?\"<>|]"), "").trim().take(40).ifBlank { "conversa" }
+
+// ------------------------------------------------------------------ Dialogos
+
+@Composable
+fun TextInputDialog(
+    title: String,
+    initial: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+    confirmLabel: String = "Guardar",
+) {
+    var v by remember { mutableStateOf(initial) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = { OutlinedTextField(value = v, onValueChange = { v = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) },
+        confirmButton = { TextButton(onClick = { onConfirm(v) }) { Text(confirmLabel) } },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun ProjectDialog(
+    vm: ChatViewModel,
+    project: Project,
+    isNew: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Project) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(project.name) }
+    var instr by remember { mutableStateOf(project.instructions) }
+    var files by remember { mutableStateOf(project.files) }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch { vm.readProjectFile(uri)?.let { f -> files = files + f } }
+    }
+    val totalChars = files.sumOf { it.text.length } + instr.length
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "Novo projeto" else "Editar projeto") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = instr, onValueChange = { instr = it },
+                    label = { Text("Instruções e contexto") },
+                    placeholder = { Text("Ex.: App Android em Kotlin/Compose, compilada no GitHub Actions. Responde sempre com o ficheiro completo alterado.") },
+                    minLines = 4, maxLines = 8,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text("Ficheiros de conhecimento", style = MaterialTheme.typography.titleSmall)
+                if (files.isEmpty()) {
+                    Text(
+                        "Os ficheiros que juntares aqui são enviados ao modelo em todas as conversas deste projeto.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                files.forEach { f ->
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.AutoMirrored.Outlined.InsertDriveFile, null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text(f.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text("${f.text.lines().size} linhas", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        IconButton(onClick = { files = files - f }) {
+                            Icon(Icons.Outlined.Delete, contentDescription = "Remover", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+                TextButton(onClick = { pick.launch(arrayOf("*/*")) }) {
+                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Adicionar ficheiro")
+                }
+                if (totalChars > 60_000) {
+                    Text(
+                        "Atenção: este projeto tem muito texto (~${totalChars / 4000} mil tokens). Pode ultrapassar a memória do modelo (32 mil tokens) e deixar as respostas lentas.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!isNew) {
+                    TextButton(onClick = onDelete) {
+                        Text("Eliminar projeto", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank(),
+                onClick = { onSave(project.copy(name = name.trim(), instructions = instr.trim(), files = files)) },
+            ) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
