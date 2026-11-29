@@ -5,34 +5,36 @@ App Android para conversar com o modelo de IA do portátil (Ollama + Open WebUI)
 ## Funcionalidades
 
 **Conversa**
-- Respostas em tempo real, botão para parar, gerar de novo, editar e reenviar
-- Markdown com títulos, listas, tabelas e código com **realce de sintaxe**
-- Raciocínio do modelo em secção recolhível; botão para desligar o raciocínio (respostas rápidas)
-- Estilos de resposta: Normal, Conciso, Explicativo, Formal, Só código
-- Velocidade de cada resposta (tokens/s e tempo)
+- Respostas em tempo real, parar, gerar de novo com **versões ‹ 1/3 ›**, editar e reenviar
+- Markdown com realce de código, pré-visualização de HTML/SVG (artefactos), guardar código
+- Raciocínio recolhível, estilos de resposta, título automático e perguntas sugeridas
+- Velocidade de cada resposta (tokens/s)
 
-**Artefactos**
-- Blocos HTML/SVG com botão ▶ para **pré-visualizar** em ecrã inteiro
-- Guardar qualquer bloco de código como ficheiro
+**Ligações**
+- Endereço de casa e de fora (Tailscale), com escolha automática
+- Modelo de reforço na nuvem (DeepSeek, OpenRouter…) e botão "tentar na nuvem"
+- Sincronização das conversas com o Open WebUI do portátil
+- GitHub: anexar ficheiros e o erro da última compilação do Actions
 
-**Web**
-- **Pesquisa na web** (DuckDuckGo) com fontes numeradas e clicáveis
-- Links colados na mensagem são lidos automaticamente; anexar página web por link
+**Conectores (MCP)**
+- "Conectores do Rui" no portátil: Tesla (Tessie), solar Growatt, TV Sony Bravia, soundbar Samsung, GitHub e ficheiros do PC
+- **Conectores personalizados por URL** (qualquer servidor MCP "Streamable HTTP", com chave opcional)
+- Confirmação antes de ações e registo das ferramentas usadas em cada resposta
 
-**Voz**
-- **Modo de voz** contínuo: falas, o modelo responde em voz alta, volta a ouvir
-- Ditado por voz e botão "Ler em voz alta" em cada resposta
+**Imagens**
+- Ecrã próprio com formatos (YouTube 16:9, TikTok 9:16, quadrado, retrato) e estilos
+- Gera no portátil (ComfyUI + DreamShaper XL Lightning) ou na nuvem grátis (Pollinations)
+- Melhorar descrição com IA, galeria, guardar, partilhar, usar no chat
 
-**Memória e organização**
-- **Memória**: factos sobre ti enviados em todas as conversas ("lembra-te que…")
-- **Projetos** com instruções e ficheiros de conhecimento
-- Prompts guardados (escreve `/` no chat)
-- **Conversa temporária** (não fica guardada)
-- Histórico: procurar, fixar, renomear, eliminar, partilhar, exportar `.md`
+**Voz, memória e extras**
+- Modo de voz contínuo, ditado e leitura em voz alta
+- Memória, projetos com ficheiros, prompts guardados (`/`), conversa temporária
+- Respostas em segundo plano com notificação, atalhos no ecrã inicial
+- Pesquisa na web com fontes, leitura de links, câmara, partilhar para a app
 
-**Anexos**
-- Câmara, imagens (modelos com visão), ficheiros de código/texto
-- Partilhar texto, imagens ou ficheiros de outra app para o Chat Local
+## Portátil
+
+Na pasta `portatil/`: corre `Instalar.bat` (instala Ollama, Open WebUI, ComfyUI, conectores e Tailscale).
 
 ## Compilar (GitHub Actions)
 
