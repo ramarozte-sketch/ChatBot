@@ -1,15 +1,27 @@
 package pt.rui.chatlocal.net
 
 import android.content.Context
+import android.media.MediaPlayer
 import android.os.Handler
 import android.os.Looper
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
+import java.io.File
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentHashMap
 
 /** Leitura em voz alta (TextToSpeech do Android). */
 class Speaker(context: Context) {
+    private val cacheDir = context.applicationContext.cacheDir
+    private val http = OkHttpClient.Builder().connectTimeout(5, TimeUnit.SECONDS).readTimeout(60, TimeUnit.SECONDS).build()
+    private var player: MediaPlayer? = null
+    @Volatile private var remoteGen = 0
     private val main = Handler(Looper.getMainLooper())
     private val callbacks = ConcurrentHashMap<String, () -> Unit>()
     private lateinit var tts: TextToSpeech
@@ -57,9 +69,59 @@ class Speaker(context: Context) {
         }
     }
 
+    /** Voz natural gerada no portatil (Piper). Se falhar, usa a voz do Android. */
+    fun speakRemote(url: String, key: String, text: String, onDone: () -> Unit) {
+        stop()
+        if (text.isBlank()) { main.post { onDone() }; return }
+        val gen = ++remoteGen
+        Thread {
+            try {
+                val body = JSONObject().put("texto", text.take(4000)).put("velocidade", rate.toDouble()).toString()
+                val req = Request.Builder().url(url)
+                    .apply { if (key.isNotBlank()) header("Authorization", "Bearer ${key.trim()}") }
+                    .post(body.toRequestBody("application/json".toMediaType()))
+                    .build()
+                val bytes = http.newCall(req).execute().use { r ->
+                    if (!r.isSuccessful) throw IllegalStateException("voz ${r.code}")
+                    r.body?.bytes() ?: throw IllegalStateException("voz vazia")
+                }
+                val f = File(cacheDir, "voz.wav")
+                f.writeBytes(bytes)
+                main.post {
+                    if (gen != remoteGen) return@post
+                    try {
+                        val mp = MediaPlayer()
+                        player = mp
+                        mp.setDataSource(f.path)
+                        mp.setOnCompletionListener {
+                            it.release()
+                            if (player === it) player = null
+                            if (gen == remoteGen) onDone()
+                        }
+                        mp.setOnErrorListener { p, _, _ ->
+                            p.release()
+                            if (player === p) player = null
+                            if (gen == remoteGen) speak(text, onDone)
+                            true
+                        }
+                        mp.prepare()
+                        mp.start()
+                    } catch (e: Exception) {
+                        if (gen == remoteGen) speak(text, onDone)
+                    }
+                }
+            } catch (e: Exception) {
+                main.post { if (gen == remoteGen) speak(text, onDone) }
+            }
+        }.start()
+    }
+
     fun stop() {
         pending = null
         callbacks.clear()
+        remoteGen++
+        player?.let { p -> runCatching { p.stop() }; runCatching { p.release() } }
+        player = null
         if (ready) tts.stop()
     }
 

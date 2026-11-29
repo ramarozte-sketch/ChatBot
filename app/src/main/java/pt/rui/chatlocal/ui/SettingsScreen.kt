@@ -25,6 +25,10 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import android.content.Intent
+import android.net.Uri
+import android.provider.Settings as AndroidSettings
+import androidx.compose.ui.platform.LocalContext
 import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.SavedPrompt
 import pt.rui.chatlocal.data.ServerType
@@ -339,8 +343,32 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 onValueChange = { s = s.copy(speechRate = (it * 10).toInt() / 10f) },
                 valueRange = 0.5f..2f,
             )
-            OutlinedButton(onClick = { vm.testVoice(s.speechRate) }) { Text("Testar voz") }
-            Hint("A voz usa o motor de texto para fala do Android. Para mudar a voz, vai às definições do telemóvel › Acessibilidade › Texto para voz.")
+            SwitchRow(
+                "Voz natural do portátil",
+                "Usa a voz portuguesa (Piper) que corre no portátil; se não estiver disponível, usa a do Android.",
+                s.naturalVoice,
+            ) { s = s.copy(naturalVoice = it) }
+            OutlinedButton(onClick = { val nv = s.naturalVoice; vm.updateSettings { it.copy(naturalVoice = nv) }; vm.testVoice(s.speechRate) }) { Text("Testar voz") }
+            Hint("Sem a voz natural, é usado o motor de texto para fala do Android (definições do telemóvel › Acessibilidade › Texto para voz).")
+
+            // ---------------- Seguranca e assistente ----------------
+            Section("Segurança")
+            SwitchRow("Bloquear a app", "Pede a impressão digital, o rosto ou o PIN ao abrir e depois de 30 s em segundo plano.", s.lockApp) { s = s.copy(lockApp = it) }
+            SwitchRow("Confirmar ações com biometria", "Ao permitir uma ação de um conector (carro, casa, comandos no portátil) pede a impressão digital.", s.lockActions) { s = s.copy(lockActions = it) }
+
+            Section("Assistente do telemóvel")
+            Hint("Escolhe o Chat Local como \"App de assistente digital\". Depois, ao manter premida a tecla lateral (ou ao deslizar de um canto), abre logo o modo de voz. Também tens o widget no ecrã inicial e o botão nas Definições rápidas.")
+            OutlinedButton(onClick = {
+                val tries = listOf(
+                    Intent(AndroidSettings.ACTION_VOICE_INPUT_SETTINGS),
+                    Intent(AndroidSettings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS),
+                    Intent(AndroidSettings.ACTION_SETTINGS),
+                )
+                for (i in tries) {
+                    if (runCatching { ctx.startActivity(i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess) break
+                }
+            }) { Text("Definir como assistente") }
+            Hint("No Samsung: Definições › Funcionalidades avançadas › Tecla lateral › Premir sem soltar › Assistente digital.")
 
             // ---------------- Extras ----------------
             Section("Conversa")
@@ -446,6 +474,11 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
 
             // ---------------- Imagens ----------------
             Section("Imagens")
+            SwitchRow(
+                "Imagens no chat",
+                "Quando pedires uma imagem na conversa, o modelo gera-a e mostra-a logo (também podes escrever /imagem e a descrição).",
+                s.imagesInChat,
+            ) { s = s.copy(imagesInChat = it) }
             OutlinedTextField(
                 value = s.comfyUrl, onValueChange = { s = s.copy(comfyUrl = it.trim()) },
                 label = { Text("Endereço do ComfyUI (opcional)") },
@@ -588,7 +621,9 @@ private fun ConnectorDialog(
     var msg by remember { mutableStateOf<String?>(null) }
     var ok by remember { mutableStateOf(false) }
     var testing by remember { mutableStateOf(false) }
-    fun current() = connector.copy(name = name.trim().ifBlank { "Conector" }, url = url.trim(), auth = auth.trim())
+    val live = vm.ui.collectAsState().value.connectors.firstOrNull { it.id == connector.id } ?: connector
+    val ctx = LocalContext.current
+    fun current() = live.copy(name = name.trim().ifBlank { "Conector" }, url = url.trim(), auth = auth.trim())
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -624,10 +659,36 @@ private fun ConnectorDialog(
                     modifier = Modifier.fillMaxWidth(),
                 )
                 Text(
-                    "Funciona com servidores MCP de transporte \"Streamable HTTP\" (o endereço costuma acabar em /mcp). Servidores só SSE ou com início de sessão OAuth ainda não são suportados.",
+                    "Funciona com servidores MCP de transporte \"Streamable HTTP\" (o endereço costuma acabar em /mcp). Se o servidor pedir início de sessão (OAuth), usa o botão abaixo.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (!connector.builtIn) {
+                    if (live.hasOAuth) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Sessão iniciada (OAuth)", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { vm.signOutConnector(live.id) }) { Text("Terminar sessão") }
+                        }
+                    } else {
+                        OutlinedButton(
+                            enabled = url.isNotBlank(),
+                            onClick = {
+                                msg = "A preparar o início de sessão…"
+                                ok = true
+                                scope.launch {
+                                    vm.beginOAuth(current())
+                                        .onSuccess { link ->
+                                            msg = "Inicia sessão no browser; depois voltas aqui automaticamente."
+                                            runCatching {
+                                                ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(link)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                                            }.onFailure { ok = false; msg = "Não consegui abrir o browser" }
+                                        }
+                                        .onFailure { ok = false; msg = "Falhou: ${it.message}" }
+                                }
+                            },
+                        ) { Text("Iniciar sessão (OAuth)") }
+                    }
+                }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedButton(
                         enabled = !testing && (url.isNotBlank() || connector.builtIn),

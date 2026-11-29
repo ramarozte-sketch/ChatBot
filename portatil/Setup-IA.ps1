@@ -150,6 +150,14 @@ if (-not $SemConectores) {
     $resp.github_token = Perguntar "Token do GitHub"
   }
 }
+$permitirExecutar = $true
+if (-not $SemConectores) {
+  $permitirExecutar = PerguntarSimNao "Permitir que a IA execute comandos e programas no portatil (pede sempre a tua confirmacao)?" $true
+}
+$querFunnel = $false
+if (-not $SemTailscale) {
+  $querFunnel = PerguntarSimNao "Criar um endereco publico seguro (Tailscale Funnel) para usar a IA no Cockpit do Tesla e na app fora de casa?" $true
+}
 $acordado = PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true
 $tampaFechada = PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false
 Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
@@ -258,6 +266,13 @@ if ($SemImagens) {
       $url = 'https://huggingface.co/Lykon/dreamshaper-xl-lightning/resolve/main/DreamShaperXL_Lightning-SFW.safetensors'
       if (Descarregar $url $ckpt) { Ok "Modelo de imagem pronto"; $okImagens = $true } else { Aviso "Falhou o download do modelo de imagem. Volta a correr o script para retomar." }
     }
+    $upDir = Join-Path $comfyDir 'models\upscale_models'
+    New-Item -ItemType Directory -Force $upDir | Out-Null
+    $up = Join-Path $upDir 'RealESRGAN_x4plus.pth'
+    if (-not (Test-Path $up)) {
+      if (Descarregar 'https://github.com/xinntao/Real-ESRGAN/releases/download/v0.1.0/RealESRGAN_x4plus.pth' $up) { Ok "Modelo para aumentar a resolucao pronto" }
+      else { Aviso "Falhou o modelo para aumentar a resolucao (opcional)." }
+    }
   }
 }
 
@@ -279,8 +294,18 @@ if ($SemConectores) {
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
-  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer | Out-Host
+  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
+
+  # Voz natural em portugues de Portugal (Piper)
+  $vozDir = Join-Path $conDir 'voz'
+  New-Item -ItemType Directory -Force $vozDir | Out-Null
+  $vozBase = 'https://huggingface.co/rhasspy/piper-voices/resolve/main/pt/pt_PT/tug%C3%A3o/medium/pt_PT-tug%C3%A3o-medium'
+  $vozOnnx = Join-Path $vozDir 'pt_PT-tugao-medium.onnx'
+  if (-not (Test-Path $vozOnnx)) {
+    if ((Descarregar "$vozBase.onnx" $vozOnnx) -and (Descarregar "$vozBase.onnx.json" "$vozOnnx.json")) { Ok "Voz natural pt-PT pronta" }
+    else { Aviso "Falhou o download da voz natural (a app usa a voz do telemovel)." }
+  } else { Ok "Voz natural ja existe" }
 
   $cfgPath = Join-Path $conDir 'config.json'
   if ((Test-Path $cfgPath) -and $resp.Count -gt 0) {
@@ -316,11 +341,18 @@ if ($SemConectores) {
       smartthings_refresh_token = ''
       soundbar_device_id = ''
       github_token = [string]$resp.github_token
+      permitir_executar = $permitirExecutar
     }
     Escrever-Utf8 $cfgPath ($cfg | ConvertTo-Json -Depth 4)
     Ok "config.json criado com as tuas respostas"
   }
-  try { $tokenConectores = (Get-Content $cfgPath -Raw | ConvertFrom-Json).token } catch { }
+  try {
+    $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    $tokenConectores = $cfgObj.token
+    if ($cfgObj.PSObject.Properties['permitir_executar']) { $cfgObj.permitir_executar = $permitirExecutar }
+    else { $cfgObj | Add-Member -NotePropertyName permitir_executar -NotePropertyValue $permitirExecutar }
+    Escrever-Utf8 $cfgPath ($cfgObj | ConvertTo-Json -Depth 4)
+  } catch { }
   if (Test-Path $srvDest) { $okConectores = $true }
 }
 
@@ -370,6 +402,7 @@ set ENABLE_SIGNUP=True
 set ENABLE_API_KEY=True
 set ENABLE_API_KEYS=True
 set USER_PERMISSIONS_FEATURES_API_KEYS=True
+set CORS_ALLOW_ORIGIN=*
 set DATA_DIR=%USERPROFILE%\open-webui\data
 set DEFAULT_MODELS=$modeloPrincipal
 tasklist /FI "IMAGENAME eq ollama.exe" | find /I "ollama.exe" >nul || start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"
@@ -510,16 +543,42 @@ if (-not $SemTailscale -and (Test-Path $ts)) {
   if ($tsIp -match '^100\.') { Ok "Tailscale ligado: $tsIp" } else { $tsIp = ''; Aviso "Tailscale sem sessao (podes entrar mais tarde pelo icone junto ao relogio)." }
 }
 
+$publico = ''
+if ($querFunnel -and $tsIp) {
+  Titulo "Endereco publico seguro (Tailscale Funnel)"
+  $out = (& $ts funnel --bg 8080 2>&1 | Out-String)
+  if ($out -match '(https://login\.tailscale\.com/\S+)') {
+    Start-Process $Matches[1]
+    Write-Host "  No browser que abriu, carrega em 'Enable' para ativar o Funnel. Fico a espera..."
+    for ($i = 0; $i -lt 60; $i++) {
+      Start-Sleep -Seconds 5
+      $out = (& $ts funnel --bg 8080 2>&1 | Out-String)
+      if ($out -notmatch 'login\.tailscale\.com') { break }
+    }
+  }
+  if ($okConectores) { & $ts funnel --bg --set-path /mcp http://127.0.0.1:8765/mcp 2>&1 | Out-Null
+                       & $ts funnel --bg --set-path /tts http://127.0.0.1:8765/tts 2>&1 | Out-Null }
+  try {
+    $dns = ((& $ts status --json) | ConvertFrom-Json).Self.DNSName
+    if ($dns) { $publico = "https://" + $dns.TrimEnd('.') }
+  } catch { }
+  if ($publico) {
+    try { Invoke-WebRequest "$publico/health" -UseBasicParsing -TimeoutSec 20 | Out-Null; Ok "Endereco publico ativo: $publico" }
+    catch { Ok "Endereco publico: $publico (pode demorar 1-2 minutos a ficar ativo)" }
+  } else { Aviso "Nao consegui ativar o Funnel. Podes usar o Tailscale no telemovel em vez dele." }
+}
+
 # ---------------------------------------------------------------
 Titulo "Codigo QR para o telemovel"
 $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'Tailscale' } |
        Select-Object -First 1).IPv4Address.IPAddress
 $qr = [ordered]@{ t = 'chatlocal'; v = 1; url = "http://$($ip):8080"; key = $apiKey; model = $modeloPrincipal }
-if ($tsIp) { $qr.remote = "http://$($tsIp):8080" }
+if ($publico) { $qr.remote = $publico } elseif ($tsIp) { $qr.remote = "http://$($tsIp):8080" }
+if ($tsIp) { $qr.tsip = $tsIp }
 if ($okConectores -and $tokenConectores) { $qr.ck = $tokenConectores }
 $qrTexto = ($qr | ConvertTo-Json -Compress)
 
-$dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password = $owPass; api_key = $apiKey; chave_conectores = $tokenConectores; ip_casa = $ip; ip_tailscale = $tsIp }
+$dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password = $owPass; api_key = $apiKey; chave_conectores = $tokenConectores; ip_casa = $ip; ip_tailscale = $tsIp; publico = $publico }
 Escrever-Utf8 $dadosPath ($dadosObj | ConvertTo-Json)
 $desk = [Environment]::GetFolderPath('Desktop')
 $txt = @"
@@ -533,6 +592,11 @@ Open WebUI (http://localhost:8080)
 App Chat Local
   Endereco casa:  http://$($ip):8080
   Endereco fora:  $(if ($tsIp) { "http://$($tsIp):8080" } else { '(sem Tailscale)' })
+  Chave conectores: $tokenConectores
+
+Cockpit no Tesla (Avatar > Inteligencia > IA local)
+  Endereco:       $(if ($publico) { $publico } else { '(sem endereco publico)' })
+  Chave API:      $apiKey
   Chave conectores: $tokenConectores
 
 Para configurar a app: Definicoes > Ler codigo QR do portatil (imagem 'Ligar telemovel.png').

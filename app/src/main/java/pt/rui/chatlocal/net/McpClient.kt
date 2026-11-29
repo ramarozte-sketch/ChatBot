@@ -63,7 +63,8 @@ class McpClient {
         http.newCall(req).execute().use { r ->
             r.header("Mcp-Session-Id")?.let { sessionId = it; sessionUrl = url }
             val text = r.body?.string().orEmpty()
-            if (r.code == 401 || r.code == 403) throw IOException("Chave dos conectores errada (${r.code}). Confirma-a nas Definições.")
+            if (r.code == 401) throw McpAuthRequired(r.header("WWW-Authenticate"))
+            if (r.code == 403) throw IOException("Sem permissão no servidor de conectores (403). Confirma a chave nas Definições.")
             if (r.code == 404 && sessionId != null) { sessionId = null; throw IOException("Sessão expirada") }
             if (!r.isSuccessful) throw IOException("O servidor de conectores respondeu ${r.code}: ${text.take(200)}")
             if (text.isBlank()) return null

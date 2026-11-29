@@ -6,7 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import androidx.activity.ComponentActivity
+import androidx.fragment.app.FragmentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
@@ -21,7 +21,9 @@ import pt.rui.chatlocal.ui.ChatApp
 import pt.rui.chatlocal.ui.ChatViewModel
 import pt.rui.chatlocal.ui.theme.ChatLocalTheme
 
-class MainActivity : ComponentActivity() {
+class MainActivity : FragmentActivity() {
+    /** Momento em que a app foi para segundo plano (0 = acabou de abrir). */
+    private var backgroundAt = 0L
     private val vm: ChatViewModel get() = (application as ChatLocalApp).controller
 
     private val notifPermission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { }
@@ -30,6 +32,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
+        if (vm.ui.value.settings.lockApp) vm.setLocked(true)
         var shared: String? = null
         if (savedInstanceState == null) shared = handleIntent(intent)
 
@@ -56,10 +59,15 @@ class MainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         ChatLocalApp.inForeground = true
+        if (backgroundAt > 0 && vm.ui.value.settings.lockApp &&
+            System.currentTimeMillis() - backgroundAt > LOCK_AFTER_MS
+        ) vm.setLocked(true)
+        backgroundAt = 0L
     }
 
     override fun onStop() {
         ChatLocalApp.inForeground = false
+        if (!isChangingConfigurations) backgroundAt = System.currentTimeMillis()
         super.onStop()
     }
 
@@ -67,6 +75,13 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(i: Intent?): String? {
         when (i?.action) {
             ACTION_NEW, ACTION_VOICE, ACTION_IMAGE -> vm.setPendingAction(i.action)
+            // Tecla lateral / gesto de assistente: abre logo o modo de voz
+            Intent.ACTION_ASSIST, Intent.ACTION_VOICE_COMMAND, "android.intent.action.SEARCH_LONG_PRESS" ->
+                vm.setPendingAction(ACTION_VOICE)
+            Intent.ACTION_VIEW -> {
+                val u = i.data
+                if (u != null && u.scheme == "pt.rui.chatlocal") vm.finishOAuth(u)
+            }
             Intent.ACTION_SEND -> {
                 val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java)
                 if (uri != null) {
@@ -77,6 +92,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         return null
+    }
+
+    companion object {
+        private const val LOCK_AFTER_MS = 30_000L
     }
 
     private fun copyToClipboard(text: String) {

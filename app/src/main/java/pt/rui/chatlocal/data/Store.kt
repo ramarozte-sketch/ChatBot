@@ -48,6 +48,11 @@ class Store(context: Context) {
         connectorsUrl = str("connectorsUrl"),
         connectorsKey = str("connectorsKey"),
         confirmActions = prefs.getBoolean("confirmActions", true),
+        lockApp = prefs.getBoolean("lockApp", false),
+        lockActions = prefs.getBoolean("lockActions", true),
+        naturalVoice = prefs.getBoolean("naturalVoice", false),
+        imagesInChat = prefs.getBoolean("imagesInChat", true),
+        tailscaleIp = str("tailscaleIp"),
     )
 
     private fun str(key: String): String = prefs.getString(key, "") ?: ""
@@ -85,6 +90,11 @@ class Store(context: Context) {
             .putString("connectorsUrl", s.connectorsUrl.trim())
             .putString("connectorsKey", s.connectorsKey.trim())
             .putBoolean("confirmActions", s.confirmActions)
+            .putBoolean("lockApp", s.lockApp)
+            .putBoolean("lockActions", s.lockActions)
+            .putBoolean("naturalVoice", s.naturalVoice)
+            .putBoolean("imagesInChat", s.imagesInChat)
+            .putString("tailscaleIp", s.tailscaleIp.trim())
             .apply()
     }
 
@@ -191,6 +201,11 @@ class Store(context: Context) {
                     auth = o.optString("auth", ""),
                     enabled = o.optBoolean("enabled", true),
                     builtIn = o.optBoolean("builtIn", false),
+                    oauthClientId = o.optString("oauthClientId", ""),
+                    oauthTokenUrl = o.optString("oauthTokenUrl", ""),
+                    oauthAccess = o.optString("oauthAccess", ""),
+                    oauthRefresh = o.optString("oauthRefresh", ""),
+                    oauthExpires = o.optLong("oauthExpires", 0L),
                 )
             }
         }.getOrDefault(emptyList())
@@ -202,6 +217,9 @@ class Store(context: Context) {
             arr.put(
                 JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)
                     .put("auth", it.auth).put("enabled", it.enabled).put("builtIn", it.builtIn)
+                    .put("oauthClientId", it.oauthClientId).put("oauthTokenUrl", it.oauthTokenUrl)
+                    .put("oauthAccess", it.oauthAccess).put("oauthRefresh", it.oauthRefresh)
+                    .put("oauthExpires", it.oauthExpires)
             )
         }
         connectorsFile.writeText(arr.toString())
@@ -306,6 +324,7 @@ class Store(context: Context) {
         .put("tokensEstimated", m.tokensEstimated)
         .put("shown", m.shown)
         .put("versions", JSONArray().apply { m.versions.forEach { put(altToJson(it)) } })
+        .put("images", JSONArray().apply { m.images.forEach { put(it) } })
         .put("toolUses", JSONArray().apply {
             m.toolUses.forEach {
                 put(JSONObject().put("name", it.name).put("args", it.args).put("result", it.result).put("ok", it.ok))
@@ -331,7 +350,9 @@ class Store(context: Context) {
         val src = o.optJSONArray("sources") ?: JSONArray()
         val ver = o.optJSONArray("versions") ?: JSONArray()
         val tu = o.optJSONArray("toolUses") ?: JSONArray()
+        val im = o.optJSONArray("images") ?: JSONArray()
         return Message(
+            images = (0 until im.length()).map { im.getString(it) },
             toolUses = (0 until tu.length()).map {
                 val t = tu.getJSONObject(it)
                 ToolUse(t.optString("name"), t.optString("args"), t.optString("result"), t.optBoolean("ok", true))

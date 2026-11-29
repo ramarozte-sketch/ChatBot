@@ -49,6 +49,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.outlined.AutoFixHigh
+import androidx.compose.material.icons.outlined.ZoomOutMap
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
@@ -292,6 +298,43 @@ private fun produceBitmap(vm: ChatViewModel, img: GeneratedImage, maxSide: Int) 
         }
     }
 
+/** Imagens geradas numa resposta do chat (toca para abrir). */
+@Composable
+fun ChatImages(vm: ChatViewModel, files: List<String>) {
+    val all = vm.ui.collectAsState().value.images
+    val imgs = files.mapNotNull { f -> all.firstOrNull { it.file == f } }
+    if (imgs.isEmpty()) return
+    var viewing by remember { mutableStateOf<GeneratedImage?>(null) }
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier.padding(vertical = 6.dp).horizontalScroll(rememberScrollState()),
+    ) {
+        imgs.forEach { img ->
+            val bmp by produceBitmap(vm, img, 768)
+            Box(
+                Modifier
+                    .size(if (imgs.size == 1) 260.dp else 180.dp)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable { viewing = img },
+                contentAlignment = Alignment.Center,
+            ) {
+                val b = bmp
+                if (b != null) Image(bitmap = b, contentDescription = img.prompt, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                else CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+            }
+        }
+    }
+    viewing?.let { img ->
+        ImageViewer(
+            vm = vm, img = img,
+            onClose = { viewing = null },
+            onVariation = { viewing = null; vm.generateImage(img.prompt, "", img.width, img.height, vm.ui.value.settings.imageEngine) },
+            onUseInChat = { vm.useImageInChat(img); viewing = null },
+        )
+    }
+}
+
 @Composable
 private fun ImageViewer(
     vm: ChatViewModel,
@@ -303,6 +346,9 @@ private fun ImageViewer(
     val ctx = LocalContext.current
     val bmp by produceBitmap(vm, img, 2048)
     var confirmDelete by remember { mutableStateOf(false) }
+    var editing by remember { mutableStateOf(false) }
+    val busy = vm.ui.collectAsState().value.imageBusy
+    val status = vm.ui.collectAsState().value.imageStatus
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(color = Color(0xFF111111), modifier = Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize()) {
@@ -321,6 +367,13 @@ private fun ImageViewer(
                         Image(bitmap = b, contentDescription = img.prompt, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
                     } else {
                         CircularProgressIndicator()
+                    }
+                }
+                if (busy) {
+                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text(status ?: "A trabalhar…", color = Color.White, style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Text(
@@ -347,10 +400,42 @@ private fun ImageViewer(
                     }
                     ViewerButton("Usar no chat", Icons.Outlined.AddComment, onUseInChat)
                     ViewerButton("Variação", Icons.Filled.Refresh, onVariation)
+                    ViewerButton("Editar", Icons.Outlined.AutoFixHigh) { editing = true }
+                    ViewerButton("Aumentar 2×", Icons.Outlined.ZoomOutMap) { vm.upscaleImage(img) }
                     ViewerButton("Apagar", Icons.Outlined.Delete) { confirmDelete = true }
                 }
             }
         }
+    }
+    if (editing) {
+        var instr by remember { mutableStateOf("") }
+        var strength by remember { mutableStateOf(0.55f) }
+        AlertDialog(
+            onDismissRequest = { editing = false },
+            title = { Text("Editar imagem") },
+            text = {
+                Column {
+                    OutlinedTextField(
+                        value = instr, onValueChange = { instr = it },
+                        label = { Text("O que mudar?") },
+                        placeholder = { Text("ex.: ao pôr do sol, estilo aguarela, com neve") },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text("Intensidade da mudança: ${(strength * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    Slider(value = strength, onValueChange = { strength = it }, valueRange = 0.2f..0.9f)
+                    Text(
+                        "Baixa mantém a imagem quase igual; alta muda mais. Corre no portátil (ComfyUI).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = instr.isNotBlank(), onClick = { vm.editImage(img, instr, strength); editing = false }) { Text("Editar") }
+            },
+            dismissButton = { TextButton(onClick = { editing = false }) { Text("Cancelar") } },
+        )
     }
     if (confirmDelete) {
         AlertDialog(

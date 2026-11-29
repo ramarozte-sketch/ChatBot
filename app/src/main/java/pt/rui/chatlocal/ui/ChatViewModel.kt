@@ -55,6 +55,9 @@ import pt.rui.chatlocal.net.GitHubClient
 import pt.rui.chatlocal.net.ImageClient
 import pt.rui.chatlocal.net.McpClient
 import pt.rui.chatlocal.net.McpTool
+import pt.rui.chatlocal.net.McpAuthRequired
+import pt.rui.chatlocal.net.OAuthClient
+import pt.rui.chatlocal.net.OAuthPending
 import pt.rui.chatlocal.net.RemoteChat
 import pt.rui.chatlocal.net.Speaker
 import pt.rui.chatlocal.net.WebTools
@@ -111,6 +114,7 @@ data class UiState(
     // Conectores
     val confirm: ToolConfirm? = null,
     val connectors: List<Connector> = emptyList(),
+    val locked: Boolean = false,
 ) {
     val activeProject: Project?
         get() = (current?.projectId ?: pendingProjectId)?.let { id -> projects.firstOrNull { it.id == id } }
@@ -132,6 +136,8 @@ class ChatViewModel(private val app: Application) {
     private var toolsCache: List<McpTool>? = null
     private var toolsCacheKey = ""
     private var confirmDeferred: CompletableDeferred<Boolean>? = null
+    private val oauth = OAuthClient()
+    private var oauthPending: OAuthPending? = null
     private val speaker = Speaker(app)
 
     private val _ui = MutableStateFlow(UiState())
@@ -163,6 +169,7 @@ class ChatViewModel(private val app: Application) {
     private fun setStatus(s: String?) = _ui.update { it.copy(status = s) }
 
     fun setPendingAction(a: String?) = _ui.update { it.copy(pendingAction = a) }
+    fun setLocked(v: Boolean) = _ui.update { it.copy(locked = v) }
     fun consumeAction() = _ui.update { it.copy(pendingAction = null) }
 
     // ---------------- Ligacao: casa / fora / nuvem ----------------
@@ -253,10 +260,70 @@ class ChatViewModel(private val app: Application) {
         }
         if (!c.builtIn) return null
         if (activeBase.isBlank() && s.isConfigured) resolveLocal()
-        val base = activeBase.ifBlank { s.baseUrl }
+        val base = Endpoint.normalize(activeBase.ifBlank { s.baseUrl })
         if (base.isBlank()) return null
-        val host = Uri.parse(Endpoint.normalize(base)).host ?: return null
+        // Endereco publico (Tailscale Funnel, https): os conectores estao em /mcp
+        if (base.startsWith("https://")) return base.trimEnd('/') + "/mcp"
+        val host = Uri.parse(base).host ?: return null
         return "http://$host:8765/mcp"
+    }
+
+    /** Chave a enviar: o token OAuth (renovado se for preciso) ou a chave escrita. */
+    private suspend fun authFor(c: Connector): String {
+        if (!c.hasOAuth) return c.auth
+        if (c.oauthExpires > System.currentTimeMillis() + 60_000 || c.oauthRefresh.isBlank()) return c.oauthAccess
+        val t = oauth.refresh(c.oauthTokenUrl, c.oauthClientId, c.oauthRefresh)
+        saveConnector(c.copy(oauthAccess = t.access, oauthRefresh = t.refresh, oauthExpires = t.expiresAt))
+        return t.access
+    }
+
+    /** Comeca o inicio de sessao OAuth de um conector. Devolve o endereco a abrir no browser. */
+    suspend fun beginOAuth(c: Connector): Result<String> = runCatching {
+        if (_ui.value.connectors.none { it.id == c.id }) saveConnector(c)
+        val url = connectorUrl(c) ?: throw IOException("Falta o URL do conector")
+        var header: String? = null
+        try {
+            mcpFor(url).listTools(url, "")
+        } catch (e: McpAuthRequired) {
+            header = e.wwwAuthenticate
+        } catch (e: Exception) {
+            // continua: tenta a descoberta pelos enderecos habituais
+        }
+        val (authUrl, pending) = oauth.begin(c.id, url, header, OAUTH_REDIRECT)
+        oauthPending = pending
+        authUrl
+    }
+
+    /** O browser voltou a app com o codigo de autorizacao. */
+    fun finishOAuth(uri: Uri) {
+        val p = oauthPending
+        val code = uri.getQueryParameter("code")
+        val err = uri.getQueryParameter("error")
+        if (p == null || code == null || uri.getQueryParameter("state") != p.state) {
+            toast(if (err != null) "Início de sessão cancelado ($err)" else "Resposta de início de sessão inválida")
+            return
+        }
+        viewModelScope.launch {
+            try {
+                val t = oauth.exchange(p, code)
+                val c = _ui.value.connectors.firstOrNull { it.id == p.connectorId } ?: return@launch
+                saveConnector(
+                    c.copy(
+                        oauthClientId = p.clientId, oauthTokenUrl = p.tokenUrl,
+                        oauthAccess = t.access, oauthRefresh = t.refresh, oauthExpires = t.expiresAt, enabled = true,
+                    )
+                )
+                oauthPending = null
+                toast("Sessão iniciada em ${c.name}")
+            } catch (e: Exception) {
+                toast("O início de sessão falhou: ${e.message}")
+            }
+        }
+    }
+
+    fun signOutConnector(id: String) {
+        val c = _ui.value.connectors.firstOrNull { it.id == id } ?: return
+        saveConnector(c.copy(oauthAccess = "", oauthRefresh = "", oauthExpires = 0))
     }
 
     private fun slug(s: String): String =
@@ -274,7 +341,7 @@ class ChatViewModel(private val app: Application) {
         for ((c, url) in urls) {
             if (url == null) { failed += c.name; continue }
             try {
-                mcpFor(url).listTools(url, c.auth).forEach { t ->
+                mcpFor(url).listTools(url, authFor(c)).forEach { t ->
                     var exposed = t.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
                     if (!used.add(exposed)) {
                         exposed = (slug(c.name) + "_" + exposed).take(64)
@@ -284,6 +351,8 @@ class ChatViewModel(private val app: Application) {
                 }
             } catch (e: CancellationException) {
                 throw e
+            } catch (e: McpAuthRequired) {
+                failed += "${c.name} (inicia sessão em Definições › Conectores)"
             } catch (e: Exception) {
                 failed += "${c.name} (${e.message})"
             }
@@ -298,7 +367,7 @@ class ChatViewModel(private val app: Application) {
     private suspend fun callConnectorTool(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
         val c = _ui.value.connectors.firstOrNull { it.id == tool.connectorId } ?: return "Conector removido" to false
         val url = connectorUrl(c) ?: return "Sem endereço para ${c.name}" to false
-        return mcpFor(url).callTool(url, c.auth, tool.callName, args)
+        return mcpFor(url).callTool(url, authFor(c), tool.callName, args)
     }
 
     /** Testa um conector (ainda que nao esteja guardado). */
@@ -306,7 +375,7 @@ class ChatViewModel(private val app: Application) {
         val url = connectorUrl(c) ?: throw IOException(
             if (c.builtIn) "Configura primeiro o endereço do portátil" else "Falta o URL do conector"
         )
-        mcpFor(url).listTools(url, c.auth)
+        mcpFor(url).listTools(url, authFor(c))
     }
 
     fun saveConnector(c: Connector) {
@@ -414,6 +483,8 @@ class ChatViewModel(private val app: Application) {
             serverType = ServerType.OPEN_WEBUI,
             defaultModel = o.optString("model").ifBlank { cur.defaultModel },
             connectorsEnabled = if (ck.isNotBlank()) true else cur.connectorsEnabled,
+            tailscaleIp = o.optString("tsip").ifBlank { cur.tailscaleIp },
+            naturalVoice = if (ck.isNotBlank()) true else cur.naturalVoice,
         )
         if (ck.isNotBlank()) {
             val builtIn = _ui.value.connectors.firstOrNull { it.builtIn }
@@ -837,11 +908,27 @@ class ChatViewModel(private val app: Application) {
     }
 
     // ---------------- Leitura em voz alta ----------------
+    /** Endereco da voz natural do portatil (/tts no servidor de conectores) e a chave. */
+    private suspend fun ttsTarget(): Pair<String, String>? {
+        val c = _ui.value.connectors.firstOrNull { it.builtIn } ?: return null
+        val mcpUrl = connectorUrl(c) ?: return null
+        return mcpUrl.removeSuffix("/").removeSuffix("/mcp") + "/tts" to c.auth
+    }
+
+    /** Fala com a voz natural do portatil (se ligada) ou com a voz do Android. */
+    private fun say(text: String, onDone: () -> Unit) {
+        if (!_ui.value.settings.naturalVoice) { speaker.speak(text, onDone); return }
+        viewModelScope.launch {
+            val t = runCatching { ttsTarget() }.getOrNull()
+            if (t == null) speaker.speak(text, onDone) else speaker.speakRemote(t.first, t.second, text, onDone)
+        }
+    }
+
     fun speakMessage(id: String, text: String) {
         if (_ui.value.speakingId == id) { stopSpeaking(); return }
         speaker.stop()
         _ui.update { it.copy(speakingId = id) }
-        speaker.speak(speakable(text)) {
+        say(speakable(text)) {
             if (_ui.value.speakingId == id) _ui.update { it.copy(speakingId = null) }
         }
     }
@@ -853,7 +940,7 @@ class ChatViewModel(private val app: Application) {
 
     fun testVoice(rate: Float) {
         speaker.rate = rate
-        speaker.speak("Olá Rui! Esta é a voz do Chat Local.") {}
+        say("Olá Rui! Esta é a voz do Chat Local.") {}
     }
 
     // ---------------- Modo de voz ----------------
@@ -898,7 +985,7 @@ class ChatViewModel(private val app: Application) {
 
     private fun speakForVoice(text: String) {
         _ui.update { it.copy(voice = VoiceState.SPEAKING) }
-        speaker.speak(speakable(text)) {
+        say(speakable(text)) {
             if (_ui.value.voice == VoiceState.SPEAKING) {
                 silentCount = 0
                 _ui.update { it.copy(voice = VoiceState.LISTENING, listenTick = it.listenTick + 1) }
@@ -1016,8 +1103,20 @@ class ChatViewModel(private val app: Application) {
                     if (failed.isNotEmpty()) toast("Conectores indisponíveis: " + failed.joinToString("; ").take(200))
                     list
                 } else emptyList()
-                val toolsJson = toolsToJson(tools)
-                val payload = buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty())
+                // /imagem descricao: gera logo a imagem, sem passar pelo modelo de texto
+                val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
+                if (lastUser.startsWith("/imagem", ignoreCase = true)) {
+                    val desc = lastUser.substringAfter(' ', "").trim()
+                    if (desc.isBlank()) throw IOException("Escreve a descrição depois de /imagem")
+                    setStatus("A gerar a imagem…")
+                    val img = produceImage(desc, "", 1024, 1024, imageEngineFor(), null) { m -> setStatus(m) }
+                    updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                    synchronized(text) { text.append("Aqui está a imagem.") }
+                    return@launch
+                }
+                val imageTool = s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
+                val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
+                val payload = buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
                 val toolUses = mutableListOf<ToolUse>()
                 var viaProxy = true
                 var attempt = 0
@@ -1025,7 +1124,7 @@ class ChatViewModel(private val app: Application) {
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
-                    val offerTools = tools.isNotEmpty() && round < MAX_TOOL_ROUNDS
+                    val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS
                     val c = api.newChatCall(ep, realModel, payload, s.temperature, s.thinking, if (offerTools) toolsJson else null, viaProxy)
                     call = c
                     try {
@@ -1088,7 +1187,28 @@ class ChatViewModel(private val app: Application) {
                         )
                     }
                     payload.put(JSONObject().put("role", "assistant").put("content", roundText.toString()).put("tool_calls", tcArr))
+                    var onlyImages = true
                     for (pc in pending) {
+                        if (pc.name == IMAGE_TOOL) {
+                            val a = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                            val (w, h) = formatSize(a.optString("formato"))
+                            val res = try {
+                                setStatus("A gerar a imagem…")
+                                val img = produceImage(a.optString("descricao").ifBlank { lastUser }, "", w, h, imageEngineFor(), null) { m -> setStatus(m) }
+                                updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                                "Imagem gerada e já mostrada ao utilizador." to true
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                onlyImages = false
+                                "Não foi possível gerar a imagem: ${e.message}" to false
+                            }
+                            toolUses += ToolUse("Gerar imagem", a.toString(), res.first, res.second)
+                            updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
+                            payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", res.first))
+                            continue
+                        }
+                        onlyImages = false
                         val tool = tools.firstOrNull { it.name == pc.name }
                         val args = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
                         val outcome: Pair<String, Boolean> = when {
@@ -1111,6 +1231,11 @@ class ChatViewModel(private val app: Application) {
                         payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(8000)))
                     }
                     setStatus(null)
+                    if (onlyImages) {
+                        // So imagens: termina ja (evita voltar a carregar o modelo de texto)
+                        synchronized(text) { if (text.isBlank()) text.append("Aqui está a imagem.") }
+                        break
+                    }
                     synchronized(text) { if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n") }
                 }
             } catch (e: CancellationException) {
@@ -1305,7 +1430,13 @@ class ChatViewModel(private val app: Application) {
     private fun today(): String =
         SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy", Locale.forLanguageTag("pt-PT")).format(Date())
 
-    private fun buildPayload(messages: List<Message>, projectId: String?, cloud: Boolean, withTools: Boolean = false): JSONArray {
+    private fun buildPayload(
+        messages: List<Message>,
+        projectId: String?,
+        cloud: Boolean,
+        withTools: Boolean = false,
+        withImages: Boolean = false,
+    ): JSONArray {
         val st = _ui.value
         val s = st.settings
         val arr = JSONArray()
@@ -1336,6 +1467,10 @@ class ChatViewModel(private val app: Application) {
                 append("O conector do portátil inclui Tesla (Tessie), produção solar Growatt, TV Sony Bravia, soundbar Samsung, GitHub e ficheiros do PC. ")
                 append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
                 append("Depois de usares um conector, responde com base no resultado, de forma curta.")
+            }
+            if (withImages) {
+                append("\n\nQuando o utilizador pedir uma imagem, um desenho ou uma ilustração, usa a ferramenta gerar_imagem ")
+                append("com uma descrição detalhada em inglês; a imagem aparece logo no chat.")
             }
             if (!s.thinking && !cloud) append("\n\n/no_think")
         }
@@ -1387,10 +1522,12 @@ class ChatViewModel(private val app: Application) {
         val s = _ui.value.settings
         if (s.comfyUrl.isNotBlank()) return Endpoint.normalize(s.comfyUrl)
         if (activeBase.isBlank() && s.isConfigured) resolveLocal()
-        val base = activeBase.ifBlank { s.baseUrl }
-        if (base.isBlank()) return null
-        val host = Uri.parse(Endpoint.normalize(base)).host ?: return null
-        return "http://$host:8188"
+        val hosts = listOf(activeBase, s.baseUrl, s.remoteUrl)
+            .filter { it.isNotBlank() && !Endpoint.normalize(it).startsWith("https://") }
+            .mapNotNull { Uri.parse(Endpoint.normalize(it)).host } + listOf(s.tailscaleIp).filter { it.isNotBlank() }
+        val candidates = hosts.distinct().map { "http://$it:8188" }
+        for (c in candidates) if (imageApi.ping(c)) return c
+        return candidates.firstOrNull()
     }
 
     suspend fun comfyCheckpoints(): Result<List<String>> = runCatching {
@@ -1398,67 +1535,126 @@ class ChatViewModel(private val app: Application) {
         imageApi.checkpoints(comfy)
     }
 
-    fun generateImage(prompt: String, styleSuffix: String, width: Int, height: Int, engine: ImageEngine, seed: Long? = null) {
+    private fun imageEngineFor(): ImageEngine {
+        val s = _ui.value.settings
+        return if (s.isConfigured) s.imageEngine else ImageEngine.CLOUD
+    }
+
+    private fun formatSize(f: String): Pair<Int, Int> = when (f.lowercase()) {
+        "youtube", "paisagem_16_9", "16:9", "horizontal" -> 1344 to 768
+        "tiktok", "vertical", "9:16" -> 768 to 1344
+        "retrato", "3:4" -> 896 to 1152
+        "paisagem", "4:3" -> 1152 to 896
+        else -> 1024 to 1024
+    }
+
+    private suspend fun localCheckpoint(comfy: String): String {
+        val s = _ui.value.settings
+        if (s.imageCheckpoint.isNotBlank()) return s.imageCheckpoint
+        val list = try {
+            imageApi.checkpoints(comfy)
+        } catch (e: IOException) {
+            throw IOException("Não consegui ligar ao ComfyUI em $comfy. Confirma que o \"IA Local\" está a correr no portátil.")
+        }
+        return list.firstOrNull { it.contains("dreamshaper", true) } ?: list.firstOrNull()
+            ?: throw IOException("O ComfyUI não tem nenhum modelo de imagem instalado")
+    }
+
+    private suspend fun saveGenerated(bytes: ByteArray, prompt: String, label: String, w: Int, h: Int, seed: Long): GeneratedImage {
+        val ext = if (bytes.size > 4 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()) "png" else "jpg"
+        val name = "img_${System.currentTimeMillis()}.$ext"
+        withContext(Dispatchers.IO) { File(store.imagesDir, name).writeBytes(bytes) }
+        val img = GeneratedImage(file = name, prompt = prompt.trim(), engine = label, width = w, height = h, seed = seed)
+        val list = listOf(img) + _ui.value.images
+        store.saveImages(list)
+        _ui.update { it.copy(images = list) }
+        return img
+    }
+
+    /** Gera uma imagem e guarda-a na galeria. */
+    private suspend fun produceImage(
+        prompt: String, styleSuffix: String, width: Int, height: Int, engine: ImageEngine, seed: Long?,
+        onStatus: (String) -> Unit,
+    ): GeneratedImage {
+        val s = _ui.value.settings
+        val useSeed = seed ?: Random.nextLong(1, Int.MAX_VALUE.toLong())
+        val full = listOf(prompt.trim(), styleSuffix).filter { it.isNotBlank() }.joinToString(", ")
+        return if (engine == ImageEngine.LOCAL) {
+            val comfy = comfyBase() ?: throw IOException("Configura primeiro o endereço do portátil")
+            onStatus("A libertar a placa gráfica…")
+            if (s.isConfigured) api.unloadTextModels(localEndpoint())
+            onStatus("A preparar o modelo de imagem…")
+            val ckpt = localCheckpoint(comfy)
+            val bytes = imageApi.comfy(comfy, ckpt, full, NEGATIVE, width, height, useSeed, onStatus)
+            imageApi.free(comfy)
+            saveGenerated(bytes, prompt, "Local", width, height, useSeed)
+        } else {
+            onStatus("A gerar na nuvem…")
+            val r = imageApi.pollinations(full, width, height, useSeed, s.pollinationsKey)
+            saveGenerated(r.first, prompt, "Nuvem", r.second, r.third, useSeed)
+        }
+    }
+
+    /** Corre uma tarefa de imagem com o indicador de progresso e a notificacao. */
+    private fun imageJob(title: String, block: suspend () -> GeneratedImage) {
         if (_ui.value.imageBusy) return
-        if (prompt.isBlank()) { _ui.update { it.copy(imageError = "Escreve o que queres na imagem") }; return }
         _ui.update { it.copy(imageBusy = true, imageError = null, imageStatus = "A preparar…") }
-        GenerationService.start(app, "A gerar imagem…")
+        GenerationService.start(app, title)
         viewModelScope.launch {
-            val s = _ui.value.settings
-            val useSeed = seed ?: Random.nextLong(1, Int.MAX_VALUE.toLong())
-            val full = listOf(prompt.trim(), styleSuffix).filter { it.isNotBlank() }.joinToString(", ")
             var ok = false
             try {
-                var w = width
-                var h = height
-                val bytes: ByteArray
-                val label: String
-                if (engine == ImageEngine.LOCAL) {
-                    val comfy = comfyBase() ?: throw IOException("Configura primeiro o endereço do portátil")
-                    _ui.update { it.copy(imageStatus = "A libertar a placa gráfica…") }
-                    if (s.isConfigured) api.unloadTextModels(localEndpoint())
-                    _ui.update { it.copy(imageStatus = "A preparar o modelo de imagem…") }
-                    val ckpt = s.imageCheckpoint.ifBlank {
-                        val list = try {
-                            imageApi.checkpoints(comfy)
-                        } catch (e: IOException) {
-                            throw IOException("Não consegui ligar ao ComfyUI em $comfy. Confirma que o \"IA Local\" está a correr no portátil.")
-                        }
-                        list.firstOrNull { it.contains("dreamshaper", true) } ?: list.firstOrNull()
-                            ?: throw IOException("O ComfyUI não tem nenhum modelo de imagem instalado")
-                    }
-                    bytes = imageApi.comfy(comfy, ckpt, full, NEGATIVE, w, h, useSeed) { msg ->
-                        _ui.update { it.copy(imageStatus = msg) }
-                    }
-                    imageApi.free(comfy)
-                    label = "Local"
-                } else {
-                    _ui.update { it.copy(imageStatus = "A gerar na nuvem…") }
-                    val r = imageApi.pollinations(full, w, h, useSeed, s.pollinationsKey)
-                    bytes = r.first
-                    w = r.second
-                    h = r.third
-                    label = "Nuvem"
-                }
-                val ext = if (bytes.size > 4 && bytes[0] == 0x89.toByte() && bytes[1] == 'P'.code.toByte()) "png" else "jpg"
-                val name = "img_${System.currentTimeMillis()}.$ext"
-                withContext(Dispatchers.IO) { File(store.imagesDir, name).writeBytes(bytes) }
-                val img = GeneratedImage(file = name, prompt = prompt.trim(), engine = label, width = w, height = h, seed = useSeed)
-                val list = listOf(img) + _ui.value.images
-                store.saveImages(list)
-                _ui.update { it.copy(images = list) }
+                block()
                 ok = true
             } catch (e: CancellationException) {
                 // cancelado
             } catch (e: Exception) {
                 _ui.update { it.copy(imageError = e.message ?: e.toString()) }
+                toast("Imagem: ${e.message ?: e}")
             } finally {
                 _ui.update { it.copy(imageBusy = false, imageStatus = null) }
                 GenerationService.stop(app)
-                if (ok && s.notifications) ChatLocalApp.notifyDone(app, "Imagem pronta", prompt.take(120))
+                if (ok && _ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "Imagem pronta", title)
             }
         }
     }
+
+    fun generateImage(prompt: String, styleSuffix: String, width: Int, height: Int, engine: ImageEngine, seed: Long? = null) {
+        if (prompt.isBlank()) { _ui.update { it.copy(imageError = "Escreve o que queres na imagem") }; return }
+        imageJob("A gerar imagem…") {
+            produceImage(prompt, styleSuffix, width, height, engine, seed) { m -> _ui.update { it.copy(imageStatus = m) } }
+        }
+    }
+
+    /** Altera uma imagem com uma instrucao (so no portatil). */
+    fun editImage(img: GeneratedImage, instruction: String, strength: Float) {
+        if (instruction.isBlank()) return
+        imageJob("A editar imagem…") {
+            val comfy = comfyBase() ?: throw IOException("A edição de imagens precisa do portátil (ComfyUI)")
+            val status: (String) -> Unit = { m -> _ui.update { it.copy(imageStatus = m) } }
+            status("A libertar a placa gráfica…")
+            if (_ui.value.settings.isConfigured) api.unloadTextModels(localEndpoint())
+            val ckpt = localCheckpoint(comfy)
+            val seed = Random.nextLong(1, Int.MAX_VALUE.toLong())
+            val prompt = listOf(img.prompt, instruction).filter { it.isNotBlank() }.joinToString(", ")
+            val bytes = imageApi.edit(comfy, ckpt, imageFile(img).readBytes(), img.file, prompt, NEGATIVE, strength.toDouble(), seed, status)
+            imageApi.free(comfy)
+            saveGenerated(bytes, "$instruction (editada)", "Local", img.width, img.height, seed)
+        }
+    }
+
+    /** Duplica a resolucao de uma imagem (so no portatil). */
+    fun upscaleImage(img: GeneratedImage) {
+        imageJob("A aumentar a resolução…") {
+            val comfy = comfyBase() ?: throw IOException("Aumentar a resolução precisa do portátil (ComfyUI)")
+            val status: (String) -> Unit = { m -> _ui.update { it.copy(imageStatus = m) } }
+            if (_ui.value.settings.isConfigured) api.unloadTextModels(localEndpoint())
+            val bytes = imageApi.upscale(comfy, imageFile(img).readBytes(), img.file, status)
+            imageApi.free(comfy)
+            saveGenerated(bytes, img.prompt + " (2×)", "Local", img.width * 2, img.height * 2, img.seed)
+        }
+    }
+
+    fun imageByFile(file: String): GeneratedImage? = _ui.value.images.firstOrNull { it.file == file }
 
     /** Usa o modelo de texto para transformar uma ideia num bom prompt de imagem (em ingles). */
     suspend fun enhanceImagePrompt(idea: String): Result<String> = runCatching {
@@ -1524,6 +1720,29 @@ class ChatViewModel(private val app: Application) {
             RegexOption.IGNORE_CASE,
         )
         private const val MAX_TOOL_ROUNDS = 6
+        const val OAUTH_REDIRECT = "pt.rui.chatlocal:/oauth"
+        private const val IMAGE_TOOL = "gerar_imagem"
+        private val IMAGE_TOOL_JSON: JSONObject
+            get() = JSONObject().put("type", "function").put(
+                "function",
+                JSONObject()
+                    .put("name", IMAGE_TOOL)
+                    .put("description", "Gera uma imagem e mostra-a no chat. Usa quando o utilizador pedir uma imagem, desenho, ilustração, miniatura ou ícone.")
+                    .put(
+                        "parameters",
+                        JSONObject().put("type", "object").put(
+                            "properties",
+                            JSONObject()
+                                .put("descricao", JSONObject().put("type", "string").put("description", "Descrição detalhada da imagem, em inglês"))
+                                .put(
+                                    "formato",
+                                    JSONObject().put("type", "string")
+                                        .put("enum", JSONArray().put("quadrado").put("youtube").put("tiktok").put("retrato").put("paisagem"))
+                                        .put("description", "Formato da imagem"),
+                                ),
+                        ).put("required", JSONArray().put("descricao")),
+                    ),
+            )
         private const val NEGATIVE =
             "blurry, low quality, worst quality, deformed, disfigured, extra fingers, bad anatomy, watermark, signature, jpeg artifacts"
 

@@ -29,7 +29,15 @@ data class Connector(
     val auth: String = "",
     val enabled: Boolean = true,
     val builtIn: Boolean = false,
-)
+    // Sessao OAuth (servidores MCP que pedem inicio de sessao)
+    val oauthClientId: String = "",
+    val oauthTokenUrl: String = "",
+    val oauthAccess: String = "",
+    val oauthRefresh: String = "",
+    val oauthExpires: Long = 0,
+) {
+    val hasOAuth: Boolean get() = oauthAccess.isNotBlank()
+}
 
 /** Uso de uma ferramenta (conector) durante uma resposta. */
 data class ToolUse(
@@ -72,6 +80,8 @@ data class Message(
     val shown: Int = -1,
     /** Conectores usados nesta resposta. */
     val toolUses: List<ToolUse> = emptyList(),
+    /** Imagens geradas nesta resposta (ficheiros da galeria da app). */
+    val images: List<String> = emptyList(),
 ) {
     fun current(): Alt = Alt(content, thinking, model, durationMs, tokens, tokensEstimated, error)
 
@@ -183,6 +193,13 @@ data class Settings(
     val connectorsUrl: String = "",
     val connectorsKey: String = "",
     val confirmActions: Boolean = true,
+    // Seguranca
+    val lockApp: Boolean = false,
+    val lockActions: Boolean = true,
+    // Voz natural do portatil (Piper) e imagens no chat
+    val naturalVoice: Boolean = false,
+    val imagesInChat: Boolean = true,
+    val tailscaleIp: String = "",
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
     val hasCloud: Boolean get() = cloudUrl.isNotBlank() && cloudModel.isNotBlank()

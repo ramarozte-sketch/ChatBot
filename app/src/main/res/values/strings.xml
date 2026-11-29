@@ -4,4 +4,6 @@
     <string name="sc_new">Nova conversa</string>
     <string name="sc_voice">Modo de voz</string>
     <string name="sc_image">Gerar imagem</string>
+    <string name="tile_label">Chat Local</string>
+    <string name="widget_desc">Atalhos para nova conversa, voz e imagem</string>
 </resources>

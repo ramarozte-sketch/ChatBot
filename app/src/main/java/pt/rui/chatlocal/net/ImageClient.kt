@@ -64,6 +64,11 @@ class ImageClient {
             .put("8", node("VAEDecode", JSONObject().put("samples", link("3", 0)).put("vae", link("4", 2))))
             .put("9", node("SaveImage", JSONObject().put("filename_prefix", "ChatLocal").put("images", link("8", 0))))
 
+        runWorkflow(comfy, wf, onProgress)
+    }
+
+    /** Envia um fluxo ao ComfyUI e espera pela imagem do no "9" (SaveImage). */
+    private suspend fun runWorkflow(comfy: String, wf: JSONObject, onProgress: (String) -> Unit): ByteArray {
         val body = JSONObject().put("prompt", wf).put("client_id", UUID.randomUUID().toString())
         val promptId = http.newCall(
             Request.Builder().url("$comfy/prompt").post(body.toString().toRequestBody(json)).build()
@@ -71,7 +76,7 @@ class ImageClient {
             val txt = r.body?.string().orEmpty()
             if (!r.isSuccessful) {
                 val err = runCatching { JSONObject(txt).optJSONObject("error")?.optString("message") }.getOrNull()
-                throw IOException("O ComfyUI recusou o pedido (${r.code}). ${err.orEmpty()}")
+                throw IOException("O ComfyUI recusou o pedido (${r.code}). ${err.orEmpty()} ${txt.take(300)}")
             }
             JSONObject(txt).optString("prompt_id")
         }
@@ -83,7 +88,7 @@ class ImageClient {
             delay(1500)
             val secs = (System.currentTimeMillis() - started) / 1000
             onProgress("A gerar no portátil… ${secs}s")
-            if (secs > 300) throw IOException("O ComfyUI demorou demasiado (mais de 5 minutos)")
+            if (secs > 600) throw IOException("O ComfyUI demorou demasiado (mais de 10 minutos)")
             val hist = http.newCall(Request.Builder().url("$comfy/history/$promptId").get().build())
                 .execute().use { r -> JSONObject(r.body?.string().orEmpty().ifBlank { "{}" }) }
             val entry = hist.optJSONObject(promptId) ?: continue
@@ -98,13 +103,74 @@ class ImageClient {
             val img = images.getJSONObject(0)
             val url = "$comfy/view?filename=" + enc(img.optString("filename")) +
                 "&subfolder=" + enc(img.optString("subfolder")) + "&type=" + enc(img.optString("type", "output"))
-            return@withContext http.newCall(Request.Builder().url(url).get().build()).execute().use { r ->
-                if (!r.isSuccessful) throw IOException("Não foi possível descarregar a imagem (${r.code})")
-                r.body?.bytes() ?: throw IOException("Imagem vazia")
+            return withContext(Dispatchers.IO) {
+                http.newCall(Request.Builder().url(url).get().build()).execute().use { r ->
+                    if (!r.isSuccessful) throw IOException("Não foi possível descarregar a imagem (${r.code})")
+                    r.body?.bytes() ?: throw IOException("Imagem vazia")
+                }
             }
         }
-        @Suppress("UNREACHABLE_CODE")
-        ByteArray(0)
+    }
+
+    /** Envia uma imagem para o ComfyUI e devolve o nome com que ficou guardada. */
+    private suspend fun upload(comfy: String, bytes: ByteArray, name: String): String = withContext(Dispatchers.IO) {
+        val type = if (name.endsWith(".png")) "image/png" else "image/jpeg"
+        val body = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("image", name, bytes.toRequestBody(type.toMediaType()))
+            .addFormDataPart("overwrite", "true")
+            .build()
+        http.newCall(Request.Builder().url("$comfy/upload/image").post(body).build()).execute().use { r ->
+            val txt = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException("Não foi possível enviar a imagem ao ComfyUI (${r.code})")
+            val o = JSONObject(txt)
+            val sub = o.optString("subfolder")
+            if (sub.isNotBlank()) "$sub/${o.optString("name")}" else o.optString("name", name)
+        }
+    }
+
+    /** Edita uma imagem a partir de uma descricao (img2img). strength 0.2 = pouco, 0.8 = muito. */
+    suspend fun edit(
+        comfy: String, checkpoint: String, source: ByteArray, sourceName: String,
+        prompt: String, negative: String, strength: Double, seed: Long, onProgress: (String) -> Unit,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val name = upload(comfy, source, sourceName)
+        val fast = Regex("(?i)lightning|turbo|lcm|hyper").containsMatchIn(checkpoint)
+        val wf = JSONObject()
+            .put("1", node("LoadImage", JSONObject().put("image", name)))
+            .put("2", node("VAEEncode", JSONObject().put("pixels", link("1", 0)).put("vae", link("4", 2))))
+            .put("3", node("KSampler", JSONObject()
+                .put("seed", seed).put("steps", if (fast) 8 else 30).put("cfg", if (fast) 2.0 else 6.5)
+                .put("sampler_name", if (fast) "dpmpp_sde" else "dpmpp_2m").put("scheduler", "karras")
+                .put("denoise", strength.coerceIn(0.1, 0.95))
+                .put("model", link("4", 0)).put("positive", link("6", 0))
+                .put("negative", link("7", 0)).put("latent_image", link("2", 0))))
+            .put("4", node("CheckpointLoaderSimple", JSONObject().put("ckpt_name", checkpoint)))
+            .put("6", node("CLIPTextEncode", JSONObject().put("text", prompt).put("clip", link("4", 1))))
+            .put("7", node("CLIPTextEncode", JSONObject().put("text", negative).put("clip", link("4", 1))))
+            .put("8", node("VAEDecode", JSONObject().put("samples", link("3", 0)).put("vae", link("4", 2))))
+            .put("9", node("SaveImage", JSONObject().put("filename_prefix", "ChatLocal_edit").put("images", link("8", 0))))
+        runWorkflow(comfy, wf, onProgress)
+    }
+
+    /** Duplica a resolucao com o modelo RealESRGAN (x4 e depois reduz para x2). */
+    suspend fun upscale(comfy: String, source: ByteArray, sourceName: String, onProgress: (String) -> Unit): ByteArray =
+        withContext(Dispatchers.IO) {
+            val name = upload(comfy, source, sourceName)
+            val wf = JSONObject()
+                .put("1", node("LoadImage", JSONObject().put("image", name)))
+                .put("2", node("UpscaleModelLoader", JSONObject().put("model_name", "RealESRGAN_x4plus.pth")))
+                .put("3", node("ImageUpscaleWithModel", JSONObject().put("upscale_model", link("2", 0)).put("image", link("1", 0))))
+                .put("4", node("ImageScaleBy", JSONObject().put("image", link("3", 0)).put("upscale_method", "lanczos").put("scale_by", 0.5)))
+                .put("9", node("SaveImage", JSONObject().put("filename_prefix", "ChatLocal_2x").put("images", link("4", 0))))
+            runWorkflow(comfy, wf, onProgress)
+        }
+
+    /** Responde depressa se o ComfyUI estiver acessivel neste endereco. */
+    suspend fun ping(comfy: String): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            http.newBuilder().callTimeout(4, TimeUnit.SECONDS).build()
+                .newCall(Request.Builder().url("$comfy/system_stats").get().build()).execute().use { it.isSuccessful }
+        }.getOrDefault(false)
     }
 
     /** Liberta a placa grafica no ComfyUI (para o modelo de texto voltar a caber). */

@@ -9,11 +9,16 @@ Endereco: http://<portatil>:8765/mcp  (protegido pela "token" do config.json)
 """
 from __future__ import annotations
 
+import asyncio
 import base64
+import io
 import json
 import os
+import subprocess
 import sys
+import tempfile
 import threading
+import wave
 from pathlib import Path
 from typing import Any, Optional
 
@@ -567,24 +572,143 @@ def pc_escrever(caminho: str, conteudo: str) -> str:
 
 
 # ======================================================================
+# Executar codigo no portatil (com confirmacao na app)
+# ======================================================================
+def _run(cmd: list, cwd: Path, timeout: int) -> str:
+    if not cfg().get("permitir_executar", True):
+        return "Executar codigo esta desligado (\"permitir_executar\": false no config.json)."
+    try:
+        p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
+                           errors="replace", timeout=max(5, min(900, int(timeout))))
+    except subprocess.TimeoutExpired as e:
+        out = (e.stdout or "") if isinstance(e.stdout, str) else ""
+        return f"Excedeu o tempo maximo ({timeout} s). Saida parcial:\n{out[-8000:]}"
+    partes = [f"Codigo de saida: {p.returncode}"]
+    if p.stdout:
+        partes.append(p.stdout[-15000:])
+    if p.stderr:
+        partes.append("ERROS:\n" + p.stderr[-6000:])
+    return "\n".join(partes)
+
+
+@mcp.tool(title="PC: executar comando", annotations=ACT)
+def pc_executar(comando: str, pasta: str = "", tempo_max_s: int = 120) -> str:
+    """Executa um comando no portatil (PowerShell no Windows) numa pasta autorizada e devolve a saida.
+    Util para compilar, testar, correr scripts, git, etc."""
+    cwd = _safe(pasta) if pasta else _roots()[0]
+    if os.name == "nt":
+        cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", comando]
+    else:
+        cmd = ["bash", "-lc", comando]
+    return _run(cmd, cwd, tempo_max_s)
+
+
+@mcp.tool(title="PC: correr Python", annotations=ACT)
+def pc_python(codigo: str, pasta: str = "", tempo_max_s: int = 120) -> str:
+    """Corre um programa Python no portatil (numa pasta autorizada) e devolve o que ele escreve."""
+    cwd = _safe(pasta) if pasta else _roots()[0]
+    with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
+        f.write(codigo)
+        nome = f.name
+    try:
+        return _run([sys.executable, nome], cwd, tempo_max_s)
+    finally:
+        try:
+            os.unlink(nome)
+        except OSError:
+            pass
+
+
+# ======================================================================
+# Voz natural (Piper) - usada pela app Chat Local e pelo Cockpit
+# ======================================================================
+_voz = None
+_voz_lock = threading.Lock()
+
+
+def _carregar_voz():
+    global _voz
+    with _voz_lock:
+        if _voz is None:
+            from piper import PiperVoice  # type: ignore
+            modelo = cfg().get("voz_modelo") or str(next((PASTA / "voz").glob("*.onnx"), ""))
+            if not modelo or not Path(modelo).exists():
+                raise RuntimeError("Modelo de voz Piper nao encontrado na pasta conectores\\voz")
+            _voz = PiperVoice.load(modelo)
+        return _voz
+
+
+def sintetizar(texto: str, velocidade: float = 1.0) -> bytes:
+    voz = _carregar_voz()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        try:
+            from piper import SynthesisConfig  # type: ignore
+            voz.synthesize_wav(texto, wf, syn_config=SynthesisConfig(length_scale=1.0 / max(0.5, min(2.0, velocidade))))
+        except ImportError:
+            voz.synthesize(texto, wf, length_scale=1.0 / max(0.5, min(2.0, velocidade)))
+    return buf.getvalue()
+
+
+# ======================================================================
 # Arranque (com chave de acesso)
 # ======================================================================
+CORS = [
+    (b"access-control-allow-origin", b"*"),
+    (b"access-control-allow-headers", b"*"),
+    (b"access-control-allow-methods", b"GET, POST, DELETE, OPTIONS"),
+    (b"access-control-expose-headers", b"Mcp-Session-Id"),
+]
+
+
 class ChaveDeAcesso:
-    """Recusa pedidos sem 'Authorization: Bearer <token do config.json>'."""
+    """Recusa pedidos sem 'Authorization: Bearer <token do config.json>'. Permite chamadas do browser (Cockpit)
+    e serve tambem a voz natural em POST /tts."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
 
+    async def _resp(self, send: Any, status: int, body: bytes, ctype: bytes = b"application/json") -> None:
+        await send({"type": "http.response.start", "status": status, "headers": [(b"content-type", ctype)] + CORS})
+        await send({"type": "http.response.body", "body": body})
+
     async def __call__(self, scope: dict, receive: Any, send: Any) -> None:
-        if scope.get("type") == "http":
-            token = str(cfg().get("token") or "")
-            headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers") or []}
-            if token and headers.get("authorization", "") != f"Bearer {token}":
-                await send({"type": "http.response.start", "status": 401,
-                            "headers": [(b"content-type", b"application/json")]})
-                await send({"type": "http.response.body", "body": b'{"error":"chave invalida"}'})
-                return
-        await self.app(scope, receive, send)
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        if scope.get("method") == "OPTIONS":
+            await send({"type": "http.response.start", "status": 204, "headers": CORS})
+            await send({"type": "http.response.body", "body": b""})
+            return
+        token = str(cfg().get("token") or "")
+        headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers") or []}
+        if token and headers.get("authorization", "") != f"Bearer {token}":
+            await self._resp(send, 401, b'{"error":"chave invalida"}')
+            return
+        path = scope.get("path", "")
+        if path.rstrip("/").endswith("/tts"):
+            body = b""
+            while True:
+                msg = await receive()
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            try:
+                pedido = json.loads(body or b"{}")
+                texto = str(pedido.get("texto") or pedido.get("text") or "")[:4000]
+                wav = await asyncio.to_thread(sintetizar, texto, float(pedido.get("velocidade") or 1.0))
+                await self._resp(send, 200, wav, b"audio/wav")
+            except Exception as e:
+                await self._resp(send, 500, json.dumps({"error": str(e)}).encode())
+            return
+
+        async def send_cors(message: dict) -> None:
+            if message.get("type") == "http.response.start":
+                message = dict(message)
+                message["headers"] = list(message.get("headers") or []) + CORS
+            await send(message)
+
+        await self.app(scope, receive, send_cors)
 
 
 if __name__ == "__main__":

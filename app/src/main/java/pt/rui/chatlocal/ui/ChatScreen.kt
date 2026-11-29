@@ -89,6 +89,10 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
         }
     }
 
+    if (st.locked) {
+        LockScreen(onUnlocked = { vm.setLocked(false) })
+        return
+    }
     when (screen) {
         "settings" -> {
             BackHandler { screen = "chat" }
@@ -300,7 +304,13 @@ private fun ChatScreen(
                     }
                 }
             },
-            confirmButton = { TextButton(onClick = { vm.answerConfirm(true) }) { Text("Permitir") } },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (st.settings.lockActions) {
+                        authenticate(ctx, "Confirmar ação", c.title, onOk = { vm.answerConfirm(true) }, onFail = { vm.answerConfirm(false) })
+                    } else vm.answerConfirm(true)
+                }) { Text("Permitir") }
+            },
             dismissButton = { TextButton(onClick = { vm.answerConfirm(false) }) { Text("Recusar") } },
         )
     }
@@ -764,6 +774,7 @@ private fun MessageList(
                     )
                 } else {
                     val sources = conv.messages.getOrNull(i - 1)?.takeIf { it.role == "user" }?.sources.orEmpty()
+                    Column {
                     AssistantMessage(
                         m = m,
                         sources = sources,
@@ -777,6 +788,8 @@ private fun MessageList(
                         onVersion = { d -> vm.showVersion(m.id, d) },
                         onSpeak = { vm.speakMessage(m.id, m.displayed().content) },
                     )
+                    if (m.images.isNotEmpty()) ChatImages(vm, m.images)
+                    }
                 }
             }
             if (!streaming && conv.followups.isNotEmpty()) {
