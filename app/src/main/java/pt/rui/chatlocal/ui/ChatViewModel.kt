@@ -1764,8 +1764,16 @@ class ChatViewModel(private val app: Application) {
             saveGenerated(bytes, prompt, "Local", width, height, useSeed)
         } else {
             onStatus("A gerar na nuvem…")
-            val r = imageApi.pollinations(full, width, height, useSeed, s.pollinationsKey)
-            saveGenerated(r.first, prompt, "Nuvem", r.second, r.third, useSeed)
+            try {
+                val r = imageApi.pollinations(full, width, height, useSeed, s.pollinationsKey) { m -> onStatus(m) }
+                saveGenerated(r.first, prompt, "Nuvem", r.second, r.third, useSeed)
+            } catch (e: ImageClient.BusyException) {
+                // Nuvem em baixo: se o portatil estiver ligado, gera la
+                val comfy = if (s.isConfigured) comfyBase()?.takeIf { imageApi.ping(it) } else null
+                if (comfy == null) throw IOException("${e.message} Tenta daqui a um minuto, ou muda para «Portátil» se ele estiver ligado.")
+                onStatus("Nuvem ocupada: a gerar no portátil…")
+                produceImage(prompt, styleSuffix, width, height, ImageEngine.LOCAL, useSeed, onStatus)
+            }
         }
     }
 

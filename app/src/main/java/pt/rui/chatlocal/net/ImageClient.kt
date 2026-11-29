@@ -185,7 +185,7 @@ class ImageClient {
     private fun link(id: String, index: Int) = JSONArray().put(id).put(index)
 
     // ---------------- Pollinations (nuvem) ----------------
-    suspend fun pollinations(prompt: String, width: Int, height: Int, seed: Long, key: String): Triple<ByteArray, Int, Int> =
+    suspend fun pollinations(prompt: String, width: Int, height: Int, seed: Long, key: String, onStatus: (String) -> Unit = {}): Triple<ByteArray, Int, Int> =
         withContext(Dispatchers.IO) {
             var w = width
             var h = height
@@ -204,17 +204,37 @@ class ImageClient {
             val req = Request.Builder().url(url).get()
                 .apply { if (key.isNotBlank()) header("Authorization", "Bearer ${key.trim()}") }
                 .build()
-            http.newCall(req).execute().use { r ->
-                if (r.code == 402 || r.code == 429) {
-                    val wait = r.header("Retry-After") ?: "45"
-                    throw IOException("Limite gratuito atingido: espera cerca de $wait segundos e tenta de novo.")
+            // O servico gratuito fica muitas vezes sobrecarregado (502/503/504): tenta ate 4 vezes, com pausas crescentes
+            val waits = longArrayOf(0, 6, 15, 30)
+            var last: IOException? = null
+            for ((i, wait) in waits.withIndex()) {
+                if (wait > 0) {
+                    onStatus("O Pollinations está ocupado, a tentar de novo (${i + 1}/${waits.size})…")
+                    delay(wait * 1000)
                 }
-                if (!r.isSuccessful) throw IOException("O Pollinations respondeu ${r.code}")
-                val type = r.header("Content-Type").orEmpty()
-                if (!type.startsWith("image/")) throw IOException("O Pollinations não devolveu uma imagem")
-                Triple(r.body?.bytes() ?: throw IOException("Imagem vazia"), w, h)
+                try {
+                    http.newCall(req).execute().use { r ->
+                        if (r.code == 402 || r.code == 429) {
+                            val after = r.header("Retry-After") ?: "45"
+                            throw IOException("Limite gratuito atingido: espera cerca de $after segundos e tenta de novo.")
+                        }
+                        if (r.code in 500..599) throw BusyException("O Pollinations está sobrecarregado (erro ${r.code}).")
+                        if (!r.isSuccessful) throw IOException("O Pollinations respondeu ${r.code}")
+                        val type = r.header("Content-Type").orEmpty()
+                        if (!type.startsWith("image/")) throw BusyException("O Pollinations não devolveu uma imagem")
+                        return@withContext Triple(r.body?.bytes() ?: throw IOException("Imagem vazia"), w, h)
+                    }
+                } catch (e: BusyException) {
+                    last = e
+                } catch (e: java.net.SocketTimeoutException) {
+                    last = BusyException("O Pollinations demorou demasiado a responder.")
+                }
             }
+            throw last ?: BusyException("O Pollinations não respondeu.")
         }
+
+    /** Erro temporario do servico na nuvem (vale a pena tentar de novo ou usar o portatil). */
+    class BusyException(msg: String) : IOException(msg)
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 }
