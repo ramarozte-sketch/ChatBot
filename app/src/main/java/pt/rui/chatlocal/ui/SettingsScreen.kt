@@ -32,6 +32,7 @@ import android.provider.Settings as AndroidSettings
 import androidx.compose.ui.platform.LocalContext
 import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Routine
+import pt.rui.chatlocal.data.newId
 import pt.rui.chatlocal.Backup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -550,7 +551,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                     Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Nova rotina")
                 }
                 ROUTINE_TEMPLATES.forEach { t ->
-                    AssistChip(onClick = { routineEdit = t.copy(id = pt.rui.chatlocal.data.newId()) }, label = { Text(t.name) })
+                    AssistChip(onClick = { routineEdit = t.copy(id = newId()) }, label = { Text(t.name) })
                 }
             }
 
