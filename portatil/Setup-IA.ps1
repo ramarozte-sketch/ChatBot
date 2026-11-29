@@ -10,6 +10,11 @@
       GitHub, ficheiros do PC)                                         porta 8765
     - Tailscale (usar tudo fora de casa)
     - Firewall, atalho "IA Local" e arranque automatico com o Windows
+    - Cria a tua conta e a chave API no Open WebUI, liga os conectores ao
+      Open WebUI, entra no Tailscale e mostra um CODIGO QR para a app
+      Chat Local se configurar sozinha.
+
+  Todas as perguntas sao feitas no inicio; depois podes deixar o portatil a trabalhar.
 
   Opcoes:
     -SemModeloGrande         nao descarrega o qwen3.6:35b-a3b
@@ -23,7 +28,8 @@ param(
   [switch]$SemImagens,
   [switch]$SemConectores,
   [switch]$SemTailscale,
-  [switch]$SemArranqueAutomatico
+  [switch]$SemArranqueAutomatico,
+  [switch]$SemPerguntas
 )
 
 $ErrorActionPreference = 'Continue'
@@ -78,6 +84,75 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
 $livreGB = [math]::Round((Get-PSDrive -Name ($env:USERPROFILE.Substring(0,1))).Free / 1GB)
 Ok "Espaco livre no disco: $livreGB GB"
 if ($livreGB -lt 50) { Aviso "Pouco espaco: tudo junto pode ocupar ~50 GB." }
+
+# ---------------------------------------------------------------
+Titulo "Perguntas (so agora; depois o resto e automatico)"
+function Perguntar($texto, $padrao = '') {
+  if ($SemPerguntas) { return $padrao }
+  $sufixo = if ($padrao) { " [$padrao]" } else { " (Enter para saltar)" }
+  $r = Read-Host "  $texto$sufixo"
+  if ([string]::IsNullOrWhiteSpace($r)) { return $padrao } else { return $r.Trim() }
+}
+function PerguntarSimNao($texto, $padrao = $true) {
+  if ($SemPerguntas) { return $padrao }
+  $op = if ($padrao) { 'S/n' } else { 's/N' }
+  $r = Read-Host "  $texto ($op)"
+  if ([string]::IsNullOrWhiteSpace($r)) { return $padrao }
+  return ($r.Trim().ToLower().StartsWith('s'))
+}
+function NovaPalavraPasse($n) {
+  $chars = (48..57) + (65..90) + (97..122)
+  return -join (1..$n | ForEach-Object { [char]($chars | Get-Random) })
+}
+
+$dadosPath = Join-Path $HOME 'open-webui\dados-ia-local.json'
+$dados = $null
+if (Test-Path $dadosPath) { try { $dados = Get-Content $dadosPath -Raw | ConvertFrom-Json } catch { $dados = $null } }
+if ($dados -and $dados.email) {
+  Ok "Conta do Open WebUI ja definida ($($dados.email))"
+  $owEmail = $dados.email; $owPass = $dados.password; $owNome = $dados.nome
+} else {
+  Write-Host "  Conta para o Open WebUI (fica so no teu portatil):" -ForegroundColor White
+  $owNome = Perguntar "Nome" "Rui"
+  $owEmail = Perguntar "Email (pode ser inventado)" "rui@ia.local"
+  $owPass = Perguntar "Palavra-passe (Enter = gerar uma segura)" ""
+  if (-not $owPass) { $owPass = NovaPalavraPasse 16 }
+}
+
+$conCfgPath = Join-Path $HOME 'conectores\config.json'
+$conAtual = $null
+if (Test-Path $conCfgPath) { try { $conAtual = Get-Content $conCfgPath -Raw | ConvertFrom-Json } catch { } }
+function Atual($campo) { if ($conAtual -and $conAtual.$campo) { return [string]$conAtual.$campo } else { return '' } }
+$resp = @{}
+if (-not $SemConectores) {
+  Write-Host ""
+  Write-Host "  Conectores (podes saltar qualquer um; mais tarde edita 'Configurar conectores' no ambiente de trabalho):" -ForegroundColor White
+  if (-not (Atual 'tessie_token')) {
+    Write-Host "   - Tesla: token do Tessie em https://dash.tessie.com/settings/api" -ForegroundColor DarkGray
+    $resp.tessie_token = Perguntar "Token do Tessie"
+  }
+  if (-not (Atual 'growatt_user')) {
+    Write-Host "   - Solar: os mesmos dados da app ShinePhone" -ForegroundColor DarkGray
+    $resp.growatt_user = Perguntar "Utilizador Growatt"
+    if ($resp.growatt_user) { $resp.growatt_password = Perguntar "Palavra-passe Growatt" }
+  }
+  if (-not (Atual 'bravia_ip')) {
+    Write-Host "   - TV Sony: na TV, Definicoes > Rede > Controlo IP: Autenticacao 'Normal e chave pre-partilhada' e define a chave" -ForegroundColor DarkGray
+    $resp.bravia_ip = Perguntar "IP da TV (ex.: 192.168.1.40)"
+    if ($resp.bravia_ip) { $resp.bravia_psk = Perguntar "Chave pre-partilhada da TV" }
+  }
+  if (-not (Atual 'smartthings_token')) {
+    Write-Host "   - Soundbar: token em https://account.smartthings.com/tokens (Devices: todas as permissoes)" -ForegroundColor DarkGray
+    $resp.smartthings_token = Perguntar "Token SmartThings"
+  }
+  if (-not (Atual 'github_token')) {
+    Write-Host "   - GitHub: token em https://github.com/settings/personal-access-tokens (Contents e Actions)" -ForegroundColor DarkGray
+    $resp.github_token = Perguntar "Token do GitHub"
+  }
+}
+$acordado = PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true
+$tampaFechada = PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false
+Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
 
 # ---------------------------------------------------------------
 Titulo "2/9  Ollama"
@@ -208,6 +283,18 @@ if ($SemConectores) {
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
 
   $cfgPath = Join-Path $conDir 'config.json'
+  if ((Test-Path $cfgPath) -and $resp.Count -gt 0) {
+    try {
+      $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
+      foreach ($k in $resp.Keys) {
+        if ($resp[$k]) {
+          if ($cfgObj.PSObject.Properties[$k]) { $cfgObj.$k = $resp[$k] } else { $cfgObj | Add-Member -NotePropertyName $k -NotePropertyValue $resp[$k] }
+        }
+      }
+      Escrever-Utf8 $cfgPath ($cfgObj | ConvertTo-Json -Depth 4)
+      Ok "config.json atualizado com as tuas respostas"
+    } catch { Aviso "Nao consegui atualizar o config.json" }
+  }
   if (-not (Test-Path $cfgPath)) {
     $chars = (48..57) + (65..90) + (97..122)
     $tok = -join ($chars | Get-Random -Count 32 | ForEach-Object { [char]$_ })
@@ -217,21 +304,21 @@ if ($SemConectores) {
       token = $tok
       porta = 8765
       pastas = @($proj)
-      tessie_token = ''
+      tessie_token = [string]$resp.tessie_token
       tessie_vin = ''
-      growatt_user = ''
-      growatt_password = ''
-      bravia_ip = ''
-      bravia_psk = ''
-      smartthings_token = ''
+      growatt_user = [string]$resp.growatt_user
+      growatt_password = [string]$resp.growatt_password
+      bravia_ip = [string]$resp.bravia_ip
+      bravia_psk = [string]$resp.bravia_psk
+      smartthings_token = [string]$resp.smartthings_token
       smartthings_client_id = ''
       smartthings_client_secret = ''
       smartthings_refresh_token = ''
       soundbar_device_id = ''
-      github_token = ''
+      github_token = [string]$resp.github_token
     }
     Escrever-Utf8 $cfgPath ($cfg | ConvertTo-Json -Depth 4)
-    Ok "config.json criado"
+    Ok "config.json criado com as tuas respostas"
   }
   try { $tokenConectores = (Get-Content $cfgPath -Raw | ConvertFrom-Json).token } catch { }
   if (Test-Path $srvDest) { $okConectores = $true }
@@ -281,6 +368,8 @@ set OLLAMA_BASE_URL=http://127.0.0.1:11434
 set WEBUI_AUTH=True
 set ENABLE_SIGNUP=True
 set ENABLE_API_KEY=True
+set ENABLE_API_KEYS=True
+set USER_PERMISSIONS_FEATURES_API_KEYS=True
 set DATA_DIR=%USERPROFILE%\open-webui\data
 set DEFAULT_MODELS=$modeloPrincipal
 tasklist /FI "IMAGENAME eq ollama.exe" | find /I "ollama.exe" >nul || start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"
@@ -324,24 +413,155 @@ else {
 }
 
 # ---------------------------------------------------------------
-$ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' } |
+Titulo "Energia"
+if ($acordado) {
+  powercfg /change standby-timeout-ac 0 | Out-Null
+  powercfg /change hibernate-timeout-ac 0 | Out-Null
+  Ok "Ligado a corrente, o portatil nao adormece"
+}
+if ($tampaFechada) {
+  powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0 | Out-Null
+  powercfg /setactive SCHEME_CURRENT | Out-Null
+  Ok "Com a tampa fechada (a corrente) continua a funcionar"
+}
+
+# ---------------------------------------------------------------
+Titulo "Arrancar tudo e configurar o Open WebUI"
+$jaCorre = $false
+try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $jaCorre = $true } catch { }
+if (-not $jaCorre) {
+  Start-Process -FilePath $launcher -ArgumentList '/semjanela' -WindowStyle Minimized
+  Write-Host "  A arrancar o Open WebUI (a primeira vez pode demorar varios minutos)..."
+}
+$owOk = $false
+for ($i = 0; $i -lt 120; $i++) {
+  try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $owOk = $true; break }
+  catch { Start-Sleep -Seconds 5 }
+}
+$apiKey = ''
+if (-not $owOk) {
+  Aviso "O Open WebUI nao respondeu em 10 minutos. Abre o 'IA Local' e volta a correr o script mais tarde."
+} else {
+  Ok "Open WebUI a correr"
+  $tokenOw = $null
+  $corpo = @{ name = $owNome; email = $owEmail; password = $owPass } | ConvertTo-Json
+  try {
+    $r = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/signup' -Method Post -ContentType 'application/json' -Body $corpo
+    $tokenOw = $r.token
+    Ok "Conta de administrador criada ($owEmail)"
+  } catch {
+    try {
+      $r = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/signin' -Method Post -ContentType 'application/json' `
+        -Body (@{ email = $owEmail; password = $owPass } | ConvertTo-Json)
+      $tokenOw = $r.token
+      Ok "Sessao iniciada ($owEmail)"
+    } catch { Aviso "Nao consegui criar nem entrar na conta do Open WebUI. Se ja tinhas uma conta com outros dados, apaga a pasta open-webui\data e corre de novo." }
+  }
+  if ($tokenOw) {
+    $h = @{ Authorization = "Bearer $tokenOw" }
+    try { $apiKey = (Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Headers $h).api_key } catch { }
+    if (-not $apiKey) {
+      try { $apiKey = (Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Method Post -Headers $h).api_key } catch { }
+    }
+    if ($apiKey) { Ok "Chave API criada" } else { Aviso "Nao consegui criar a chave API (cria-a em Definicoes > Conta > Chaves API)." }
+
+    # Ligar os conectores ao Open WebUI do PC (para os usar tambem no browser)
+    if ($okConectores -and $tokenConectores) {
+      try {
+        $atual = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/tool_servers' -Headers $h
+        $lista = @()
+        if ($atual.TOOL_SERVER_CONNECTIONS) { $lista = @($atual.TOOL_SERVER_CONNECTIONS | Where-Object { $_.info.id -ne 'conectores_rui' }) }
+        $lista += [ordered]@{
+          type = 'mcp'; url = 'http://localhost:8765/mcp'; path = ''
+          auth_type = 'bearer'; key = $tokenConectores
+          config = @{ enable = $true }
+          info = @{ id = 'conectores_rui'; name = 'Conectores do Rui'; description = 'Tesla, casa, GitHub e ficheiros do PC' }
+        }
+        $body = @{ TOOL_SERVER_CONNECTIONS = $lista } | ConvertTo-Json -Depth 8
+        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/tool_servers' -Method Post -Headers $h -ContentType 'application/json' -Body $body | Out-Null
+        Ok "Conectores ligados ao Open WebUI do PC"
+      } catch {
+        Aviso "Nao consegui ligar os conectores ao Open WebUI do PC automaticamente (a app do telemovel nao precisa disto)."
+      }
+    }
+  }
+}
+
+# ---------------------------------------------------------------
+Titulo "Tailscale (entrar na conta)"
+$tsIp = ''
+$ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+if (-not $SemTailscale -and (Test-Path $ts)) {
+  $tsIp = (& $ts ip -4 2>$null | Select-Object -First 1)
+  if (-not ($tsIp -match '^100\.')) {
+    Write-Host "  Vai abrir-se o browser para entrares na tua conta Tailscale (Google, Microsoft, etc.)..."
+    $job = Start-Job -ScriptBlock { param($t) & $t up --timeout=300s 2>&1 } -ArgumentList $ts
+    $aberto = $false
+    for ($i = 0; $i -lt 100; $i++) {
+      Start-Sleep -Seconds 3
+      $out = (Receive-Job $job -Keep | Out-String)
+      if (-not $aberto -and $out -match '(https://login\.tailscale\.com/\S+)') { Start-Process $Matches[1]; $aberto = $true }
+      $tsIp = (& $ts ip -4 2>$null | Select-Object -First 1)
+      if ($tsIp -match '^100\.') { break }
+    }
+    Stop-Job $job -ErrorAction SilentlyContinue | Out-Null
+    Remove-Job $job -Force -ErrorAction SilentlyContinue | Out-Null
+  }
+  if ($tsIp -match '^100\.') { Ok "Tailscale ligado: $tsIp" } else { $tsIp = ''; Aviso "Tailscale sem sessao (podes entrar mais tarde pelo icone junto ao relogio)." }
+}
+
+# ---------------------------------------------------------------
+Titulo "Codigo QR para o telemovel"
+$ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'Tailscale' } |
        Select-Object -First 1).IPv4Address.IPAddress
+$qr = [ordered]@{ t = 'chatlocal'; v = 1; url = "http://$($ip):8080"; key = $apiKey; model = $modeloPrincipal }
+if ($tsIp) { $qr.remote = "http://$($tsIp):8080" }
+if ($okConectores -and $tokenConectores) { $qr.ck = $tokenConectores }
+$qrTexto = ($qr | ConvertTo-Json -Compress)
+
+$dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password = $owPass; api_key = $apiKey; chave_conectores = $tokenConectores; ip_casa = $ip; ip_tailscale = $tsIp }
+Escrever-Utf8 $dadosPath ($dadosObj | ConvertTo-Json)
+$desk = [Environment]::GetFolderPath('Desktop')
+$txt = @"
+IA Local - os teus dados (guarda este ficheiro em seguranca)
+
+Open WebUI (http://localhost:8080)
+  Email:          $owEmail
+  Palavra-passe:  $owPass
+  Chave API:      $apiKey
+
+App Chat Local
+  Endereco casa:  http://$($ip):8080
+  Endereco fora:  $(if ($tsIp) { "http://$($tsIp):8080" } else { '(sem Tailscale)' })
+  Chave conectores: $tokenConectores
+
+Para configurar a app: Definicoes > Ler codigo QR do portatil (imagem 'Ligar telemovel.png').
+"@
+Escrever-Utf8 (Join-Path $desk 'IA Local - dados.txt') $txt
+
+$pyQr = if (Test-Path (Join-Path $conDir 'venv\Scripts\python.exe')) { Join-Path $conDir 'venv\Scripts\python.exe' } else { $pyWeb }
+& $pyQr -m pip install --quiet "qrcode[pil]" | Out-Null
+$qrPng = Join-Path $desk 'Ligar telemovel.png'
+$qrPy = Join-Path $env:TEMP 'gerar_qr.py'
+Escrever-Utf8 $qrPy "import qrcode, sys`nimg = qrcode.make(open(sys.argv[1], encoding='utf-8').read(), box_size=10, border=3)`nimg.save(sys.argv[2])`n"
+$qrTmp = Join-Path $env:TEMP 'qr.txt'
+Escrever-Utf8 $qrTmp $qrTexto
+& $pyQr $qrPy $qrTmp $qrPng
+if (Test-Path $qrPng) {
+  Ok "Codigo QR guardado no ambiente de trabalho: 'Ligar telemovel.png'"
+  Start-Process $qrPng
+} else { Aviso "Nao consegui gerar o QR. Os dados estao em 'IA Local - dados.txt' no ambiente de trabalho." }
+Remove-Item $qrTmp -ErrorAction SilentlyContinue
+
+# ---------------------------------------------------------------
 Titulo "Concluido"
 & $ollama list | Out-Host
 Write-Host ""
-Write-Host "  CHAT NO PORTATIL: duplo clique em 'IA Local' -> http://localhost:8080" -ForegroundColor White
-if ($ip) { Write-Host "  APP CHAT LOCAL (mesmo Wi-Fi): endereco http://$($ip):8080" -ForegroundColor White }
-Write-Host "  FORA DE CASA: na app, 'Endereco fora de casa' = http://<IP do Tailscale do portatil>:8080" -ForegroundColor White
-if ($okImagens) { Write-Host "  IMAGENS: a app usa o ComfyUI na porta 8188 automaticamente." -ForegroundColor White }
-if ($okConectores) {
-  Write-Host ""
-  Write-Host "  CONECTORES:" -ForegroundColor Cyan
-  Write-Host "   1. Duplo clique em 'Configurar conectores' e preenche os tokens (Tessie, Growatt, TV, SmartThings, GitHub)." -ForegroundColor White
-  Write-Host "   2. Na app: Definicoes > Conectores > 'Conectores do Rui' > Chave:" -ForegroundColor White
-  Write-Host "        $tokenConectores" -ForegroundColor Yellow
-  Write-Host "   3. (Opcional) No Open WebUI do PC: Painel de administracao > Definicoes > Integracoes >" -ForegroundColor White
-  Write-Host "      Ferramentas externas > + > Tipo 'MCP (Streamable HTTP)' > URL http://localhost:8765/mcp > Auth Bearer com a chave acima." -ForegroundColor White
-}
+Write-Host "  1. No telemovel: instala a app Chat Local e o Tailscale (mesma conta)." -ForegroundColor White
+Write-Host "  2. Na app: Definicoes > 'Ler codigo QR do portatil' e aponta para a imagem que abriu no ecra." -ForegroundColor White
+Write-Host "  3. Pronto: chat, imagens e conectores configurados." -ForegroundColor White
 Write-Host ""
+Write-Host "  No PC: duplo clique em 'IA Local' -> http://localhost:8080 (dados em 'IA Local - dados.txt')." -ForegroundColor White
+if ($okConectores) { Write-Host "  Para mudar tokens dos conectores: 'Configurar conectores' no ambiente de trabalho." -ForegroundColor White }
 Write-Host "  Registo completo em: $log" -ForegroundColor DarkGray
 Stop-Transcript | Out-Null

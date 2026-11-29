@@ -10,6 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Delete
@@ -49,6 +50,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var connectorEdit by remember { mutableStateOf<Connector?>(null) }
     var imgMsg by remember { mutableStateOf<String?>(null) }
     val pt = Locale.forLanguageTag("pt-PT")
+    val ctx = androidx.compose.ui.platform.LocalContext.current
 
     fun save() {
         vm.saveSettings(s)
@@ -81,6 +83,31 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 .padding(horizontal = 20.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
+            // ---------------- Configuracao automatica ----------------
+            Button(
+                onClick = {
+                    scanQr(
+                        ctx,
+                        onResult = { raw ->
+                            val msg = vm.importConfig(raw)
+                            vm.toast(msg)
+                            if (msg.startsWith("Configurado")) {
+                                s = vm.ui.value.settings
+                                onBack()
+                            }
+                        },
+                        onError = { vm.toast(it) },
+                    )
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Icon(Icons.Filled.QrCodeScanner, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Ler código QR do portátil")
+            }
+            Hint("A forma mais fácil: no fim do script de instalação aparece no portátil a imagem \"Ligar telemovel.png\". Lê-a e fica tudo configurado (endereços, chave, modelo e conectores).")
+
             // ---------------- Servidor ----------------
             Section("Servidor")
             Hint("Liga a app ao \"IA Local\" no teu portátil. O telemóvel tem de estar no mesmo Wi-Fi.")

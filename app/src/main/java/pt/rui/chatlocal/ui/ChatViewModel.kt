@@ -398,6 +398,34 @@ class ChatViewModel(private val app: Application) {
     /** Pedido de ferramenta em construcao (chega aos bocados). */
     private class PendingCall(var id: String, var name: String, val args: StringBuilder = StringBuilder())
 
+    // ---------------- Configurar pelo codigo QR do portatil ----------------
+    /** Importa a configuracao do QR gerado pelo script do portatil. Devolve uma mensagem. */
+    fun importConfig(raw: String): String {
+        val o = runCatching { JSONObject(raw.trim()) }.getOrNull()
+        if (o == null || o.optString("t") != "chatlocal") return "Este código QR não é do script do portátil."
+        val url = o.optString("url")
+        if (url.isBlank()) return "O código QR não tem o endereço do portátil."
+        val cur = _ui.value.settings
+        val ck = o.optString("ck")
+        val n = cur.copy(
+            baseUrl = url,
+            remoteUrl = o.optString("remote").ifBlank { cur.remoteUrl },
+            apiKey = o.optString("key").ifBlank { cur.apiKey },
+            serverType = ServerType.OPEN_WEBUI,
+            defaultModel = o.optString("model").ifBlank { cur.defaultModel },
+            connectorsEnabled = if (ck.isNotBlank()) true else cur.connectorsEnabled,
+        )
+        if (ck.isNotBlank()) {
+            val builtIn = _ui.value.connectors.firstOrNull { it.builtIn }
+            if (builtIn != null) saveConnector(builtIn.copy(auth = ck, enabled = true))
+            else saveConnector(Connector(name = "Conectores do Rui (portátil)", url = "", auth = ck, builtIn = true))
+        }
+        _ui.update { it.copy(selectedModel = n.defaultModel) }
+        saveSettings(n)
+        return "Configurado! Ligado ao portátil" + (if (n.remoteUrl.isNotBlank()) " (casa e fora)" else "") +
+            (if (ck.isNotBlank()) ", com conectores." else ".")
+    }
+
     // ---------------- Memoria ----------------
     fun addMemory(text: String) {
         val t = text.trim().removeSuffix(".")

@@ -232,7 +232,14 @@ private fun ChatScreen(
                 Box(Modifier.padding(pad).fillMaxSize()) {
                     val conv = st.current
                     if (conv == null || conv.messages.isEmpty()) {
-                        EmptyState(st, openSettings, onRetry = vm::refreshModels, onSuggestion = { input = it })
+                        EmptyState(
+                            st, openSettings,
+                            onRetry = vm::refreshModels,
+                            onSuggestion = { input = it },
+                            onScan = {
+                                scanQr(ctx, onResult = { raw -> vm.toast(vm.importConfig(raw)) }, onError = { vm.toast(it) })
+                            },
+                        )
                     } else {
                         MessageList(
                             vm = vm,
@@ -620,7 +627,13 @@ private fun ConversationItem(
 // ------------------------------------------------------------------ Ecra vazio
 
 @Composable
-private fun EmptyState(st: UiState, openSettings: () -> Unit, onRetry: () -> Unit, onSuggestion: (String) -> Unit) {
+private fun EmptyState(
+    st: UiState,
+    openSettings: () -> Unit,
+    onRetry: () -> Unit,
+    onSuggestion: (String) -> Unit,
+    onScan: () -> Unit,
+) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -652,10 +665,13 @@ private fun EmptyState(st: UiState, openSettings: () -> Unit, onRetry: () -> Uni
         }
         Spacer(Modifier.height(20.dp))
         when {
-            !st.settings.isConfigured -> InfoCard(
-                "Ainda não ligaste a app ao teu portátil.",
-                "Configurar servidor", openSettings,
-            )
+            !st.settings.isConfigured && !st.settings.hasCloud -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                InfoCard(
+                    "Ainda não ligaste a app ao teu portátil. Lê o código QR que o script de instalação mostrou no portátil.",
+                    "Ler código QR do portátil", onScan,
+                )
+                TextButton(onClick = openSettings) { Text("Configurar à mão") }
+            }
             st.modelsError != null -> InfoCard(
                 "Não consegui ligar ao servidor: ${st.modelsError}\n\nConfirma que o portátil está ligado, no mesmo Wi-Fi, e que o \"IA Local\" está a correr.",
                 "Tentar de novo", onRetry,
