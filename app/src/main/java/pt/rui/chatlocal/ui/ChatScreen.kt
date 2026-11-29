@@ -79,9 +79,8 @@ const val ACTION_IMAGE = "pt.rui.chatlocal.IMAGEM"
 @Composable
 fun ChatApp(vm: ChatViewModel, sharedText: String?) {
     val st by vm.ui.collectAsState()
-    var screen by rememberSaveable {
-        mutableStateOf(if (st.settings.isConfigured || st.settings.hasCloud) "chat" else "settings")
-    }
+    // Abre sempre no ecra inicial; se faltar a configuracao, o ecra inicial indica-o
+    var screen by rememberSaveable { mutableStateOf("chat") }
     LaunchedEffect(st.pendingAction) {
         when (st.pendingAction) {
             ACTION_NEW -> { vm.consumeAction(); vm.newChat(); screen = "chat" }
@@ -92,7 +91,7 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
 
     when (screen) {
         "settings" -> {
-            BackHandler(enabled = st.settings.isConfigured || st.settings.hasCloud) { screen = "chat" }
+            BackHandler { screen = "chat" }
             SettingsScreen(vm, st, onBack = { screen = "chat" })
         }
         "images" -> {
@@ -665,12 +664,26 @@ private fun EmptyState(
         }
         Spacer(Modifier.height(20.dp))
         when {
-            !st.settings.isConfigured && !st.settings.hasCloud -> Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                InfoCard(
-                    "Ainda não ligaste a app ao teu portátil. Lê o código QR que o script de instalação mostrou no portátil.",
-                    "Ler código QR do portátil", onScan,
-                )
-                TextButton(onClick = openSettings) { Text("Configurar à mão") }
+            !st.settings.isConfigured && !st.settings.hasCloud -> Surface(
+                onClick = openSettings,
+                shape = RoundedCornerShape(16.dp),
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Outlined.Settings, null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(28.dp))
+                    Spacer(Modifier.width(14.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text("Falta a configuração inicial", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Toca aqui para abrir as Definições e ligar a app ao teu portátil (podes ler o código QR do script).",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, null, tint = MaterialTheme.colorScheme.primary)
+                }
             }
             st.modelsError != null -> InfoCard(
                 "Não consegui ligar ao servidor: ${st.modelsError}\n\nConfirma que o portátil está ligado, no mesmo Wi-Fi, e que o \"IA Local\" está a correr.",

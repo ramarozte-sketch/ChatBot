@@ -62,9 +62,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             TopAppBar(
                 title = { Text("Definições") },
                 navigationIcon = {
-                    if (st.settings.isConfigured) {
-                        IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
-                    }
+                    IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Voltar") }
                 },
                 actions = {
                     TextButton(onClick = { save() }, enabled = s.baseUrl.isNotBlank() || s.hasCloud) { Text("Guardar") }
