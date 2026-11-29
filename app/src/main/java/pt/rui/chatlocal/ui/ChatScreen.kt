@@ -1314,11 +1314,21 @@ private fun Composer(
                                 onClick = { vm.updateSettings { it.copy(webSearch = !it.webSearch) } },
                             )
                             DropdownMenuItem(
-                                text = { Text("Conectores (Tesla, casa, GitHub, PC)") },
+                                text = { Text("Conectores") },
                                 leadingIcon = { Icon(Icons.Outlined.Extension, null) },
                                 trailingIcon = { Switch(checked = s.connectorsEnabled, onCheckedChange = null) },
                                 onClick = { vm.updateSettings { it.copy(connectorsEnabled = !it.connectorsEnabled) } },
                             )
+                            if (s.connectorsEnabled) {
+                                st.connectors.forEach { c ->
+                                    DropdownMenuItem(
+                                        text = { Text(c.name, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                        leadingIcon = { Spacer(Modifier.size(24.dp)) },
+                                        trailingIcon = { Checkbox(checked = c.enabled, onCheckedChange = null) },
+                                        onClick = { vm.toggleConnector(c.id) },
+                                    )
+                                }
+                            }
                             DropdownMenuItem(
                                 text = { Text("Raciocínio alargado") },
                                 leadingIcon = { Icon(Icons.Outlined.Psychology, null) },

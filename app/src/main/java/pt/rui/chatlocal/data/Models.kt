@@ -17,6 +17,20 @@ data class Attachment(
 /** Fonte usada numa resposta (pesquisa na web ou link lido). */
 data class Source(val title: String, val url: String)
 
+/**
+ * Conector MCP (servidor "Streamable HTTP"). O conector incorporado ("Conectores do Rui")
+ * usa o portatil na porta 8765 quando o URL esta vazio.
+ */
+data class Connector(
+    val id: String = newId(),
+    val name: String,
+    val url: String,
+    /** Chave: "abc" envia "Authorization: Bearer abc"; "Cabecalho: valor" envia esse cabecalho. */
+    val auth: String = "",
+    val enabled: Boolean = true,
+    val builtIn: Boolean = false,
+)
+
 /** Uso de uma ferramenta (conector) durante uma resposta. */
 data class ToolUse(
     val name: String,

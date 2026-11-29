@@ -24,6 +24,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.SavedPrompt
 import pt.rui.chatlocal.data.ServerType
 import pt.rui.chatlocal.data.ThemeMode
@@ -45,7 +46,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var cloudMsg by remember { mutableStateOf<String?>(null) }
     var cloudModels by remember { mutableStateOf<List<String>>(emptyList()) }
     var cloudMenu by remember { mutableStateOf(false) }
-    var connMsg by remember { mutableStateOf<String?>(null) }
+    var connectorEdit by remember { mutableStateOf<Connector?>(null) }
     var imgMsg by remember { mutableStateOf<String?>(null) }
     val pt = Locale.forLanguageTag("pt-PT")
 
@@ -382,29 +383,32 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
 
             // ---------------- Conectores ----------------
             Section("Conectores (MCP)")
-            Hint("Ligam o modelo ao Tesla, à casa (solar, TV, soundbar), ao GitHub e aos ficheiros do portátil. Correm no portátil (\"Conectores do Rui\"). A chave está no ficheiro conectores\\config.json do portátil.")
+            Hint("Servidores MCP que dão ferramentas ao modelo. O \"Conectores do Rui\" corre no portátil (Tesla, solar, TV, soundbar, GitHub, ficheiros); podes juntar outros pelo URL.")
             SwitchRow("Usar conectores", "Também podes ligar e desligar no botão de opções do chat.", s.connectorsEnabled) { s = s.copy(connectorsEnabled = it) }
-            OutlinedTextField(
-                value = s.connectorsUrl, onValueChange = { s = s.copy(connectorsUrl = it.trim()) },
-                label = { Text("Endereço (opcional)") },
-                placeholder = { Text("Automático: portátil, porta 8765") },
-                singleLine = true, modifier = Modifier.fillMaxWidth(),
-            )
-            OutlinedTextField(
-                value = s.connectorsKey, onValueChange = { s = s.copy(connectorsKey = it.trim()) },
-                label = { Text("Chave dos conectores") }, singleLine = true,
-                visualTransformation = PasswordVisualTransformation(), modifier = Modifier.fillMaxWidth(),
-            )
-            SwitchRow("Pedir confirmação para ações", "Antes de trancar o carro, ligar a TV, escrever ficheiros, etc.", s.confirmActions) { s = s.copy(confirmActions = it) }
-            OutlinedButton(onClick = {
-                connMsg = "A testar…"
-                scope.launch {
-                    vm.testConnectors(s).onSuccess { list ->
-                        connMsg = "Ligação OK · ${list.size} ferramentas: " + list.joinToString(", ") { it.title }.take(400)
-                    }.onFailure { connMsg = "Falhou: ${it.message}" }
+            SwitchRow("Pedir confirmação para ações", "Antes de ferramentas que mudam coisas (trancar o carro, ligar a TV, escrever ficheiros…).", s.confirmActions) { s = s.copy(confirmActions = it) }
+            st.connectors.forEach { c ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(c.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            c.url.ifBlank { "Automático: portátil, porta 8765" },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    IconButton(onClick = { connectorEdit = c }) {
+                        Icon(Icons.Outlined.Edit, contentDescription = "Editar", modifier = Modifier.size(18.dp))
+                    }
+                    Switch(checked = c.enabled, onCheckedChange = { vm.toggleConnector(c.id) })
                 }
-            }) { Text("Testar conectores") }
-            connMsg?.let { Hint(it) }
+            }
+            OutlinedButton(onClick = { connectorEdit = Connector(name = "", url = "") }) {
+                Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(6.dp))
+                Text("Adicionar conector personalizado")
+            }
 
             // ---------------- GitHub ----------------
             Section("GitHub")
@@ -465,6 +469,16 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         }
     }
 
+    connectorEdit?.let { c ->
+        ConnectorDialog(
+            vm = vm,
+            connector = c,
+            isNew = st.connectors.none { it.id == c.id },
+            onDismiss = { connectorEdit = null },
+            onSave = { vm.saveConnector(it); connectorEdit = null },
+            onDelete = { vm.deleteConnector(c.id); connectorEdit = null },
+        )
+    }
     promptEdit?.let { p ->
         PromptDialog(
             prompt = p,
@@ -526,6 +540,107 @@ private fun PromptDialog(prompt: SavedPrompt, onDismiss: () -> Unit, onSave: (Sa
             TextButton(
                 enabled = title.isNotBlank() && text.isNotBlank(),
                 onClick = { onSave(prompt.copy(title = title.trim(), text = text.trim())) },
+            ) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun ConnectorDialog(
+    vm: ChatViewModel,
+    connector: Connector,
+    isNew: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Connector) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(connector.name) }
+    var url by remember { mutableStateOf(connector.url) }
+    var auth by remember { mutableStateOf(connector.auth) }
+    var showAuth by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var ok by remember { mutableStateOf(false) }
+    var testing by remember { mutableStateOf(false) }
+    fun current() = connector.copy(name = name.trim().ifBlank { "Conector" }, url = url.trim(), auth = auth.trim())
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "Adicionar conector" else "Editar conector") },
+        text = {
+            Column(
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+            ) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it },
+                    label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = url, onValueChange = { url = it.trim() },
+                    label = { Text("URL do servidor MCP") },
+                    placeholder = { Text(if (connector.builtIn) "Automático: portátil, porta 8765" else "https://exemplo.com/mcp") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = auth, onValueChange = { auth = it },
+                    label = { Text("Chave (opcional)") },
+                    singleLine = true,
+                    visualTransformation = if (showAuth) VisualTransformation.None else PasswordVisualTransformation(),
+                    trailingIcon = {
+                        IconButton(onClick = { showAuth = !showAuth }) {
+                            Icon(if (showAuth) Icons.Filled.VisibilityOff else Icons.Filled.Visibility, contentDescription = null)
+                        }
+                    },
+                    supportingText = { Text("Um token é enviado como \"Authorization: Bearer …\". Para outro cabeçalho escreve, por exemplo, \"X-API-Key: abc123\".") },
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Text(
+                    "Funciona com servidores MCP de transporte \"Streamable HTTP\" (o endereço costuma acabar em /mcp). Servidores só SSE ou com início de sessão OAuth ainda não são suportados.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(
+                        enabled = !testing && (url.isNotBlank() || connector.builtIn),
+                        onClick = {
+                            testing = true
+                            msg = null
+                            scope.launch {
+                                vm.testConnector(current())
+                                    .onSuccess { list ->
+                                        ok = true
+                                        msg = "Ligação OK · ${list.size} ferramenta(s): " + list.joinToString(", ") { it.title }.take(400)
+                                    }
+                                    .onFailure { ok = false; msg = "Falhou: ${it.message}" }
+                                testing = false
+                            }
+                        },
+                    ) { Text(if (testing) "A testar…" else "Testar") }
+                    if (testing) {
+                        Spacer(Modifier.width(10.dp))
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                    }
+                }
+                msg?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                    )
+                }
+                if (!isNew && !connector.builtIn) {
+                    TextButton(onClick = onDelete) { Text("Remover conector", color = MaterialTheme.colorScheme.error) }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = name.isNotBlank() && (url.isNotBlank() || connector.builtIn),
+                onClick = { onSave(current()) },
             ) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },

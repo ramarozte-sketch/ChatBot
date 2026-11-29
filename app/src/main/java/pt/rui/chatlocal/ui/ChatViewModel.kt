@@ -34,6 +34,7 @@ import pt.rui.chatlocal.GenerationService
 import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
 import pt.rui.chatlocal.data.CLOUD_PREFIX
+import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Conversation
 import pt.rui.chatlocal.data.GeneratedImage
 import pt.rui.chatlocal.data.ImageEngine
@@ -109,6 +110,7 @@ data class UiState(
     val imagePrompt: String = "",
     // Conectores
     val confirm: ToolConfirm? = null,
+    val connectors: List<Connector> = emptyList(),
 ) {
     val activeProject: Project?
         get() = (current?.projectId ?: pendingProjectId)?.let { id -> projects.firstOrNull { it.id == id } }
@@ -125,7 +127,8 @@ class ChatViewModel(private val app: Application) {
     private val web = WebTools()
     private val github = GitHubClient()
     private val imageApi = ImageClient()
-    private val mcp = McpClient()
+    private val mcpClients = HashMap<String, McpClient>()
+    private fun mcpFor(url: String): McpClient = mcpClients.getOrPut(url) { McpClient() }
     private var toolsCache: List<McpTool>? = null
     private var toolsCacheKey = ""
     private var confirmDeferred: CompletableDeferred<Boolean>? = null
@@ -149,6 +152,7 @@ class ChatViewModel(private val app: Application) {
             memory = store.loadMemory(),
             prompts = store.loadPrompts(),
             images = store.loadImages(),
+            connectors = store.loadConnectors(),
             selectedModel = s.defaultModel,
         )
         if (s.isConfigured || s.hasCloud) refreshModels()
@@ -238,14 +242,16 @@ class ChatViewModel(private val app: Application) {
         _ui.update { it.copy(settings = n) }
     }
 
-    // ---------------- Conectores (MCP no portatil) ----------------
-    /** Endereco do servidor de conectores: o configurado, ou o do portatil na porta 8765. */
-    private suspend fun connectorsUrl(): String? {
+    // ---------------- Conectores (servidores MCP) ----------------
+    /** URL de um conector. O incorporado sem URL usa o portatil na porta 8765. */
+    private suspend fun connectorUrl(c: Connector): String? {
         val s = _ui.value.settings
-        if (s.connectorsUrl.isNotBlank()) {
-            val u = Endpoint.normalize(s.connectorsUrl)
-            return if (Uri.parse(u).path.isNullOrBlank() || Uri.parse(u).path == "/") u.trimEnd('/') + "/mcp" else u
+        if (c.url.isNotBlank()) {
+            val u = Endpoint.normalize(c.url)
+            val path = Uri.parse(u).path
+            return if (c.builtIn && (path.isNullOrBlank() || path == "/")) u.trimEnd('/') + "/mcp" else u
         }
+        if (!c.builtIn) return null
         if (activeBase.isBlank() && s.isConfigured) resolveLocal()
         val base = activeBase.ifBlank { s.baseUrl }
         if (base.isBlank()) return null
@@ -253,27 +259,75 @@ class ChatViewModel(private val app: Application) {
         return "http://$host:8765/mcp"
     }
 
-    private suspend fun loadTools(force: Boolean = false): List<McpTool> {
-        val s = _ui.value.settings
-        val url = connectorsUrl() ?: return emptyList()
-        val cacheKey = url + "|" + s.connectorsKey
-        if (!force && toolsCacheKey == cacheKey) toolsCache?.let { return it }
-        val list = mcp.listTools(url, s.connectorsKey)
-        toolsCache = list
-        toolsCacheKey = cacheKey
-        return list
+    private fun slug(s: String): String =
+        s.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_').take(16).ifBlank { "c" }
+
+    /** Junta as ferramentas de todos os conectores ligados. Devolve (ferramentas, conectores que falharam). */
+    private suspend fun loadTools(force: Boolean = false): Pair<List<McpTool>, List<String>> {
+        val enabled = _ui.value.connectors.filter { it.enabled }
+        val urls = enabled.map { it to connectorUrl(it) }
+        val cacheKey = urls.joinToString("|") { (c, u) -> "${c.id}=$u=${c.auth.hashCode()}" }
+        if (!force && toolsCacheKey == cacheKey) toolsCache?.let { return it to emptyList() }
+        val all = mutableListOf<McpTool>()
+        val failed = mutableListOf<String>()
+        val used = HashSet<String>()
+        for ((c, url) in urls) {
+            if (url == null) { failed += c.name; continue }
+            try {
+                mcpFor(url).listTools(url, c.auth).forEach { t ->
+                    var exposed = t.name.replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
+                    if (!used.add(exposed)) {
+                        exposed = (slug(c.name) + "_" + exposed).take(64)
+                        used.add(exposed)
+                    }
+                    all += t.copy(name = exposed, callName = t.name, connectorId = c.id, connectorName = c.name)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                failed += "${c.name} (${e.message})"
+            }
+        }
+        if (failed.isEmpty()) {
+            toolsCache = all
+            toolsCacheKey = cacheKey
+        }
+        return all to failed
     }
 
-    suspend fun testConnectors(s: Settings): Result<List<McpTool>> = runCatching {
-        val url = if (s.connectorsUrl.isNotBlank()) {
-            val u = Endpoint.normalize(s.connectorsUrl)
-            if (Uri.parse(u).path.isNullOrBlank() || Uri.parse(u).path == "/") u.trimEnd('/') + "/mcp" else u
-        } else {
-            val base = activeBase.ifBlank { s.baseUrl }
-            val host = Uri.parse(Endpoint.normalize(base)).host ?: throw IOException("Configura primeiro o endereço do portátil")
-            "http://$host:8765/mcp"
+    private suspend fun callConnectorTool(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
+        val c = _ui.value.connectors.firstOrNull { it.id == tool.connectorId } ?: return "Conector removido" to false
+        val url = connectorUrl(c) ?: return "Sem endereço para ${c.name}" to false
+        return mcpFor(url).callTool(url, c.auth, tool.callName, args)
+    }
+
+    /** Testa um conector (ainda que nao esteja guardado). */
+    suspend fun testConnector(c: Connector): Result<List<McpTool>> = runCatching {
+        val url = connectorUrl(c) ?: throw IOException(
+            if (c.builtIn) "Configura primeiro o endereço do portátil" else "Falta o URL do conector"
+        )
+        mcpFor(url).listTools(url, c.auth)
+    }
+
+    fun saveConnector(c: Connector) {
+        val list = _ui.value.connectors.let { l ->
+            if (l.any { it.id == c.id }) l.map { if (it.id == c.id) c else it } else l + c
         }
-        mcp.listTools(url, s.connectorsKey)
+        store.saveConnectors(list)
+        toolsCacheKey = ""
+        _ui.update { it.copy(connectors = list) }
+    }
+
+    fun toggleConnector(id: String) {
+        val c = _ui.value.connectors.firstOrNull { it.id == id } ?: return
+        saveConnector(c.copy(enabled = !c.enabled))
+    }
+
+    fun deleteConnector(id: String) {
+        val list = _ui.value.connectors.filterNot { it.id == id }
+        store.saveConnectors(list)
+        toolsCacheKey = ""
+        _ui.update { it.copy(connectors = list) }
     }
 
     fun answerConfirm(ok: Boolean) {
@@ -301,12 +355,44 @@ class ChatViewModel(private val app: Application) {
                     "function",
                     JSONObject()
                         .put("name", t.name)
-                        .put("description", (if (t.title != t.name) "${t.title}. " else "") + t.description.take(900))
-                        .put("parameters", t.schema),
+                        .put(
+                            "description",
+                            "[${t.connectorName}] " + (if (t.title != t.callName) "${t.title}. " else "") + t.description.take(900),
+                        )
+                        .put("parameters", simplifySchema(t.schema)),
                 )
             )
         }
         return arr
+    }
+
+    /** Simplifica o esquema (anyOf com null -> tipo simples), que o Ollama le melhor. */
+    private fun simplifySchema(schema: JSONObject): JSONObject {
+        val out = JSONObject().put("type", "object")
+        val props = schema.optJSONObject("properties") ?: JSONObject()
+        val newProps = JSONObject()
+        props.keys().forEach { k ->
+            val p = props.optJSONObject(k) ?: JSONObject()
+            val np = JSONObject()
+            var type = p.optString("type")
+            if (type.isBlank()) {
+                val any = p.optJSONArray("anyOf")
+                if (any != null) {
+                    for (i in 0 until any.length()) {
+                        val t = any.optJSONObject(i)?.optString("type").orEmpty()
+                        if (t.isNotBlank() && t != "null") { type = t; break }
+                    }
+                }
+            }
+            np.put("type", type.ifBlank { "string" })
+            val desc = p.optString("description").ifBlank { p.optString("title") }
+            if (desc.isNotBlank()) np.put("description", desc)
+            p.optJSONArray("enum")?.let { np.put("enum", it) }
+            newProps.put(k, np)
+        }
+        out.put("properties", newProps)
+        schema.optJSONArray("required")?.let { out.put("required", it) }
+        return out
     }
 
     /** Pedido de ferramenta em construcao (chega aos bocados). */
@@ -895,20 +981,13 @@ class ChatViewModel(private val app: Application) {
                     localEndpoint()
                 }
                 // Conectores disponiveis (servidor MCP no portatil)
-                val tools: List<McpTool> = if (s.connectorsEnabled) {
-                    try {
-                        setStatus("A ligar aos conectores…")
-                        loadTools()
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (e: Exception) {
-                        toast("Conectores indisponíveis: ${e.message}")
-                        emptyList()
-                    } finally {
-                        setStatus(null)
-                    }
+                val tools: List<McpTool> = if (s.connectorsEnabled && _ui.value.connectors.any { it.enabled }) {
+                    setStatus("A ligar aos conectores…")
+                    val (list, failed) = loadTools()
+                    setStatus(null)
+                    if (failed.isNotEmpty()) toast("Conectores indisponíveis: " + failed.joinToString("; ").take(200))
+                    list
                 } else emptyList()
-                val connUrl = if (tools.isNotEmpty()) connectorsUrl().orEmpty() else ""
                 val toolsJson = toolsToJson(tools)
                 val payload = buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty())
                 val toolUses = mutableListOf<ToolUse>()
@@ -991,7 +1070,7 @@ class ChatViewModel(private val app: Application) {
                             else -> {
                                 setStatus("A usar: ${tool.title}…")
                                 try {
-                                    mcp.callTool(connUrl, s.connectorsKey, pc.name, args)
+                                    callConnectorTool(tool, args)
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
@@ -1224,8 +1303,9 @@ class ChatViewModel(private val app: Application) {
                 }
             }
             if (withTools) {
-                append("\n\nTens acesso a conectores (ferramentas) que funcionam no portátil do utilizador: Tesla (via Tessie), ")
-                append("produção solar Growatt, TV Sony Bravia, soundbar Samsung, GitHub e ficheiros do portátil. ")
+                val names = st.connectors.filter { it.enabled }.joinToString(", ") { it.name }
+                append("\n\nTens acesso a conectores (ferramentas): ").append(names).append(". ")
+                append("O conector do portátil inclui Tesla (Tessie), produção solar Growatt, TV Sony Bravia, soundbar Samsung, GitHub e ficheiros do PC. ")
                 append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
                 append("Depois de usares um conector, responde com base no resultado, de forma curta.")
             }

@@ -167,6 +167,46 @@ class Store(context: Context) {
         promptsFile.writeText(arr.toString())
     }
 
+    // ---------- Conectores ----------
+    private val connectorsFile = File(context.filesDir, "connectors.json")
+
+    fun loadConnectors(): List<Connector> {
+        if (!connectorsFile.exists()) {
+            // Primeira vez: cria o conector do portatil (com o URL/chave antigos, se existirem)
+            val s = loadSettings()
+            val list = listOf(
+                Connector(name = "Conectores do Rui (portátil)", url = s.connectorsUrl, auth = s.connectorsKey, builtIn = true)
+            )
+            saveConnectors(list)
+            return list
+        }
+        return runCatching {
+            val arr = JSONArray(connectorsFile.readText())
+            (0 until arr.length()).map {
+                val o = arr.getJSONObject(it)
+                Connector(
+                    id = o.getString("id"),
+                    name = o.optString("name", "Conector"),
+                    url = o.optString("url", ""),
+                    auth = o.optString("auth", ""),
+                    enabled = o.optBoolean("enabled", true),
+                    builtIn = o.optBoolean("builtIn", false),
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun saveConnectors(list: List<Connector>) {
+        val arr = JSONArray()
+        list.forEach {
+            arr.put(
+                JSONObject().put("id", it.id).put("name", it.name).put("url", it.url)
+                    .put("auth", it.auth).put("enabled", it.enabled).put("builtIn", it.builtIn)
+            )
+        }
+        connectorsFile.writeText(arr.toString())
+    }
+
     // ---------- Imagens ----------
     fun loadImages(): List<GeneratedImage> = runCatching {
         val arr = JSONArray(imagesFile.readText())

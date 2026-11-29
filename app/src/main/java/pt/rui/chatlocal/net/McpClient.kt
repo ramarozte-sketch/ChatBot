@@ -18,6 +18,10 @@ data class McpTool(
     val description: String,
     val schema: JSONObject,
     val readOnly: Boolean,
+    /** Conector de onde vem a ferramenta, e o nome original no servidor. */
+    val connectorId: String = "",
+    val connectorName: String = "",
+    val callName: String = name,
 )
 
 /**
@@ -41,7 +45,17 @@ class McpClient {
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", "2025-06-18")
             .apply {
-                if (key.isNotBlank()) header("Authorization", "Bearer ${key.trim()}")
+                val k = key.trim()
+                if (k.isNotEmpty()) {
+                    val colon = k.indexOf(':')
+                    val isHeader = colon > 0 && !k.startsWith("Bearer ", true) &&
+                        k.substring(0, colon).all { it.isLetterOrDigit() || it == '-' || it == '_' }
+                    when {
+                        isHeader -> header(k.substring(0, colon).trim(), k.substring(colon + 1).trim())
+                        k.startsWith("Bearer ", true) -> header("Authorization", k)
+                        else -> header("Authorization", "Bearer $k")
+                    }
+                }
                 sessionId?.takeIf { sessionUrl == url }?.let { header("Mcp-Session-Id", it) }
             }
             .post(body.toString().toRequestBody(json))
