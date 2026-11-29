@@ -620,6 +620,198 @@ def pc_python(codigo: str, pasta: str = "", tempo_max_s: int = 120) -> str:
 
 
 # ======================================================================
+# Estado do portatil, servicos e energia (painel /estado e app Chat Local)
+# ======================================================================
+SERVICOS_PADRAO = {
+    "ollama": {"nome": "Ollama (modelos de texto)", "porta": 11434, "teste": "http://127.0.0.1:11434/api/version"},
+    "openwebui": {"nome": "Open WebUI (chat)", "porta": 8080, "teste": "http://127.0.0.1:8080/health"},
+    "comfyui": {"nome": "ComfyUI (imagens)", "porta": 8188, "teste": "http://127.0.0.1:8188/system_stats"},
+    "conectores": {"nome": "Conectores e voz", "porta": 8765, "teste": ""},
+}
+
+
+def _servicos() -> dict:
+    out = {k: dict(v) for k, v in SERVICOS_PADRAO.items()}
+    for k, v in (cfg().get("servicos") or {}).items():
+        out.setdefault(k, {}).update(v or {})
+    return out
+
+
+def _ok(url: str) -> bool:
+    if not url:
+        return True
+    try:
+        return httpx.get(url, timeout=3).status_code < 500
+    except Exception:
+        return False
+
+
+def _cmd_out(cmd: list, timeout: int = 8) -> str:
+    try:
+        p = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        return (p.stdout or "").strip()
+    except Exception:
+        return ""
+
+
+def _tailscale() -> str:
+    if os.name == "nt":
+        exe = Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Tailscale" / "tailscale.exe"
+        return str(exe) if exe.exists() else "tailscale"
+    return "tailscale"
+
+
+def estado_portatil() -> dict:
+    info: dict[str, Any] = {"servicos": {}}
+    for k, v in _servicos().items():
+        info["servicos"][k] = {"nome": v.get("nome", k), "ativo": _ok(v.get("teste", "")), "pode_reiniciar": bool(v.get("iniciar"))}
+    try:
+        r = httpx.get("http://127.0.0.1:11434/api/ps", timeout=3).json()
+        info["modelos_carregados"] = [m.get("name") for m in r.get("models") or []]
+    except Exception:
+        info["modelos_carregados"] = []
+    g = _cmd_out(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu",
+                  "--format=csv,noheader,nounits"])
+    if g:
+        try:
+            n, u, mu, mt, t = [x.strip() for x in g.splitlines()[0].split(",")]
+            info["gpu"] = {"nome": n, "uso_%": int(u), "memoria_mb": int(mu), "memoria_total_mb": int(mt), "temperatura_c": int(t)}
+        except Exception:
+            pass
+    try:
+        import psutil  # type: ignore
+        info["cpu_%"] = psutil.cpu_percent(interval=0.3)
+        vm = psutil.virtual_memory()
+        info["ram_gb"] = round(vm.used / 2**30, 1)
+        info["ram_total_gb"] = round(vm.total / 2**30, 1)
+        b = psutil.sensors_battery()
+        if b:
+            info["bateria_%"] = round(b.percent)
+            info["a_corrente"] = bool(b.power_plugged)
+        import time
+        info["ligado_ha_h"] = round((time.time() - psutil.boot_time()) / 3600, 1)
+    except Exception:
+        pass
+    fs = _cmd_out([_tailscale(), "funnel", "status"])
+    info["funnel"] = "https://" in fs
+    return info
+
+
+def _matar_porta(porta: int) -> None:
+    try:
+        import psutil  # type: ignore
+        for c in psutil.net_connections(kind="tcp"):
+            if c.laddr and c.laddr.port == porta and c.status == psutil.CONN_LISTEN and c.pid:
+                try:
+                    psutil.Process(c.pid).kill()
+                except Exception:
+                    pass
+    except Exception:
+        pass
+
+
+def _correr_cmd(linhas: str) -> None:
+    """Corre comandos do Windows a partir de um .cmd temporario (evita problemas com aspas)."""
+    if os.name != "nt":
+        subprocess.Popen(["bash", "-c", linhas])
+        return
+    f = Path(tempfile.gettempdir()) / f"ia_local_{os.getpid()}_{threading.get_ident()}.cmd"
+    f.write_text("@echo off\r\n" + linhas + "\r\n", encoding="utf-8")
+    subprocess.Popen(["cmd", "/c", str(f)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+
+
+def reiniciar_servico(nome: str) -> str:
+    sv = _servicos().get(nome)
+    if not sv:
+        return "Servico desconhecido. Usa: " + ", ".join(_servicos())
+    iniciar = sv.get("iniciar")
+    if not iniciar:
+        return f"Nao sei como iniciar {sv.get('nome', nome)} (falta 'iniciar' no config.json; volta a correr o instalador)."
+    if nome == "conectores":
+        # Reinicia-se a si proprio: um processo auxiliar espera 2 s e volta a abrir o servidor
+        _correr_cmd(f"timeout /t 2 >nul\r\n{iniciar}")
+        threading.Timer(1.0, lambda: os._exit(0)).start()
+        return "A reiniciar os conectores (voltam em ~10 s)."
+    if nome == "ollama" and os.name == "nt":
+        subprocess.run(["taskkill", "/F", "/IM", "ollama app.exe"], capture_output=True)
+        subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True)
+    _matar_porta(int(sv.get("porta") or 0))
+    _correr_cmd(iniciar)
+    return f"{sv.get('nome', nome)} a reiniciar (pode demorar até 1 minuto)."
+
+
+def libertar_gpu() -> str:
+    out = []
+    try:
+        r = httpx.get("http://127.0.0.1:11434/api/ps", timeout=3).json()
+        for m in r.get("models") or []:
+            httpx.post("http://127.0.0.1:11434/api/generate", json={"model": m.get("name"), "keep_alive": 0}, timeout=20)
+            out.append(m.get("name"))
+    except Exception:
+        pass
+    try:
+        httpx.post("http://127.0.0.1:8188/free", json={"unload_models": True, "free_memory": True}, timeout=10)
+    except Exception:
+        pass
+    return "Memória da placa gráfica libertada" + (f" ({', '.join(out)})." if out else ".")
+
+
+def dormir() -> str:
+    if os.name != "nt":
+        return "So funciona no Windows."
+    # Espera 5 s para a resposta chegar ao telemovel antes de adormecer
+    _correr_cmd("timeout /t 5 >nul\r\nrundll32.exe powrprof.dll,SetSuspendState 0,1,0")
+    return "O portátil vai adormecer daqui a 5 segundos. Para o acordar, usa \"Acordar portátil\" na app (na rede de casa)."
+
+
+@mcp.tool(title="PC: estado do portátil", annotations=READ)
+def pc_estado() -> str:
+    """Estado do portatil: servicos (Ollama, Open WebUI, ComfyUI, conectores), modelos carregados, placa grafica, CPU, RAM, bateria e Funnel."""
+    return json.dumps(estado_portatil(), ensure_ascii=False)
+
+
+@mcp.tool(title="PC: reiniciar serviço", annotations=ACT)
+def pc_reiniciar_servico(servico: str) -> str:
+    """Reinicia um servico do portatil: 'ollama', 'openwebui', 'comfyui' ou 'conectores'."""
+    return reiniciar_servico(servico.lower().strip().replace(" ", ""))
+
+
+@mcp.tool(title="PC: libertar a placa gráfica", annotations=ACT)
+def pc_libertar_gpu() -> str:
+    """Descarrega os modelos de texto e de imagem da memoria da placa grafica."""
+    return libertar_gpu()
+
+
+@mcp.tool(title="PC: pôr o portátil a dormir", annotations=ACT)
+def pc_dormir() -> str:
+    """Poe o portatil em suspensao (a dormir). Acorda-se pela rede de casa (Wake-on-LAN) ou no botao."""
+    return dormir()
+
+
+PAINEL_HTML = r"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Estado do portátil</title><style>
+:root{--bg:#f5f4ee;--fg:#1f1e1d;--card:#fff;--mut:#6b6a66;--ok:#2e7d32;--bad:#c62828;--acc:#d97757}
+@media (prefers-color-scheme:dark){:root{--bg:#1f1e1d;--fg:#f5f4ee;--card:#2a2927;--mut:#a3a29d}}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px system-ui,sans-serif}main{max-width:720px;margin:auto;padding:16px}
+h1{font-size:22px}.c{background:var(--card);border-radius:14px;padding:14px 16px;margin:10px 0}.r{display:flex;align-items:center;gap:10px;margin:6px 0}
+.d{width:10px;height:10px;border-radius:50%}.m{color:var(--mut);font-size:14px}button{font:inherit;border:0;border-radius:10px;padding:8px 12px;background:var(--acc);color:#fff;cursor:pointer}
+button.s{background:transparent;color:var(--acc);border:1px solid var(--acc);padding:4px 10px;font-size:14px;margin-left:auto}#msg{min-height:20px}
+</style></head><body><main><h1>Estado do portátil</h1><div id="msg" class="m"></div><div id="e" class="c">A carregar…</div>
+<div class="c r"><button onclick="act('gpu')">Libertar a placa gráfica</button><button onclick="if(confirm('Pôr o portátil a dormir?'))act('dormir')">Pôr a dormir</button></div></main>
+<script>
+const k=new URLSearchParams(location.search).get('k')||'';const base=location.pathname.replace(/\/$/,'');
+async function load(){try{const r=await fetch(base+'/json?k='+encodeURIComponent(k));if(!r.ok)throw new Error(r.status);const j=await r.json();
+let h='';for(const[id,s]of Object.entries(j.servicos)){h+=`<div class="r"><span class="d" style="background:${s.ativo?'var(--ok)':'var(--bad)'}"></span>${s.nome}<span class="m">${s.ativo?'a funcionar':'parado'}</span>${s.pode_reiniciar?`<button class="s" onclick="act('reiniciar','${id}')">Reiniciar</button>`:''}</div>`}
+const g=j.gpu;if(g)h+=`<div class="m">Placa: ${g.nome} · ${g['uso_%']}% · ${g.memoria_mb}/${g.memoria_total_mb} MB · ${g.temperatura_c} °C</div>`;
+h+=`<div class="m">Modelos carregados: ${(j.modelos_carregados||[]).join(', ')||'nenhum'}</div>`;
+if(j['cpu_%']!=null)h+=`<div class="m">CPU ${j['cpu_%']}% · RAM ${j.ram_gb}/${j.ram_total_gb} GB${j['bateria_%']!=null?` · bateria ${j['bateria_%']}%${j.a_corrente?' (à corrente)':''}`:''} · ligado há ${j.ligado_ha_h} h</div>`;
+h+=`<div class="m">Endereço público (Funnel): ${j.funnel?'ativo':'desligado'}</div>`;document.getElementById('e').innerHTML=h}catch(e){document.getElementById('e').textContent='Sem ligação ('+e.message+')'}}
+async function act(a,s){document.getElementById('msg').textContent='…';try{const r=await fetch(base+'/acao?k='+encodeURIComponent(k)+'&a='+a+'&s='+(s||''),{method:'POST'});const j=await r.json();document.getElementById('msg').textContent=j.resultado||j.error}catch(e){document.getElementById('msg').textContent=e.message}setTimeout(load,4000)}
+load();setInterval(load,15000);
+</script></body></html>"""
+
+
+# ======================================================================
 # Voz natural (Piper) - usada pela app Chat Local e pelo Cockpit
 # ======================================================================
 _voz = None
@@ -682,10 +874,37 @@ class ChaveDeAcesso:
             return
         token = str(cfg().get("token") or "")
         headers = {k.decode().lower(): v.decode() for k, v in scope.get("headers") or []}
-        if token and headers.get("authorization", "") != f"Bearer {token}":
+        path = scope.get("path", "")
+        from urllib.parse import parse_qs
+        query = parse_qs((scope.get("query_string") or b"").decode())
+        chave_q = (query.get("k") or [""])[0]
+        if "/estado" in path and path.rstrip("/").endswith("/estado") and scope.get("method") == "GET":
+            # A pagina em si nao tem dados; os dados pedem a chave (?k=)
+            await self._resp(send, 200, PAINEL_HTML.encode(), b"text/html; charset=utf-8")
+            return
+        if token and headers.get("authorization", "") != f"Bearer {token}" and chave_q != token:
             await self._resp(send, 401, b'{"error":"chave invalida"}')
             return
-        path = scope.get("path", "")
+        if path.rstrip("/").endswith("/estado/json"):
+            info = await asyncio.to_thread(estado_portatil)
+            await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/acao") and scope.get("method") == "POST":
+            a = (query.get("a") or [""])[0]
+            sv = (query.get("s") or [""])[0]
+            try:
+                if a == "reiniciar":
+                    res = await asyncio.to_thread(reiniciar_servico, sv)
+                elif a == "gpu":
+                    res = await asyncio.to_thread(libertar_gpu)
+                elif a == "dormir":
+                    res = dormir()
+                else:
+                    res = "Acao desconhecida"
+                await self._resp(send, 200, json.dumps({"resultado": res}, ensure_ascii=False).encode())
+            except Exception as e:
+                await self._resp(send, 500, json.dumps({"error": str(e)}).encode())
+            return
         if path.rstrip("/").endswith("/tts"):
             body = b""
             while True:

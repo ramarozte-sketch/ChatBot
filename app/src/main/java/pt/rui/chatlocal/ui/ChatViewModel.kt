@@ -31,6 +31,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import pt.rui.chatlocal.ChatLocalApp
 import pt.rui.chatlocal.GenerationService
+import pt.rui.chatlocal.Routines
+import pt.rui.chatlocal.data.Routine
+import pt.rui.chatlocal.net.LaptopClient
+import pt.rui.chatlocal.net.WakeOnLan
 import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
 import pt.rui.chatlocal.data.CLOUD_PREFIX
@@ -79,6 +83,7 @@ enum class VoiceState { OFF, LISTENING, PAUSED, THINKING, SPEAKING }
 data class ToolConfirm(val title: String, val details: String)
 
 data class UiState(
+    val routines: List<Routine> = emptyList(),
     val conversations: List<Conversation> = emptyList(),
     val projects: List<Project> = emptyList(),
     val current: Conversation? = null,
@@ -139,6 +144,7 @@ class ChatViewModel(private val app: Application) {
     private val oauth = OAuthClient()
     private var oauthPending: OAuthPending? = null
     private val speaker = Speaker(app)
+    private val laptop = LaptopClient()
 
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
@@ -159,6 +165,7 @@ class ChatViewModel(private val app: Application) {
             prompts = store.loadPrompts(),
             images = store.loadImages(),
             connectors = store.loadConnectors(),
+            routines = store.loadRoutines(),
             selectedModel = s.defaultModel,
         )
         if (s.isConfigured || s.hasCloud) refreshModels()
@@ -485,6 +492,9 @@ class ChatViewModel(private val app: Application) {
             connectorsEnabled = if (ck.isNotBlank()) true else cur.connectorsEnabled,
             tailscaleIp = o.optString("tsip").ifBlank { cur.tailscaleIp },
             naturalVoice = if (ck.isNotBlank()) true else cur.naturalVoice,
+            laptopMacs = (listOf(o.optString("mac")) + (o.optJSONArray("macs")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()))
+                .filter { it.isNotBlank() }.distinct().joinToString(", ").ifBlank { cur.laptopMacs },
+            laptopBroadcast = o.optString("bc").ifBlank { cur.laptopBroadcast },
         )
         if (ck.isNotBlank()) {
             val builtIn = _ui.value.connectors.firstOrNull { it.builtIn }
@@ -1023,9 +1033,173 @@ class ChatViewModel(private val app: Application) {
             updatedAt = System.currentTimeMillis(),
         )
         _ui.update { it.copy(current = conv, attachments = emptyList(), pendingProjectId = null) }
-        runAssistant(conv, model)
+        val quick = if (st.settings.quickCommands && user.attachments.isEmpty()) QuickCommands.match(user.content) else null
+        if (quick != null && (quick is QuickAction.WakeLaptop || _ui.value.connectors.any { it.builtIn && it.enabled })) {
+            runQuick(conv, quick)
+        } else {
+            runAssistant(conv, model)
+        }
         return true
     }
+
+    // ---------------- Comandos rapidos (sem modelo) ----------------
+    private fun runQuick(conv: Conversation, action: QuickAction) {
+        val assistant = Message(role = "assistant", content = "", model = "Comando rápido")
+        _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, status = "A executar…") }
+        job = viewModelScope.launch {
+            var text: String
+            var ok = true
+            val uses = mutableListOf<ToolUse>()
+            try {
+                text = when (action) {
+                    is QuickAction.WakeLaptop -> wakeLaptop()
+                    is QuickAction.Tool -> {
+                        val (tools, _) = loadTools()
+                        val tool = tools.firstOrNull { it.callName == action.name && _ui.value.connectors.firstOrNull { c -> c.id == it.connectorId }?.builtIn == true }
+                            ?: throw IOException("O conector \"${action.name}\" não está disponível (o portátil está ligado e com o servidor de conectores atualizado?)")
+                        val allowed = tool.readOnly || !_ui.value.settings.confirmActions || askConfirm(tool.copy(title = action.label), action.args)
+                        if (!allowed) {
+                            ok = false
+                            "Cancelado."
+                        } else {
+                            setStatus(action.label + "…")
+                            val (res, good) = callConnectorTool(tool, action.args)
+                            ok = good
+                            uses += ToolUse(tool.title, action.args.toString(), res.take(4000), good)
+                            if (good) QuickCommands.format(action.name, res) else "Não correu bem: ${res.take(400)}"
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                text = "Parado."
+            } catch (e: Exception) {
+                ok = false
+                text = "Não consegui: ${e.message ?: e}"
+            }
+            updateAssistant(assistant.id) { it.copy(content = text, toolUses = uses, error = false) }
+            _ui.update { it.copy(streaming = false, status = null) }
+            _ui.value.current?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
+            if (_ui.value.voice == VoiceState.THINKING) speakForVoice(text)
+        }
+    }
+
+    // ---------------- Portatil: estado, acordar, dormir ----------------
+    /** Endereco base do servidor de conectores (sem /mcp) e a chave. */
+    private suspend fun laptopTarget(): Pair<String, String>? {
+        val c = _ui.value.connectors.firstOrNull { it.builtIn } ?: return null
+        val url = connectorUrl(c) ?: return null
+        return url.removeSuffix("/").removeSuffix("/mcp") to c.auth
+    }
+
+    suspend fun laptopStatus(): Result<JSONObject> = runCatching {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil (lê o código QR do instalador)")
+        try {
+            laptop.status(base, key)
+        } catch (e: IOException) {
+            // Se o endereco ativo falhou, volta a escolher entre casa e fora
+            activeBase = ""
+            resolveLocal()
+            val (b2, k2) = laptopTarget() ?: throw e
+            if (b2 == base) throw e
+            laptop.status(b2, k2)
+        }
+    }
+
+    suspend fun laptopAction(action: String, service: String = ""): Result<String> = runCatching {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.action(base, key, action, service)
+    }
+
+    /** Endereco do painel no browser (com a chave). */
+    suspend fun laptopPanelUrl(): String? = laptopTarget()?.let { (b, k) -> "$b/estado?k=${Uri.encode(k)}" }
+
+    suspend fun wakeLaptop(): String {
+        val s = _ui.value.settings
+        WakeOnLan.send(WakeOnLan.parseMacs(s.laptopMacs), s.laptopBroadcast)
+        return "Enviei o sinal para acordar o portátil. Demora uns 10 a 30 segundos (só funciona na rede de casa)."
+    }
+
+    // ---------------- Rotinas ----------------
+    fun routineById(id: String): Routine? = _ui.value.routines.firstOrNull { it.id == id } ?: store.loadRoutines().firstOrNull { it.id == id }
+
+    fun saveRoutine(r: Routine) {
+        val list = _ui.value.routines.let { l -> if (l.any { it.id == r.id }) l.map { if (it.id == r.id) r else it } else l + r }
+        store.saveRoutines(list)
+        _ui.update { it.copy(routines = list) }
+        Routines.schedule(app, r)
+    }
+
+    fun deleteRoutine(id: String) {
+        val list = _ui.value.routines.filterNot { it.id == id }
+        store.saveRoutines(list)
+        _ui.update { it.copy(routines = list) }
+        Routines.cancel(app, id)
+    }
+
+    /** Guarda o resultado e agenda a proxima vez. */
+    fun markRoutineRun(r: Routine, result: String) {
+        val cur = routineById(r.id) ?: r
+        val upd = cur.copy(lastRun = System.currentTimeMillis(), lastResult = result.take(2000))
+        val list = _ui.value.routines.map { if (it.id == upd.id) upd else it }
+        store.saveRoutines(list)
+        _ui.update { it.copy(routines = list) }
+        Routines.schedule(app, upd)
+    }
+
+    /** Corre uma rotina: o modelo responde ao pedido, podendo usar so ferramentas de leitura. */
+    suspend fun runRoutine(r: Routine): String {
+        val s = _ui.value.settings
+        val model = s.defaultModel.ifBlank { _ui.value.selectedModel }.removePrefix(CLOUD_PREFIX)
+        if (!s.isConfigured || model.isBlank()) throw IOException("Configura primeiro o portátil e o modelo")
+        if (activeBase.isBlank()) resolveLocal() ?: throw IOException("O portátil não está a responder")
+        val ep = localEndpoint()
+        val tools = if (_ui.value.connectors.any { it.enabled }) runCatching { loadTools().first }.getOrDefault(emptyList()).filter { it.readOnly } else emptyList()
+        val toolsJson = if (tools.isEmpty()) null else toolsToJson(tools)
+        val now = java.text.SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy, HH:mm", java.util.Locale.forLanguageTag("pt-PT")).format(java.util.Date())
+        val msgs = JSONArray()
+            .put(JSONObject().put("role", "system").put("content",
+                "És o assistente pessoal do Rui. Esta é a rotina automática \"${r.name}\" e a resposta vai aparecer numa notificação do telemóvel. " +
+                    "Agora é $now. Responde em português de Portugal, em texto simples (sem markdown), no máximo 4 frases curtas. " +
+                    "Usa as ferramentas para obter dados reais; nunca inventes valores. " +
+                    (if (r.onlyImportant) "Se não houver nada importante a avisar segundo o pedido, responde apenas: OK. " else "") +
+                    "/no_think"))
+            .put(JSONObject().put("role", "user").put("content", r.prompt))
+        repeat(5) { round ->
+            val calls = sortedMapOf<Int, PendingCall>()
+            val out = StringBuilder()
+            val c = api.newChatCall(ep, model, msgs, 0.3f, false, if (round < 4) toolsJson else null)
+            api.stream(c) { d ->
+                synchronized(out) {
+                    out.append(d.content)
+                    d.toolCalls.forEach { tc ->
+                        val pc = calls.getOrPut(tc.index) { PendingCall(tc.id, tc.name) }
+                        if (tc.id.isNotBlank()) pc.id = tc.id
+                        if (tc.name.isNotBlank()) pc.name = tc.name
+                        pc.args.append(tc.arguments)
+                    }
+                }
+            }
+            if (calls.isEmpty()) return speakable(out.toString()).trim().ifBlank { "OK" }
+            val tc = JSONArray()
+            calls.values.forEach { pc ->
+                if (pc.id.isBlank()) pc.id = "call_" + newIdShort()
+                tc.put(JSONObject().put("id", pc.id).put("type", "function")
+                    .put("function", JSONObject().put("name", pc.name).put("arguments", pc.args.toString().ifBlank { "{}" })))
+            }
+            msgs.put(JSONObject().put("role", "assistant").put("content", out.toString()).put("tool_calls", tc))
+            for (pc in calls.values) {
+                val tool = tools.firstOrNull { it.name == pc.name }
+                val res = if (tool == null) "Ferramenta não disponível nas rotinas (só leitura)." else {
+                    val args = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                    runCatching { callConnectorTool(tool, args).first }.getOrElse { "Falhou: ${it.message}" }
+                }
+                msgs.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", res.take(6000)))
+            }
+        }
+        return "A rotina não chegou a uma resposta."
+    }
+
+    private fun newIdShort() = java.util.UUID.randomUUID().toString().take(8)
 
     fun stop() {
         call?.cancel()

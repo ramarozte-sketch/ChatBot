@@ -53,6 +53,9 @@ class Store(context: Context) {
         naturalVoice = prefs.getBoolean("naturalVoice", false),
         imagesInChat = prefs.getBoolean("imagesInChat", true),
         tailscaleIp = str("tailscaleIp"),
+        laptopMacs = str("laptopMacs"),
+        laptopBroadcast = str("laptopBroadcast"),
+        quickCommands = prefs.getBoolean("quickCommands", true),
     )
 
     private fun str(key: String): String = prefs.getString(key, "") ?: ""
@@ -95,7 +98,48 @@ class Store(context: Context) {
             .putBoolean("naturalVoice", s.naturalVoice)
             .putBoolean("imagesInChat", s.imagesInChat)
             .putString("tailscaleIp", s.tailscaleIp.trim())
+            .putString("laptopMacs", s.laptopMacs.trim())
+            .putString("laptopBroadcast", s.laptopBroadcast.trim())
+            .putBoolean("quickCommands", s.quickCommands)
             .apply()
+    }
+
+    // ---------- Rotinas ----------
+    private val routinesFile = File(context.filesDir, "rotinas.json")
+
+    fun loadRoutines(): List<Routine> = runCatching {
+        val arr = JSONArray(routinesFile.readText())
+        (0 until arr.length()).map { i ->
+            val o = arr.getJSONObject(i)
+            val d = o.optJSONArray("days")
+            Routine(
+                id = o.getString("id"),
+                name = o.optString("name"),
+                prompt = o.optString("prompt"),
+                hour = o.optInt("hour", 8),
+                minute = o.optInt("minute", 0),
+                days = if (d == null) (1..7).toSet() else (0 until d.length()).map { d.getInt(it) }.toSet(),
+                everyHours = o.optInt("everyHours", 0),
+                onlyImportant = o.optBoolean("onlyImportant", false),
+                enabled = o.optBoolean("enabled", true),
+                lastRun = o.optLong("lastRun", 0),
+                lastResult = o.optString("lastResult"),
+            )
+        }
+    }.getOrDefault(emptyList())
+
+    @Synchronized
+    fun saveRoutines(list: List<Routine>) {
+        val arr = JSONArray()
+        list.forEach { r ->
+            arr.put(
+                JSONObject().put("id", r.id).put("name", r.name).put("prompt", r.prompt)
+                    .put("hour", r.hour).put("minute", r.minute).put("days", JSONArray(r.days.sorted()))
+                    .put("everyHours", r.everyHours).put("onlyImportant", r.onlyImportant).put("enabled", r.enabled)
+                    .put("lastRun", r.lastRun).put("lastResult", r.lastResult)
+            )
+        }
+        routinesFile.writeText(arr.toString())
     }
 
     private inline fun <reified T : Enum<T>> enumOr(v: String?, def: T): T =

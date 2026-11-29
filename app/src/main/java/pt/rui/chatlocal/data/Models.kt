@@ -126,6 +126,24 @@ data class SavedPrompt(
     val text: String,
 )
 
+/** Rotina: um pedido que a app corre sozinha a uma hora (ou de X em X horas) e mostra numa notificacao. */
+data class Routine(
+    val id: String = newId(),
+    val name: String,
+    val prompt: String,
+    val hour: Int = 8,
+    val minute: Int = 0,
+    /** Dias da semana (1 = segunda ... 7 = domingo). */
+    val days: Set<Int> = (1..7).toSet(),
+    /** 0 = a hora fixa; > 0 = de X em X horas. */
+    val everyHours: Int = 0,
+    /** So avisa se a resposta nao for "OK". */
+    val onlyImportant: Boolean = false,
+    val enabled: Boolean = true,
+    val lastRun: Long = 0,
+    val lastResult: String = "",
+)
+
 /** Imagem gerada, guardada na galeria da app. */
 data class GeneratedImage(
     val id: String = newId(),
@@ -200,6 +218,11 @@ data class Settings(
     val naturalVoice: Boolean = false,
     val imagesInChat: Boolean = true,
     val tailscaleIp: String = "",
+    // Acordar o portatil pela rede de casa (Wake-on-LAN)
+    val laptopMacs: String = "",
+    val laptopBroadcast: String = "",
+    // Comandos rapidos (sem passar pelo modelo)
+    val quickCommands: Boolean = true,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
     val hasCloud: Boolean get() = cloudUrl.isNotBlank() && cloudModel.isNotBlank()

@@ -98,6 +98,10 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
             BackHandler { screen = "chat" }
             SettingsScreen(vm, st, onBack = { screen = "chat" })
         }
+        "laptop" -> {
+            BackHandler { screen = "chat" }
+            LaptopScreen(vm, st, onBack = { screen = "chat" })
+        }
         "images" -> {
             BackHandler { screen = "chat" }
             ImagesScreen(vm, st, onBack = { screen = "chat" })
@@ -106,6 +110,7 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
             vm, st, sharedText,
             openSettings = { screen = "settings" },
             openImages = { screen = "images" },
+            openLaptop = { screen = "laptop" },
         )
     }
 }
@@ -117,6 +122,7 @@ private fun ChatScreen(
     sharedText: String?,
     openSettings: () -> Unit,
     openImages: () -> Unit,
+    openLaptop: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -189,6 +195,7 @@ private fun ChatScreen(
                     onPin = { vm.togglePin(it.id) },
                     onSettings = { scope.launch { drawer.close() }; openSettings() },
                     onImages = { scope.launch { drawer.close() }; openImages() },
+                    onLaptop = { scope.launch { drawer.close() }; openLaptop() },
                     onLoadRemote = vm::loadRemoteChats,
                     onOpenRemote = { vm.openRemoteChat(it); scope.launch { drawer.close() } },
                 )
@@ -439,6 +446,7 @@ private fun DrawerContent(
     onPin: (Conversation) -> Unit,
     onSettings: () -> Unit,
     onImages: () -> Unit,
+    onLaptop: () -> Unit,
     onLoadRemote: () -> Unit,
     onOpenRemote: (pt.rui.chatlocal.net.RemoteChat) -> Unit,
 ) {
@@ -471,6 +479,13 @@ private fun DrawerContent(
                 icon = { Icon(Icons.Outlined.Image, null) },
                 selected = false,
                 onClick = onImages,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            NavigationDrawerItem(
+                label = { Text("Portátil") },
+                icon = { Icon(Icons.Outlined.Computer, null) },
+                selected = false,
+                onClick = onLaptop,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
             OutlinedTextField(

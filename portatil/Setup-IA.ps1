@@ -294,7 +294,7 @@ if ($SemConectores) {
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
-  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts | Out-Host
+  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
 
   # Voz natural em portugues de Portugal (Piper)
@@ -378,6 +378,16 @@ Remove-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -ErrorAction Silen
 Remove-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -ErrorAction SilentlyContinue
 New-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -Direction Inbound -Protocol TCP -LocalPort $lista -Action Allow -Profile Private | Out-Null
 New-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress 100.64.0.0/10 -Action Allow -Profile Any | Out-Null
+# Acordar pela rede (Wake-on-LAN): liga a opcao nas placas de rede, se existir
+Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
+  `$n = `$_.Name
+  Get-NetAdapterAdvancedProperty -Name `$n -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName -match 'Magic|Wake on|WoL|Acordar' } | ForEach-Object {
+    `$v = `$_.ValidDisplayValues | Where-Object { `$_ -match 'Enabl|Ativ|On' } | Select-Object -First 1
+    if (`$v) { Set-NetAdapterAdvancedProperty -Name `$n -DisplayName `$_.DisplayName -DisplayValue `$v -ErrorAction SilentlyContinue }
+  }
+  try { Set-NetAdapterPowerManagement -Name `$n -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue } catch { }
+  powercfg /deviceenablewake "`$(`$_.InterfaceDescription)" 2>`$null | Out-Null
+}
 "@
 try {
   $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $fw
@@ -393,6 +403,22 @@ if ($okImagens) {
 if ($okConectores) {
   $linhasExtra += "start `"Conectores`" /min /d `"%USERPROFILE%\conectores`" `"%USERPROFILE%\conectores\venv\Scripts\python.exe`" server.py`r`n"
 }
+$launcherWeb = Join-Path $webDir 'Iniciar-OpenWebUI.cmd'
+$cmdWeb = @"
+@echo off
+title IA Local - Open WebUI (fecha esta janela para desligar o chat)
+set OLLAMA_BASE_URL=http://127.0.0.1:11434
+set WEBUI_AUTH=True
+set ENABLE_SIGNUP=True
+set ENABLE_API_KEY=True
+set ENABLE_API_KEYS=True
+set USER_PERMISSIONS_FEATURES_API_KEYS=True
+set CORS_ALLOW_ORIGIN=*
+set DATA_DIR=%USERPROFILE%\open-webui\data
+set DEFAULT_MODELS=$modeloPrincipal
+"%USERPROFILE%\open-webui\Scripts\open-webui.exe" serve --host 0.0.0.0 --port 8080
+"@
+Escrever-Utf8 $launcherWeb $cmdWeb
 $cmd = @"
 @echo off
 title IA Local - Open WebUI (fecha esta janela para desligar o chat)
@@ -413,6 +439,22 @@ echo A iniciar a IA local...
 "@
 Escrever-Utf8 $launcher $cmd
 Ok "Lancador criado"
+
+# Como reiniciar cada servico (painel de estado da app e ferramenta pc_reiniciar_servico)
+if ($okConectores) {
+  try {
+    $sv = [ordered]@{
+      ollama = @{ iniciar = 'start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"' }
+      openwebui = @{ iniciar = "start `"Open WebUI`" /min `"$launcherWeb`"" }
+      conectores = @{ iniciar = 'start "Conectores" /min /d "%USERPROFILE%\conectores" "%USERPROFILE%\conectores\venv\Scripts\python.exe" server.py' }
+    }
+    if ($okImagens) { $sv.comfyui = @{ iniciar = 'start "ComfyUI" /min /d "%USERPROFILE%\ComfyUI" "%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188' } }
+    $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    if ($cfgObj.PSObject.Properties['servicos']) { $cfgObj.servicos = $sv } else { $cfgObj | Add-Member -NotePropertyName servicos -NotePropertyValue $sv }
+    Escrever-Utf8 $cfgPath ($cfgObj | ConvertTo-Json -Depth 5)
+    Ok "Painel de estado: a app pode reiniciar os servicos"
+  } catch { Aviso "Nao consegui gravar os servicos no config.json" }
+}
 
 # ---------------------------------------------------------------
 Titulo "9/9  Atalhos"
@@ -557,7 +599,8 @@ if ($querFunnel -and $tsIp) {
     }
   }
   if ($okConectores) { & $ts funnel --bg --set-path /mcp http://127.0.0.1:8765/mcp 2>&1 | Out-Null
-                       & $ts funnel --bg --set-path /tts http://127.0.0.1:8765/tts 2>&1 | Out-Null }
+                       & $ts funnel --bg --set-path /tts http://127.0.0.1:8765/tts 2>&1 | Out-Null
+                       & $ts funnel --bg --set-path /estado http://127.0.0.1:8765/estado 2>&1 | Out-Null }
   try {
     $dns = ((& $ts status --json) | ConvertFrom-Json).Self.DNSName
     if ($dns) { $publico = "https://" + $dns.TrimEnd('.') }
@@ -575,6 +618,20 @@ $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.Net
 $qr = [ordered]@{ t = 'chatlocal'; v = 1; url = "http://$($ip):8080"; key = $apiKey; model = $modeloPrincipal }
 if ($publico) { $qr.remote = $publico } elseif ($tsIp) { $qr.remote = "http://$($tsIp):8080" }
 if ($tsIp) { $qr.tsip = $tsIp }
+# Para acordar o portatil pela rede de casa (Wake-on-LAN)
+try {
+  $cfgRede = Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'Tailscale' } | Select-Object -First 1
+  $qr.mac = ($cfgRede.NetAdapter.MacAddress -replace '-', ':')
+  $pref = (Get-NetIPAddress -InterfaceIndex $cfgRede.InterfaceIndex -AddressFamily IPv4 | Select-Object -First 1).PrefixLength
+  $o = ([System.Net.IPAddress]::Parse($ip)).GetAddressBytes(); $bits = [uint32]0
+  foreach ($b in $o) { $bits = ($bits -shl 8) -bor $b }
+  $mask = if ($pref -ge 32) { [uint32]::MaxValue } else { [uint32]([math]::Pow(2, 32) - [math]::Pow(2, 32 - $pref)) }
+  $bc = $bits -bor (-bnot $mask -band [uint32]::MaxValue)
+  $qr.bc = (3, 2, 1, 0 | ForEach-Object { ($bc -shr (8 * $_)) -band 255 }) -join '.'
+  # Outras placas (por exemplo, cabo de rede e Wi-Fi): tambem as acorda
+  $macs = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object { $_.MacAddress -replace '-', ':' } | Where-Object { $_ -and $_ -ne $qr.mac }
+  if ($macs) { $qr.macs = @($macs) }
+} catch { }
 if ($okConectores -and $tokenConectores) { $qr.ck = $tokenConectores }
 $qrTexto = ($qr | ConvertTo-Json -Compress)
 
@@ -593,6 +650,7 @@ App Chat Local
   Endereco casa:  http://$($ip):8080
   Endereco fora:  $(if ($tsIp) { "http://$($tsIp):8080" } else { '(sem Tailscale)' })
   Chave conectores: $tokenConectores
+  Painel de estado: http://localhost:8765/estado?k=$tokenConectores
 
 Cockpit no Tesla (Avatar > Inteligencia > IA local)
   Endereco:       $(if ($publico) { $publico } else { '(sem endereco publico)' })

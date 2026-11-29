@@ -1,0 +1,201 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package pt.rui.chatlocal.ui
+
+import android.content.Intent
+import android.net.Uri
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.CleaningServices
+import androidx.compose.material.icons.outlined.OpenInBrowser
+import androidx.compose.material.icons.outlined.PowerSettingsNew
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+
+/** Estado do portatil: servicos, placa grafica, acordar, dormir e reiniciar. */
+@Composable
+fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var info by remember { mutableStateOf<JSONObject?>(null) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var loading by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var confirmSleep by remember { mutableStateOf(false) }
+    var tick by remember { mutableStateOf(0) }
+
+    suspend fun load() {
+        loading = true
+        vm.laptopStatus().onSuccess { info = it; error = null }.onFailure { error = it.message ?: it.toString() }
+        loading = false
+    }
+    LaunchedEffect(tick) {
+        while (true) {
+            load()
+            delay(15_000)
+        }
+    }
+    fun act(a: String, s: String = "") {
+        msg = "A enviar…"
+        scope.launch {
+            msg = vm.laptopAction(a, s).fold({ it }, { "Falhou: ${it.message}" })
+            delay(4000)
+            tick++
+        }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("Portátil") },
+                navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, "Voltar") } },
+                actions = {
+                    if (loading) CircularProgressIndicator(Modifier.size(20.dp).padding(end = 4.dp), strokeWidth = 2.dp)
+                    IconButton(onClick = { tick++ }) { Icon(Icons.Filled.Refresh, "Atualizar") }
+                },
+            )
+        },
+    ) { pad ->
+        Column(
+            Modifier.padding(pad).fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            val i = info
+            if (error != null) {
+                Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)) {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Sem ligação ao portátil", style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "Pode estar desligado, a dormir ou sem o \"IA Local\" a correr. ($error)",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+            if (i != null && error == null) {
+                Card {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text("Serviços", style = MaterialTheme.typography.titleMedium)
+                        val sv = i.optJSONObject("servicos") ?: JSONObject()
+                        sv.keys().forEach { k ->
+                            val s = sv.getJSONObject(k)
+                            val on = s.optBoolean("ativo")
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(Modifier.size(10.dp).clip(CircleShape).background(if (on) Color(0xFF2E7D32) else Color(0xFFC62828)))
+                                Spacer(Modifier.width(10.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(s.optString("nome", k), style = MaterialTheme.typography.bodyLarge)
+                                    Text(
+                                        if (on) "A funcionar" else "Parado",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                if (s.optBoolean("pode_reiniciar")) {
+                                    TextButton(onClick = { act("reiniciar", k) }) { Text(if (on) "Reiniciar" else "Iniciar") }
+                                }
+                            }
+                        }
+                    }
+                }
+                Card {
+                    Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Máquina", style = MaterialTheme.typography.titleMedium)
+                        i.optJSONObject("gpu")?.let { g ->
+                            val used = g.optInt("memoria_mb")
+                            val total = g.optInt("memoria_total_mb").coerceAtLeast(1)
+                            Text("${g.optString("nome")} · ${g.optInt("uso_%")} % · ${g.optInt("temperatura_c")} °C", style = MaterialTheme.typography.bodyMedium)
+                            LinearProgressIndicator(
+                                progress = { used.toFloat() / total },
+                                modifier = Modifier.fillMaxWidth().height(6.dp).clip(RoundedCornerShape(3.dp)),
+                            )
+                            Text("Memória da placa: $used / $total MB", style = MaterialTheme.typography.bodySmall)
+                        }
+                        val models = i.optJSONArray("modelos_carregados")
+                        val names = if (models == null) "" else (0 until models.length()).joinToString(", ") { models.optString(it) }
+                        Text("Modelos carregados: ${names.ifBlank { "nenhum" }}", style = MaterialTheme.typography.bodySmall)
+                        if (i.has("cpu_%")) {
+                            Text(
+                                "CPU ${i.optDouble("cpu_%").toInt()} % · RAM ${i.optDouble("ram_gb")} / ${i.optDouble("ram_total_gb")} GB",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (i.has("bateria_%")) {
+                            Text(
+                                "Bateria ${i.optInt("bateria_%")} %" + if (i.optBoolean("a_corrente")) " (à corrente)" else " (sem corrente)",
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        }
+                        if (i.has("ligado_ha_h")) Text("Ligado há ${i.optDouble("ligado_ha_h")} h", style = MaterialTheme.typography.bodySmall)
+                        Text(
+                            "Endereço público (Funnel): " + if (i.optBoolean("funnel")) "ativo" else "desligado",
+                            style = MaterialTheme.typography.bodySmall,
+                        )
+                    }
+                }
+            }
+
+            Text("Ações", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = {
+                    msg = "A acordar…"
+                    scope.launch {
+                        msg = runCatching { vm.wakeLaptop() }.getOrElse { "Falhou: ${it.message}" }
+                        delay(20_000)
+                        tick++
+                    }
+                }) {
+                    Icon(Icons.Outlined.PowerSettingsNew, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Acordar")
+                }
+                FilledTonalButton(enabled = error == null, onClick = { confirmSleep = true }) {
+                    Icon(Icons.Outlined.Bedtime, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Pôr a dormir")
+                }
+                FilledTonalButton(enabled = error == null, onClick = { act("gpu") }) {
+                    Icon(Icons.Outlined.CleaningServices, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Libertar a placa")
+                }
+                OutlinedButton(onClick = {
+                    scope.launch {
+                        vm.laptopPanelUrl()?.let { u -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }
+                    }
+                }) {
+                    Icon(Icons.Outlined.OpenInBrowser, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Painel no browser")
+                }
+            }
+            msg?.let { Text(it, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary) }
+            Text(
+                "Acordar só funciona na rede de casa e se a placa de rede do portátil o permitir (com cabo de rede é mais fiável; " +
+                    "pelo Wi-Fi depende do modelo). " +
+                    if (st.settings.laptopMacs.isBlank()) "Falta o endereço MAC: lê de novo o código QR do instalador." else "MAC: ${st.settings.laptopMacs}",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    if (confirmSleep) {
+        AlertDialog(
+            onDismissRequest = { confirmSleep = false },
+            title = { Text("Pôr o portátil a dormir?") },
+            text = { Text("O chat, as imagens e os conectores deixam de responder até o acordares.") },
+            confirmButton = { TextButton(onClick = { confirmSleep = false; act("dormir") }) { Text("Pôr a dormir") } },
+            dismissButton = { TextButton(onClick = { confirmSleep = false }) { Text("Cancelar") } },
+        )
+    }
+}

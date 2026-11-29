@@ -4,6 +4,7 @@ package pt.rui.chatlocal.ui
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -30,6 +31,12 @@ import android.net.Uri
 import android.provider.Settings as AndroidSettings
 import androidx.compose.ui.platform.LocalContext
 import pt.rui.chatlocal.data.Connector
+import pt.rui.chatlocal.data.Routine
+import pt.rui.chatlocal.Backup
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import pt.rui.chatlocal.data.SavedPrompt
 import pt.rui.chatlocal.data.ServerType
 import pt.rui.chatlocal.data.ThemeMode
@@ -53,8 +60,23 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var cloudMenu by remember { mutableStateOf(false) }
     var connectorEdit by remember { mutableStateOf<Connector?>(null) }
     var imgMsg by remember { mutableStateOf<String?>(null) }
+    var routineEdit by remember { mutableStateOf<Routine?>(null) }
+    var backupImages by remember { mutableStateOf(false) }
+    var backupMsg by remember { mutableStateOf<String?>(null) }
+    var restoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
     val pt = Locale.forLanguageTag("pt-PT")
     val ctx = androidx.compose.ui.platform.LocalContext.current
+
+    val exportBackup = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
+        if (uri != null) {
+            backupMsg = "A exportar…"
+            scope.launch {
+                backupMsg = runCatching { withContext(Dispatchers.IO) { Backup.export(ctx, uri, backupImages) } }
+                    .fold({ "Cópia guardada ($it ficheiros)." }, { "Falhou: ${it.message}" })
+            }
+        }
+    }
+    val importBackup = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> restoreUri = uri }
 
     fun save() {
         vm.saveSettings(s)
@@ -463,6 +485,11 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             Hint("Servidores MCP que dão ferramentas ao modelo. O \"Conectores do Rui\" corre no portátil (Tesla, solar, TV, soundbar, GitHub, ficheiros); podes juntar outros pelo URL.")
             SwitchRow("Usar conectores", "Também podes ligar e desligar no botão de opções do chat.", s.connectorsEnabled) { s = s.copy(connectorsEnabled = it) }
             SwitchRow("Pedir confirmação para ações", "Antes de ferramentas que mudam coisas (trancar o carro, ligar a TV, escrever ficheiros…).", s.confirmActions) { s = s.copy(confirmActions = it) }
+            SwitchRow(
+                "Comandos rápidos",
+                "Frases simples vão direto ao conector, sem esperar pelo modelo: «tranca o carro», «liga o ar a 21 graus», «estado do carro», «onde está o carro», «liga a TV», «volume da TV a 20», «produção solar», «acorda o portátil», «põe o portátil a dormir».",
+                s.quickCommands,
+            ) { s = s.copy(quickCommands = it) }
             st.connectors.forEach { c ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -486,6 +513,60 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 Spacer(Modifier.width(6.dp))
                 Text("Adicionar conector personalizado")
             }
+
+            // ---------------- Portatil ----------------
+            Section("Portátil (acordar pela rede)")
+            Hint("Preenchido pelo código QR do instalador. Serve para o botão «Acordar» (no menu › Portátil) e para o comando «acorda o portátil».")
+            OutlinedTextField(
+                value = s.laptopMacs, onValueChange = { s = s.copy(laptopMacs = it) },
+                label = { Text("Endereço(s) MAC") }, placeholder = { Text("AA:BB:CC:DD:EE:FF") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+            OutlinedTextField(
+                value = s.laptopBroadcast, onValueChange = { s = s.copy(laptopBroadcast = it.trim()) },
+                label = { Text("Endereço de difusão da rede (opcional)") }, placeholder = { Text("192.168.1.255") },
+                singleLine = true, modifier = Modifier.fillMaxWidth(),
+            )
+
+            // ---------------- Rotinas ----------------
+            Section("Rotinas")
+            Hint("Pedidos que a app faz sozinha, a uma hora ou de X em X horas, e cujo resultado aparece numa notificação. Nas rotinas, o modelo só pode ler dados (nunca tranca, liga ou escreve nada).")
+            st.routines.forEach { r ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(r.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            routineWhen(r) + if (r.lastRun > 0) " · última: " + java.text.SimpleDateFormat("d/MM HH:mm", pt).format(java.util.Date(r.lastRun)) else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    IconButton(onClick = { routineEdit = r }) { Icon(Icons.Outlined.Edit, contentDescription = "Editar", modifier = Modifier.size(18.dp)) }
+                    Switch(checked = r.enabled, onCheckedChange = { vm.saveRoutine(r.copy(enabled = it)) })
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                OutlinedButton(onClick = { routineEdit = Routine(name = "", prompt = "") }) {
+                    Icon(Icons.Filled.Add, null, modifier = Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Nova rotina")
+                }
+                ROUTINE_TEMPLATES.forEach { t ->
+                    AssistChip(onClick = { routineEdit = t.copy(id = pt.rui.chatlocal.data.newId()) }, label = { Text(t.name) })
+                }
+            }
+
+            // ---------------- Copia de seguranca ----------------
+            Section("Cópia de segurança")
+            Hint("Guarda num ficheiro as conversas, projetos, memória, prompts, conectores, rotinas e definições (inclui chaves e tokens: guarda o ficheiro num sítio seguro).")
+            SwitchRow("Incluir as imagens geradas", "O ficheiro fica maior.", backupImages) { backupImages = it }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(onClick = {
+                    vm.saveSettings(s)
+                    val d = java.text.SimpleDateFormat("yyyy-MM-dd", pt).format(java.util.Date())
+                    exportBackup.launch("chat-local-$d.zip")
+                }) { Text("Exportar") }
+                OutlinedButton(onClick = { importBackup.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) }) { Text("Importar") }
+            }
+            backupMsg?.let { Hint(it) }
 
             // ---------------- GitHub ----------------
             Section("GitHub")
@@ -551,6 +632,33 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         }
     }
 
+    routineEdit?.let { r ->
+        RoutineDialog(
+            vm, r, isNew = st.routines.none { it.id == r.id },
+            onDismiss = { routineEdit = null },
+            onSave = { vm.saveRoutine(it); routineEdit = null },
+            onDelete = { vm.deleteRoutine(r.id); routineEdit = null },
+        )
+    }
+    restoreUri?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { restoreUri = null },
+            title = { Text("Repor a cópia de segurança?") },
+            text = { Text("As conversas da cópia juntam-se às que já tens; as definições, a memória, os conectores e as rotinas são substituídos. A app reabre no fim.") },
+            confirmButton = {
+                TextButton(onClick = {
+                    restoreUri = null
+                    backupMsg = "A repor…"
+                    scope.launch {
+                        runCatching { withContext(Dispatchers.IO) { Backup.import(ctx, uri) } }
+                            .onSuccess { Backup.restart(ctx) }
+                            .onFailure { backupMsg = "Falhou: ${it.message}" }
+                    }
+                }) { Text("Repor") }
+            },
+            dismissButton = { TextButton(onClick = { restoreUri = null }) { Text("Cancelar") } },
+        )
+    }
     connectorEdit?.let { c ->
         ConnectorDialog(
             vm = vm,
@@ -752,6 +860,135 @@ private fun ConnectorDialog(
                 enabled = name.isNotBlank() && (url.isNotBlank() || connector.builtIn),
                 onClick = { onSave(current()) },
             ) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+private val DIAS = listOf("S", "T", "Q", "Q", "S", "S", "D")
+
+private fun routineWhen(r: Routine): String {
+    val dias = when {
+        r.days.size == 7 || r.days.isEmpty() -> "todos os dias"
+        r.days == setOf(1, 2, 3, 4, 5) -> "dias úteis"
+        r.days == setOf(6, 7) -> "fins de semana"
+        else -> r.days.sorted().joinToString(" ") { listOf("seg", "ter", "qua", "qui", "sex", "sáb", "dom")[it - 1] }
+    }
+    return if (r.everyHours > 0) "De ${r.everyHours} em ${r.everyHours} h, $dias" else "%02d:%02d, %s".format(r.hour, r.minute, dias)
+}
+
+private val ROUTINE_TEMPLATES = listOf(
+    Routine(
+        name = "Resumo da manhã", hour = 8, minute = 0, days = setOf(1, 2, 3, 4, 5),
+        prompt = "Dá-me o resumo da manhã: a bateria e a autonomia do Tesla, se está a carregar, e quanto produziram os painéis solares ontem e hoje até agora.",
+    ),
+    Routine(
+        name = "Alerta de bateria", hour = 21, minute = 30,
+        prompt = "Vê o estado do Tesla. Se a bateria estiver abaixo de 30% e não estiver a carregar, avisa-me para o ligar ao carregador.",
+        onlyImportant = true,
+    ),
+    Routine(
+        name = "Carro destrancado", everyHours = 2, hour = 0,
+        prompt = "Vê o estado do Tesla. Se estiver destrancado e parado (sem estar a conduzir), avisa-me.",
+        onlyImportant = true,
+    ),
+    Routine(
+        name = "Produção solar do dia", hour = 20, minute = 0,
+        prompt = "Quanto produziram hoje os painéis solares? Diz o total do dia numa frase.",
+    ),
+)
+
+@Composable
+private fun RoutineDialog(
+    vm: ChatViewModel,
+    routine: Routine,
+    isNew: Boolean,
+    onDismiss: () -> Unit,
+    onSave: (Routine) -> Unit,
+    onDelete: () -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    var name by remember { mutableStateOf(routine.name) }
+    var prompt by remember { mutableStateOf(routine.prompt) }
+    var interval by remember { mutableStateOf(routine.everyHours > 0) }
+    var hours by remember { mutableStateOf(routine.everyHours.coerceAtLeast(1).toString()) }
+    var time by remember { mutableStateOf("%02d:%02d".format(routine.hour, routine.minute)) }
+    var days by remember { mutableStateOf(routine.days) }
+    var onlyImportant by remember { mutableStateOf(routine.onlyImportant) }
+    var testMsg by remember { mutableStateOf<String?>(null) }
+    var testing by remember { mutableStateOf(false) }
+    fun build(): Routine? {
+        val m = Regex("^(\\d{1,2})[:h.](\\d{2})$").matchEntire(time.trim())
+        val h = m?.groupValues?.get(1)?.toIntOrNull()
+        val mi = m?.groupValues?.get(2)?.toIntOrNull()
+        if (!interval && (h == null || mi == null || h > 23 || mi > 59)) return null
+        val every = if (interval) (hours.toIntOrNull() ?: 0).coerceIn(1, 24) else 0
+        return routine.copy(
+            name = name.trim().ifBlank { "Rotina" }, prompt = prompt.trim(),
+            hour = h ?: routine.hour, minute = mi ?: routine.minute, everyHours = every,
+            days = days, onlyImportant = onlyImportant,
+        )
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(if (isNew) "Nova rotina" else "Editar rotina") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.verticalScroll(rememberScrollState())) {
+                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Nome") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = prompt, onValueChange = { prompt = it }, label = { Text("O que pedir") },
+                    minLines = 3, modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(selected = !interval, onClick = { interval = false }, label = { Text("A uma hora") })
+                    FilterChip(selected = interval, onClick = { interval = true }, label = { Text("De X em X horas") })
+                }
+                if (interval) {
+                    OutlinedTextField(
+                        value = hours, onValueChange = { hours = it.filter(Char::isDigit).take(2) }, label = { Text("De quantas em quantas horas") },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    OutlinedTextField(
+                        value = time, onValueChange = { time = it.take(5) }, label = { Text("Hora (HH:MM)") },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    DIAS.forEachIndexed { i, d ->
+                        val day = i + 1
+                        FilterChip(
+                            selected = day in days,
+                            onClick = { days = if (day in days) days - day else days + day },
+                            label = { Text(d) },
+                        )
+                    }
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Só avisar se for importante", style = MaterialTheme.typography.bodyMedium)
+                        Text("Se a resposta for «OK», não aparece notificação.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Switch(checked = onlyImportant, onCheckedChange = { onlyImportant = it })
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedButton(enabled = !testing && prompt.isNotBlank(), onClick = {
+                        val r = build() ?: return@OutlinedButton
+                        testing = true
+                        testMsg = null
+                        scope.launch {
+                            testMsg = runCatching { vm.runRoutine(r) }.fold({ it }, { "Falhou: ${it.message}" })
+                            testing = false
+                        }
+                    }) { Text(if (testing) "A correr…" else "Experimentar agora") }
+                    if (testing) { Spacer(Modifier.width(10.dp)); CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
+                }
+                testMsg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary) }
+                if (!isNew) TextButton(onClick = onDelete) { Text("Apagar rotina", color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = prompt.isNotBlank() && build() != null, onClick = { build()?.let(onSave) }) { Text("Guardar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )

@@ -32,11 +32,18 @@ class ChatLocalApp : Application() {
                 description = "Avisa quando uma resposta termina com a app em segundo plano"
             }
         )
+        nm.createNotificationChannel(
+            NotificationChannel(CH_ROUTINE, "Rotinas", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                description = "Resultados das rotinas automáticas (resumo da manhã, alertas do carro…)"
+            }
+        )
+        runCatching { Routines.scheduleAll(this) }
     }
 
     companion object {
         const val CH_WORK = "a_gerar"
         const val CH_DONE = "prontas"
+        const val CH_ROUTINE = "rotinas"
         private const val DONE_ID = 2
 
         /** Verdadeiro quando a app esta visivel no ecra. */
@@ -63,6 +70,22 @@ class ChatLocalApp : Application() {
                 .setAutoCancel(true)
                 .build()
             runCatching { NotificationManagerCompat.from(ctx).notify(DONE_ID, n) }
+        }
+
+        /** Notificacao de uma rotina (aparece sempre). */
+        fun notifyRoutine(ctx: Context, id: Int, title: String, text: String) {
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+            ) return
+            val n = NotificationCompat.Builder(ctx, CH_ROUTINE)
+                .setSmallIcon(R.drawable.ic_stat_chat)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                .setContentIntent(openAppIntent(ctx))
+                .setAutoCancel(true)
+                .build()
+            runCatching { NotificationManagerCompat.from(ctx).notify(1000 + (id and 0xFFFF), n) }
         }
     }
 }
