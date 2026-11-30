@@ -435,6 +435,9 @@ try {
 $launcher = Join-Path $webDir 'Iniciar-IA.cmd'
 $regDir = Join-Path $HOME 'IA-Local-registos'
 New-Item -ItemType Directory -Force $regDir | Out-Null
+# O Open WebUI recente cria uma pasta temporaria em "/tmp" (no Windows: C:\tmp); sem ela nao arranca
+$tmpDrive = (Split-Path -Qualifier $HOME) + '\tmp'
+if (-not (Test-Path $tmpDrive)) { New-Item -ItemType Directory -Force $tmpDrive | Out-Null; Ok "Pasta $tmpDrive criada (o Open WebUI precisa dela)" }
 
 # Cada servico tem o seu .cmd, que guarda tudo o que o servico escreve num registo (IA-Local-registos\<id>.log)
 function Novo-ServicoCmd($id, $nome, $pasta, $comando, $ambiente = '') {
@@ -453,6 +456,7 @@ echo ===== %date% %time% a arrancar: $nome =====>> "%LOG%"
 echo $nome a correr. Nao feches esta janela.
 echo Registo: %LOG%
 cd /d "$pasta"
+if not exist "\tmp" mkdir "\tmp"
 $comando >> "%LOG%" 2>&1
 echo ===== %date% %time% $nome parou (codigo %errorlevel%) =====>> "%LOG%"
 "@
@@ -618,7 +622,7 @@ while (((Get-Date) - $inicio).TotalMinutes -lt 15) {
   Start-Sleep -Seconds 5
   $seg = [int]((Get-Date) - $inicio).TotalSeconds
   $l = ''
-  if (Test-Path $logWeb) { $l = (Get-Content $logWeb -Tail 6 -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | Select-Object -Last 1) }
+  if (Test-Path $logWeb) { $l = (Get-Content $logWeb -Tail 6 -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | Select-Object -Last 1) }
   if ($l -and $l -ne $ultimaLinha) { $ultimaLinha = $l; Write-Host ("  [{0,4}s] {1}" -f $seg, ($l.Substring(0, [Math]::Min(150, $l.Length)))) -ForegroundColor DarkGray }
   elseif ($seg % 30 -lt 5) { Write-Host ("  [{0,4}s] ainda a arrancar..." -f $seg) -ForegroundColor DarkGray }
   if ($l -match 'parou \(codigo') { break }
@@ -626,7 +630,7 @@ while (((Get-Date) - $inicio).TotalMinutes -lt 15) {
 $apiKey = ''
 if (-not $owOk) {
   Aviso "O Open WebUI nao arrancou. Ultimas linhas do registo ($logWeb):"
-  if (Test-Path $logWeb) { Get-Content $logWeb -Tail 30 | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow } }
+  if (Test-Path $logWeb) { Get-Content $logWeb -Tail 30 -Encoding UTF8 | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow } }
   Aviso "Corre 'Diagnostico IA Local' no ambiente de trabalho e envia o zip ao Claude."
 } else {
   Ok "Open WebUI a correr"
