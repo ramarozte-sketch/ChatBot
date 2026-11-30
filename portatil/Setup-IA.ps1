@@ -540,6 +540,22 @@ Start-Process explorer.exe "/select,`"$zip`""
 Escrever-Utf8 $diag $diagTxt
 Ok "Diagnostico criado"
 
+# Painel (janela com o estado dos servicos, ligar/desligar e abrir o chat)
+$painel = Join-Path $webDir 'Painel-IA.ps1'
+$painelLocal = Join-Path $aqui 'Painel-IA.ps1'
+if (Descarregar "$repoRaw/Painel-IA.ps1" "$painel.novo") { Move-Item "$painel.novo" $painel -Force }
+elseif (Test-Path $painelLocal) { Remove-Item "$painel.novo" -ErrorAction SilentlyContinue; Copy-Item $painelLocal $painel -Force }
+if (Test-Path $painel) {
+  $pl = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Painel IA Local.lnk'))
+  $pl.TargetPath = 'powershell.exe'
+  $pl.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$painel`""
+  $pl.WorkingDirectory = $webDir
+  if (Test-Path $ollamaApp) { $pl.IconLocation = "$ollamaApp,0" }
+  $pl.Description = 'Estado dos servicos da IA local, ligar/desligar e abrir o chat'
+  $pl.Save()
+  Ok "Atalho 'Painel IA Local' no ambiente de trabalho"
+}
+
 # Como reiniciar cada servico (painel de estado da app e ferramenta pc_reiniciar_servico)
 if ($okConectores) {
   try {

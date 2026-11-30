@@ -1,0 +1,297 @@
+﻿# Painel da IA Local: estado dos servicos, ligar/desligar e acesso ao chat.
+# Abre com o atalho "Painel IA Local" no ambiente de trabalho.
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
+
+$ErrorActionPreference = 'SilentlyContinue'
+$webDir = Join-Path $HOME 'open-webui'
+$regDir = Join-Path $HOME 'IA-Local-registos'
+$ollamaApp = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
+$ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
+
+$servicos = [ordered]@{
+  ollama     = @{ nome = 'Modelos de texto'; sub = 'Ollama · qwen3.6 e qwen3.5'; porta = 11434; log = (Join-Path $env:LOCALAPPDATA 'Ollama\server.log') }
+  openwebui  = @{ nome = 'Chat'; sub = 'Open WebUI · porta 8080'; porta = 8080; cmd = (Join-Path $webDir 'Iniciar-openwebui.cmd'); log = (Join-Path $regDir 'openwebui.log') }
+  comfyui    = @{ nome = 'Imagens'; sub = 'ComfyUI · porta 8188'; porta = 8188; cmd = (Join-Path $webDir 'Iniciar-comfyui.cmd'); log = (Join-Path $regDir 'comfyui.log') }
+  conectores = @{ nome = 'Conectores e voz'; sub = 'Tesla, casa, GitHub, ficheiros · porta 8765'; porta = 8765; cmd = (Join-Path $webDir 'Iniciar-conectores.cmd'); log = (Join-Path $regDir 'conectores.log') }
+  funnel     = @{ nome = 'Acesso de fora'; sub = 'Tailscale Funnel · Cockpit e telemóvel fora de casa'; porta = 0 }
+}
+$arranque = @{}   # servico -> hora a que foi ligado (para mostrar "a arrancar")
+
+# ---------------------------------------------------------------- Interface
+$cards = ''
+foreach ($k in $servicos.Keys) {
+  $s = $servicos[$k]
+  $cards += @"
+  <Border Style="{StaticResource Card}">
+    <Grid>
+      <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <Grid Width="14" Height="14" Margin="2,0,16,0" VerticalAlignment="Center">
+        <Ellipse x:Name="halo_$k" Width="14" Height="14" Fill="#33888888"/>
+        <Ellipse x:Name="dot_$k" Width="8" Height="8" Fill="#888888"/>
+      </Grid>
+      <StackPanel Grid.Column="1" VerticalAlignment="Center">
+        <TextBlock Text="$($s.nome)" FontSize="15" FontWeight="SemiBold" Foreground="{StaticResource Fg}"/>
+        <TextBlock Text="$($s.sub)" FontSize="12" Foreground="{StaticResource Mut}" Margin="0,2,0,0"/>
+        <TextBlock x:Name="st_$k" Text="A verificar…" FontSize="12" Foreground="{StaticResource Mut}" Margin="0,4,0,0"/>
+      </StackPanel>
+      <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
+        <Button x:Name="log_$k" Content="Registo" Style="{StaticResource Ghost}" Margin="0,0,6,0"/>
+        <Button x:Name="tg_$k" Content="Ligar" Style="{StaticResource Toggle}" Width="92"/>
+      </StackPanel>
+    </Grid>
+  </Border>
+"@
+}
+
+[xml]$xaml = @"
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="IA Local" Width="640" Height="860" MinWidth="560" MinHeight="600"
+        WindowStartupLocation="CenterScreen" Background="#161514" FontFamily="Segoe UI Variable Display, Segoe UI">
+  <Window.Resources>
+    <SolidColorBrush x:Key="Fg" Color="#F3F1EA"/>
+    <SolidColorBrush x:Key="Mut" Color="#A19E95"/>
+    <SolidColorBrush x:Key="Acc" Color="#D97757"/>
+    <Style x:Key="Card" TargetType="Border">
+      <Setter Property="Background" Value="#22211F"/>
+      <Setter Property="BorderBrush" Value="#2F2D2A"/>
+      <Setter Property="BorderThickness" Value="1"/>
+      <Setter Property="CornerRadius" Value="14"/>
+      <Setter Property="Padding" Value="18,14"/>
+      <Setter Property="Margin" Value="0,0,0,10"/>
+    </Style>
+    <Style x:Key="Base" TargetType="Button">
+      <Setter Property="Foreground" Value="#F3F1EA"/>
+      <Setter Property="FontSize" Value="13"/>
+      <Setter Property="FontWeight" Value="SemiBold"/>
+      <Setter Property="Cursor" Value="Hand"/>
+      <Setter Property="Padding" Value="14,8"/>
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="b" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}"
+                    BorderThickness="{TemplateBinding BorderThickness}" CornerRadius="10" Padding="{TemplateBinding Padding}">
+              <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.85"/></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Opacity" Value="0.7"/></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="b" Property="Opacity" Value="0.4"/></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <Style x:Key="Primary" TargetType="Button" BasedOn="{StaticResource Base}">
+      <Setter Property="Background" Value="#D97757"/><Setter Property="BorderThickness" Value="0"/>
+    </Style>
+    <Style x:Key="Toggle" TargetType="Button" BasedOn="{StaticResource Base}">
+      <Setter Property="Background" Value="#2E2C29"/><Setter Property="BorderBrush" Value="#3A3834"/><Setter Property="BorderThickness" Value="1"/>
+    </Style>
+    <Style x:Key="Ghost" TargetType="Button" BasedOn="{StaticResource Base}">
+      <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
+      <Setter Property="Foreground" Value="#A19E95"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="Padding" Value="10,8"/>
+    </Style>
+  </Window.Resources>
+  <ScrollViewer VerticalScrollBarVisibility="Auto">
+    <StackPanel Margin="28,26,28,24">
+      <Grid Margin="0,0,0,18">
+        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+        <StackPanel>
+          <TextBlock Text="IA Local" FontSize="30" FontFamily="Georgia" Foreground="{StaticResource Fg}"/>
+          <TextBlock x:Name="resumo" Text="A verificar os serviços…" FontSize="13" Foreground="{StaticResource Mut}" Margin="0,4,0,0"/>
+        </StackPanel>
+        <Button x:Name="abrir" Grid.Column="1" Content="Abrir o chat  ↗" Style="{StaticResource Primary}" Padding="18,11" VerticalAlignment="Center"/>
+      </Grid>
+
+      <Border Style="{StaticResource Card}" Padding="18,16">
+        <Grid>
+          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+          <StackPanel>
+            <TextBlock Text="PLACA GRÁFICA" FontSize="10" Foreground="{StaticResource Mut}"/>
+            <TextBlock x:Name="gpu" Text="—" FontSize="20" Foreground="{StaticResource Fg}" Margin="0,4,0,0"/>
+            <TextBlock x:Name="gpu2" Text="" FontSize="11" Foreground="{StaticResource Mut}"/>
+            <Border Height="4" CornerRadius="2" Background="#33302C" Margin="0,8,16,0">
+              <Border x:Name="vram" Height="4" CornerRadius="2" Background="#D97757" HorizontalAlignment="Left" Width="0"/>
+            </Border>
+          </StackPanel>
+          <StackPanel Grid.Column="1">
+            <TextBlock Text="MEMÓRIA E CPU" FontSize="10" Foreground="{StaticResource Mut}"/>
+            <TextBlock x:Name="ram" Text="—" FontSize="20" Foreground="{StaticResource Fg}" Margin="0,4,0,0"/>
+            <TextBlock x:Name="cpu" Text="" FontSize="11" Foreground="{StaticResource Mut}"/>
+          </StackPanel>
+          <StackPanel Grid.Column="2">
+            <TextBlock Text="MODELO CARREGADO" FontSize="10" Foreground="{StaticResource Mut}"/>
+            <TextBlock x:Name="modelo" Text="nenhum" FontSize="14" Foreground="{StaticResource Fg}" Margin="0,6,0,0" TextWrapping="Wrap"/>
+            <TextBlock x:Name="energia" Text="" FontSize="11" Foreground="{StaticResource Mut}" Margin="0,4,0,0"/>
+          </StackPanel>
+        </Grid>
+      </Border>
+
+      <TextBlock Text="SERVIÇOS" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,14,0,8"/>
+      $cards
+
+      <TextBlock Text="AÇÕES" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,14,0,8"/>
+      <WrapPanel>
+        <Button x:Name="ligarTudo" Content="Ligar tudo" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
+        <Button x:Name="desligarTudo" Content="Desligar tudo" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
+        <Button x:Name="libertar" Content="Libertar a placa gráfica" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
+        <Button x:Name="qr" Content="Código QR do telemóvel" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
+        <Button x:Name="registos" Content="Pasta de registos" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
+        <Button x:Name="diag" Content="Diagnóstico" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
+      </WrapPanel>
+      <TextBlock x:Name="msg" Text="" FontSize="12" Foreground="{StaticResource Acc}" Margin="4,8,0,0" TextWrapping="Wrap"/>
+      <TextBlock x:Name="enderecos" Text="" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,14,0,0" TextWrapping="Wrap"/>
+    </StackPanel>
+  </ScrollViewer>
+</Window>
+"@
+
+$win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+function E($n) { $win.FindName($n) }
+
+# ---------------------------------------------------------------- Acoes
+function Mensagem($t) { (E 'msg').Text = $t }
+
+function A-Escutar($porta) {
+  $c = New-Object Net.Sockets.TcpClient
+  try { $iar = $c.BeginConnect('127.0.0.1', $porta, $null, $null); $ok = $iar.AsyncWaitHandle.WaitOne(150) -and $c.Connected; return $ok }
+  catch { return $false } finally { $c.Close() }
+}
+
+function Parar-Porta($porta) {
+  Get-NetTCPConnection -LocalPort $porta -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+}
+
+function Funnel-Ativo {
+  if (-not (Test-Path $ts)) { return $false }
+  return ((& $ts funnel status 2>$null | Out-String) -match 'https://')
+}
+
+function Ligar($k) {
+  $arranque[$k] = Get-Date
+  switch ($k) {
+    'ollama' { if (Test-Path $ollamaApp) { Start-Process $ollamaApp } }
+    'funnel' {
+      if (-not (Test-Path $ts)) { Mensagem 'O Tailscale não está instalado.'; return }
+      Start-Process $ts -ArgumentList 'funnel', '--bg', '8080' -WindowStyle Hidden -Wait
+      Start-Process $ts -ArgumentList 'funnel', '--bg', '--set-path', '/mcp', 'http://127.0.0.1:8765/mcp' -WindowStyle Hidden -Wait
+      Start-Process $ts -ArgumentList 'funnel', '--bg', '--set-path', '/tts', 'http://127.0.0.1:8765/tts' -WindowStyle Hidden -Wait
+      Start-Process $ts -ArgumentList 'funnel', '--bg', '--set-path', '/estado', 'http://127.0.0.1:8765/estado' -WindowStyle Hidden -Wait
+    }
+    default {
+      $c = $servicos[$k].cmd
+      if (Test-Path $c) { Start-Process 'cmd.exe' -ArgumentList '/c', "`"$c`"" -WindowStyle Minimized }
+      else { Mensagem "Falta $c — corre 'Reparar IA Local'."; return }
+    }
+  }
+  Mensagem "$($servicos[$k].nome): a ligar…"
+}
+
+function Desligar($k) {
+  $arranque.Remove($k)
+  switch ($k) {
+    'ollama' { Stop-Process -Name 'ollama app' -Force; Stop-Process -Name 'ollama' -Force }
+    'funnel' { if (Test-Path $ts) { Start-Process $ts -ArgumentList 'funnel', 'reset' -WindowStyle Hidden -Wait } }
+    default { Parar-Porta $servicos[$k].porta }
+  }
+  Mensagem "$($servicos[$k].nome): desligado."
+}
+
+function Ativo($k) {
+  if ($k -eq 'funnel') { return $script:funnelAtivo }
+  return (A-Escutar $servicos[$k].porta)
+}
+
+# ---------------------------------------------------------------- Atualizacao
+$verde = [Windows.Media.BrushConverter]::new().ConvertFrom('#4CAF7A')
+$ambar = [Windows.Media.BrushConverter]::new().ConvertFrom('#E0A84F')
+$cinza = [Windows.Media.BrushConverter]::new().ConvertFrom('#77736B')
+$script:funnelAtivo = $false
+$script:ciclo = 0
+
+function Atualizar {
+  $script:ciclo++
+  if ($script:ciclo % 5 -eq 1) { $script:funnelAtivo = Funnel-Ativo }
+  $ligados = 0
+  foreach ($k in $servicos.Keys) {
+    $on = Ativo $k
+    $aArrancar = (-not $on) -and $arranque.ContainsKey($k) -and (((Get-Date) - $arranque[$k]).TotalMinutes -lt 5)
+    $cor = if ($on) { $verde } elseif ($aArrancar) { $ambar } else { $cinza }
+    (E "dot_$k").Fill = $cor
+    $h = $cor.Clone(); $h.Opacity = 0.25; (E "halo_$k").Fill = $h
+    (E "st_$k").Text = if ($on) { 'A funcionar' } elseif ($aArrancar) { 'A arrancar…' } else { 'Desligado' }
+    (E "tg_$k").Content = if ($on -or $aArrancar) { 'Desligar' } else { 'Ligar' }
+    if ($on) { $ligados++; $arranque.Remove($k) }
+  }
+  (E 'resumo').Text = if ($ligados -eq $servicos.Count) { 'Tudo a funcionar' } else { "$ligados de $($servicos.Count) serviços ligados" }
+  (E 'abrir').IsEnabled = (A-Escutar 8080)
+
+  if ($script:ciclo % 2 -eq 1) {
+    $g = & nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+    if ($g) {
+      $p = $g.Split(',') | ForEach-Object { $_.Trim() }
+      (E 'gpu').Text = "$($p[1]) %"
+      (E 'gpu2').Text = "$([math]::Round([double]$p[2]/1024,1)) / $([math]::Round([double]$p[3]/1024,1)) GB · $($p[4]) °C"
+      $largura = ((E 'vram').Parent.ActualWidth)
+      if ($largura -gt 0) { (E 'vram').Width = $largura * [double]$p[2] / [double]$p[3] }
+    }
+    $os = Get-CimInstance Win32_OperatingSystem
+    if ($os) {
+      $usada = ($os.TotalVisibleMemorySize - $os.FreePhysicalMemory) / 1MB
+      (E 'ram').Text = "$([math]::Round($usada,1)) / $([math]::Round($os.TotalVisibleMemorySize/1MB,0)) GB"
+    }
+    $cpu = (Get-CimInstance Win32_Processor | Measure-Object -Property LoadPercentage -Average).Average
+    (E 'cpu').Text = "CPU $([math]::Round($cpu)) %"
+    try {
+      $ps = Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 1
+      $nomes = @($ps.models | ForEach-Object { $_.name })
+      (E 'modelo').Text = if ($nomes.Count) { $nomes -join "`n" } else { 'nenhum' }
+    } catch { (E 'modelo').Text = '—' }
+    $bat = Get-CimInstance Win32_Battery | Select-Object -First 1
+    if ($bat) { (E 'energia').Text = "Bateria $($bat.EstimatedChargeRemaining) %" + $(if ($bat.BatteryStatus -eq 2) { ' · à corrente' } else { ' · sem corrente' }) }
+  }
+}
+
+# ---------------------------------------------------------------- Ligacoes dos botoes
+foreach ($k in $servicos.Keys) {
+  (E "tg_$k").Add_Click({ param($s, $e) $id = $s.Name.Substring(3); if ((E "tg_$id").Content -eq 'Ligar') { Ligar $id } else { Desligar $id }; Atualizar })
+  (E "log_$k").Add_Click({ param($s, $e) $id = $s.Name.Substring(4)
+    if ($id -eq 'funnel') { Start-Process 'powershell' -ArgumentList '-NoExit', '-Command', "& '$ts' funnel status" }
+    elseif (Test-Path $servicos[$id].log) { Start-Process 'notepad.exe' $servicos[$id].log }
+    else { Mensagem 'Ainda não há registo deste serviço.' } })
+}
+(E 'abrir').Add_Click({ Start-Process 'http://localhost:8080' })
+(E 'ligarTudo').Add_Click({ foreach ($k in $servicos.Keys) { if (-not (Ativo $k)) { Ligar $k } }; Mensagem 'A ligar tudo… o chat demora 1-2 minutos.'; Atualizar })
+(E 'desligarTudo').Add_Click({
+  $r = [Windows.MessageBox]::Show('Desligar o chat, as imagens, os conectores e o acesso de fora?', 'IA Local', 'YesNo', 'Question')
+  if ($r -eq 'Yes') { foreach ($k in @('funnel', 'openwebui', 'comfyui', 'conectores', 'ollama')) { Desligar $k }; Mensagem 'Tudo desligado.'; Atualizar }
+})
+(E 'libertar').Add_Click({
+  try { (Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 2).models | ForEach-Object {
+      Invoke-RestMethod 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body (@{ model = $_.name; keep_alive = 0 } | ConvertTo-Json) -TimeoutSec 20 | Out-Null } } catch { }
+  try { Invoke-RestMethod 'http://127.0.0.1:8188/free' -Method Post -ContentType 'application/json' -Body '{"unload_models":true,"free_memory":true}' -TimeoutSec 5 | Out-Null } catch { }
+  Mensagem 'Memória da placa gráfica libertada.'; Atualizar
+})
+(E 'qr').Add_Click({ $q = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Ligar telemovel.png'; if (Test-Path $q) { Start-Process $q } else { Mensagem 'Ainda não há código QR: corre o instalador.' } })
+(E 'registos').Add_Click({ New-Item -ItemType Directory -Force $regDir | Out-Null; Start-Process explorer.exe $regDir })
+(E 'diag').Add_Click({ $d = Join-Path $webDir 'Diagnostico-IA.ps1'; if (Test-Path $d) { Start-Process powershell -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$d`"" } })
+
+# Enderecos (casa, Tailscale, publico)
+try {
+  $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'Tailscale' } | Select-Object -First 1).IPv4Address.IPAddress
+  $linhas = @("Casa: http://$($ip):8080")
+  if (Test-Path $ts) {
+    $st = (& $ts status --json 2>$null | Out-String) | ConvertFrom-Json
+    if ($st.Self.TailscaleIPs) { $linhas += "Tailscale: http://$($st.Self.TailscaleIPs[0]):8080" }
+    if ($st.Self.DNSName) { $linhas += "Público (Funnel): https://$($st.Self.DNSName.TrimEnd('.'))" }
+  }
+  (E 'enderecos').Text = $linhas -join '   ·   '
+} catch { }
+
+$timer = New-Object Windows.Threading.DispatcherTimer
+$timer.Interval = [TimeSpan]::FromSeconds(3)
+$timer.Add_Tick({ Atualizar })
+$win.Add_ContentRendered({ Atualizar; $timer.Start() })
+$win.Add_Closed({ $timer.Stop() })
+[void]$win.ShowDialog()
