@@ -711,7 +711,7 @@ private fun EmptyState(
                 }
             }
             st.modelsError != null -> InfoCard(
-                "Não consegui ligar ao servidor: ${st.modelsError}\n\nConfirma que o portátil está ligado, no mesmo Wi-Fi, e que o \"IA Local\" está a correr.",
+                "Não consegui ligar ao portátil:\n${st.modelsError}\n\nConfirma que o portátil está ligado e com o \"IA Local\" a correr. Se correste o instalador, usa \"Reparar IA Local\" no portátil. Fora de casa, ativa o Tailscale no telemóvel.",
                 "Tentar de novo", onRetry,
             )
             else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {

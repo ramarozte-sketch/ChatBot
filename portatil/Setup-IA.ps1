@@ -78,6 +78,17 @@ Ok "winget disponivel"
 if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
   $gpu = (& nvidia-smi --query-gpu=name,memory.total,driver_version --format=csv,noheader) -join '; '
   Ok "GPU: $gpu"
+  # O PyTorch com CUDA 13 (mais rapido na RTX 50xx) precisa do driver 580 ou mais recente
+  $drv = 0.0
+  try { $drv = [double]((& nvidia-smi --query-gpu=driver_version --format=csv,noheader | Select-Object -First 1).Trim().Split('.')[0..1] -join '.') } catch { }
+  if ($drv -gt 0 -and $drv -lt 580) {
+    Aviso "Driver NVIDIA $drv e antigo (as imagens ficam lentas). A tentar atualizar..."
+    if (Get-Command winget -ErrorAction SilentlyContinue) {
+      & winget upgrade --id Nvidia.GeForceExperience --silent --accept-package-agreements --accept-source-agreements 2>$null | Out-Null
+    }
+    Aviso "Se continuar antigo: abre o Lenovo Vantage (ou a NVIDIA App) > Atualizacoes > Driver da grafica, e volta a correr este instalador."
+    try { Start-Process 'https://www.nvidia.com/pt-br/drivers/' } catch { }
+  }
 } else {
   Aviso "Driver NVIDIA nao detetado. Atualiza pelo Lenovo Vantage ou app NVIDIA, senao a IA fica muito lenta."
 }
@@ -152,7 +163,9 @@ if (-not $SemConectores) {
 }
 $permitirExecutar = $true
 if (-not $SemConectores) {
-  $permitirExecutar = PerguntarSimNao "Permitir que a IA execute comandos e programas no portatil (pede sempre a tua confirmacao)?" $true
+  $padraoExec = $true
+  if ($conAtual -and $conAtual.PSObject.Properties['permitir_executar']) { $padraoExec = [bool]$conAtual.permitir_executar }
+  $permitirExecutar = PerguntarSimNao "Permitir que a IA execute comandos e programas no portatil (pede sempre a tua confirmacao)?" $padraoExec
 }
 $querFunnel = $false
 if (-not $SemTailscale) {
@@ -163,6 +176,17 @@ $tampaFechada = PerguntarSimNao "Continuar a funcionar com a tampa fechada (so l
 Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
 
 # ---------------------------------------------------------------
+Titulo "A preparar a atualizacao"
+# Se a IA ja estiver a correr, para o chat, as imagens e os conectores (os ficheiros ficam bloqueados enquanto correm).
+# No fim do instalador volta tudo a arrancar.
+$parados = 0
+foreach ($porta in 8080, 8188, 8765) {
+  Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
+    try { Stop-Process -Id $_.OwningProcess -Force -ErrorAction Stop; $parados++ } catch { }
+  }
+}
+if ($parados -gt 0) { Ok "Servicos parados para atualizar (voltam a arrancar no fim)"; Start-Sleep -Seconds 3 } else { Ok "Nada a correr" }
+
 Titulo "2/9  Ollama"
 if (-not (Instalar-Winget 'Ollama.Ollama' 'Ollama')) { Falha "Sem o Ollama nao e possivel continuar." }
 Atualizar-Path
@@ -297,8 +321,11 @@ if ($SemConectores) {
   New-Item -ItemType Directory -Force $conDir | Out-Null
   $srvLocal = Join-Path $aqui 'conectores\server.py'
   $srvDest = Join-Path $conDir 'server.py'
-  if (Test-Path $srvLocal) { Copy-Item $srvLocal $srvDest -Force; Ok "server.py copiado" }
-  elseif (Descarregar "$repoRaw/conectores/server.py" $srvDest) { Ok "server.py descarregado do GitHub" }
+  # Primeiro a versao mais recente do GitHub; se nao houver internet, a que vem com o instalador
+  $srvTmp = "$srvDest.novo"
+  Remove-Item $srvTmp -ErrorAction SilentlyContinue
+  if (Descarregar "$repoRaw/conectores/server.py" $srvTmp) { Move-Item $srvTmp $srvDest -Force; Ok "server.py atualizado do GitHub" }
+  elseif (Test-Path $srvLocal) { Remove-Item $srvTmp -ErrorAction SilentlyContinue; Copy-Item $srvLocal $srvDest -Force; Ok "server.py copiado" }
   else { Aviso "Nao encontrei o server.py (poe a pasta 'conectores' ao lado deste script)." }
 
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
@@ -382,11 +409,11 @@ if ($okImagens) { $portas += 8188 }
 if ($okConectores) { $portas += 8765 }
 $lista = ($portas -join ',')
 $fw = @"
-Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' -and `$_.IPv4Connectivity -eq 'Internet' } | Set-NetConnectionProfile -NetworkCategory Private
+Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' -and `$_.InterfaceAlias -notmatch 'Tailscale' } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName 'IA Local (Open WebUI)' -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -ErrorAction SilentlyContinue
 Remove-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -Direction Inbound -Protocol TCP -LocalPort $lista -Action Allow -Profile Private | Out-Null
+New-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
 New-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress 100.64.0.0/10 -Action Allow -Profile Any | Out-Null
 # Acordar pela rede (Wake-on-LAN): liga a opcao nas placas de rede, se existir
 Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
@@ -684,6 +711,43 @@ if (Test-Path $qrPng) {
   Start-Process $qrPng
 } else { Aviso "Nao consegui gerar o QR. Os dados estao em 'IA Local - dados.txt' no ambiente de trabalho." }
 Remove-Item $qrTmp -ErrorAction SilentlyContinue
+
+# ---------------------------------------------------------------
+Titulo "Verificacao final"
+# Copia o instalador para poder ser usado como "Reparar" mais tarde
+try {
+  $repDir = Join-Path $HOME 'IA-Local-instalador'
+  New-Item -ItemType Directory -Force (Join-Path $repDir 'conectores') | Out-Null
+  if ($PSCommandPath -and ((Split-Path $PSCommandPath) -ne $repDir)) {
+    Copy-Item $PSCommandPath (Join-Path $repDir 'Setup-IA.ps1') -Force
+    $srvOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\server.py'
+    if (Test-Path $srvOrig) { Copy-Item $srvOrig (Join-Path $repDir 'conectores\server.py') -Force }
+  }
+  $rep = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Reparar IA Local.lnk'))
+  $rep.TargetPath = 'powershell.exe'
+  $rep.Arguments = "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $repDir 'Setup-IA.ps1')`" -SemPerguntas"
+  $rep.WorkingDirectory = $repDir
+  $rep.Description = 'Volta a verificar e corrigir a IA local (nao apaga nada)'
+  $rep.Save()
+  Ok "Atalho 'Reparar IA Local' no ambiente de trabalho (corre isto se algo deixar de funcionar)"
+} catch { }
+
+$problemas = 0
+function Testar($nome, $url) {
+  try { Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 8 | Out-Null; Ok "$nome responde"; return $true }
+  catch {
+    if ($_.Exception.Response) { Ok "$nome responde"; return $true }
+    Aviso "$nome NAO responde ($url)"; $script:problemas++; return $false
+  }
+}
+Testar "Chat (Open WebUI)" "http://127.0.0.1:8080/health" | Out-Null
+if ($ip) { Testar "Chat pela rede de casa" "http://$($ip):8080/health" | Out-Null }
+if ($okImagens) { Testar "Imagens (ComfyUI)" "http://127.0.0.1:8188/system_stats" | Out-Null }
+if ($okConectores) { Testar "Conectores" "http://127.0.0.1:8765/estado" | Out-Null }
+$pub = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' -and $_.InterfaceAlias -notmatch 'Tailscale' }
+if ($pub) { Aviso "A rede '$($pub[0].Name)' esta como Publica. Volta a correr e aceita o pedido de administrador."; $problemas++ }
+if ($problemas -eq 0) { Ok "Tudo a funcionar" }
+else { Aviso "Ha $problemas problema(s). Espera 1-2 minutos (o arranque e lento a primeira vez) e corre 'Reparar IA Local'." }
 
 # ---------------------------------------------------------------
 Titulo "Concluido"

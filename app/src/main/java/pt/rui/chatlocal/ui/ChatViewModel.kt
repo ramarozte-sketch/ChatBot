@@ -34,6 +34,7 @@ import pt.rui.chatlocal.GenerationService
 import pt.rui.chatlocal.Routines
 import pt.rui.chatlocal.data.Routine
 import pt.rui.chatlocal.net.LaptopClient
+import pt.rui.chatlocal.net.LanScan
 import pt.rui.chatlocal.net.WakeOnLan
 import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
@@ -190,6 +191,7 @@ class ChatViewModel(private val app: Application) {
         val s = _ui.value.settings
         val candidates = listOf(s.baseUrl to "Casa", s.remoteUrl to "Fora").filter { it.first.isNotBlank() }
         var lastError: Exception? = null
+        val errors = mutableListOf<String>()
         for ((url, label) in candidates) {
             val ep = Endpoint.local(s, url)
             try {
@@ -201,11 +203,41 @@ class ChatViewModel(private val app: Application) {
                 throw e
             } catch (e: Exception) {
                 lastError = e
+                errors += "$label (${Uri.parse(Endpoint.normalize(url)).host}): " + shortError(e)
+            }
+        }
+        // O endereco de casa pode ter mudado (cabo/Wi-Fi, router): procura o portatil na rede
+        if (s.baseUrl.isNotBlank() && System.currentTimeMillis() - lastScan > 120_000) {
+            lastScan = System.currentTimeMillis()
+            _ui.update { it.copy(status = "A procurar o portátil na rede de casa…") }
+            val found = runCatching { LanScan.find(app) }.getOrNull()
+            _ui.update { it.copy(status = null) }
+            if (found != null && Endpoint.normalize(found) != Endpoint.normalize(s.baseUrl)) {
+                val ep = Endpoint.local(s, found)
+                val list = runCatching { api.listModels(ep, fast = true) }.getOrNull()
+                if (list != null) {
+                    val n = _ui.value.settings.copy(baseUrl = found)
+                    store.saveSettings(n)
+                    activeBase = found
+                    toolsCacheKey = ""
+                    _ui.update { it.copy(settings = n, connection = if (n.remoteUrl.isNotBlank()) "Casa" else null) }
+                    toast("Encontrei o portátil num endereço novo: $found (guardado)")
+                    return ep to list
+                }
             }
         }
         val err = lastError
-        if (err != null) _ui.update { it.copy(modelsError = err.message ?: err.toString(), connection = null) }
+        if (err != null) _ui.update { it.copy(modelsError = errors.joinToString("\n"), connection = null) }
         return null
+    }
+
+    private var lastScan = 0L
+
+    private fun shortError(e: Exception): String = when {
+        e is java.net.SocketTimeoutException || e.message.orEmpty().contains("after", true) -> "sem resposta"
+        e is ConnectException -> "ligação recusada"
+        e is UnknownHostException -> "endereço desconhecido"
+        else -> e.message ?: e.toString()
     }
 
     fun refreshModels() {
