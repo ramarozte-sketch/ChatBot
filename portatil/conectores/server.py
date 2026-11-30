@@ -850,6 +850,249 @@ load();setInterval(load,15000);
 
 
 # ======================================================================
+# Indice dos projetos (pesquisa por significado nos ficheiros das apps)
+# ======================================================================
+import hashlib
+import re as _re
+import sqlite3
+
+INDICE = PASTA / "indice-projetos.sqlite"
+EMB_MODELO = "nomic-embed-text"
+EXTS = {".kt", ".kts", ".java", ".js", ".ts", ".tsx", ".jsx", ".html", ".css", ".json", ".xml", ".md", ".py",
+        ".yml", ".yaml", ".gradle", ".txt", ".ps1", ".bat", ".cmd", ".sh", ".toml", ".properties", ".sql"}
+IGNORAR = {".git", "node_modules", "build", ".gradle", ".idea", "venv", ".venv", "dist", "out", "__pycache__",
+           "emu", "libav", "decoder", "musica", "sons", "voz", ".next", "coverage", "generated"}
+_indice_lock = threading.Lock()
+
+
+def _db() -> sqlite3.Connection:
+    c = sqlite3.connect(str(INDICE))
+    c.execute("CREATE TABLE IF NOT EXISTS ficheiros (caminho TEXT PRIMARY KEY, mtime REAL, projeto TEXT)")
+    c.execute("CREATE TABLE IF NOT EXISTS pedacos (caminho TEXT, projeto TEXT, ini INTEGER, fim INTEGER, texto TEXT, vec BLOB)")
+    c.execute("CREATE INDEX IF NOT EXISTS ix_p ON pedacos(caminho)")
+    return c
+
+
+def _embed(textos: list[str]) -> list[list[float]]:
+    out: list[list[float]] = []
+    for i in range(0, len(textos), 32):
+        r = httpx.post("http://127.0.0.1:11434/api/embed", json={"model": EMB_MODELO, "input": textos[i:i + 32]}, timeout=300)
+        if r.status_code == 404 or "not found" in r.text.lower():
+            raise RuntimeError(f"Falta o modelo {EMB_MODELO} no Ollama (corre 'ollama pull {EMB_MODELO}' ou 'Reparar IA Local').")
+        r.raise_for_status()
+        out.extend(r.json().get("embeddings") or [])
+    return out
+
+
+def _ficheiros_projetos(projeto: str = "") -> list[tuple[Path, str]]:
+    res = []
+    for raiz in _roots():
+        if not raiz.exists():
+            continue
+        for proj in sorted(p for p in raiz.iterdir() if p.is_dir() and p.name not in IGNORAR):
+            if projeto and proj.name.lower() != projeto.lower():
+                continue
+            for dirpath, dirs, files in os.walk(proj):
+                dirs[:] = [d for d in dirs if d not in IGNORAR and not d.startswith(".")]
+                for f in files:
+                    fp = Path(dirpath) / f
+                    if fp.suffix.lower() in EXTS:
+                        try:
+                            if fp.stat().st_size <= 8_000_000:
+                                res.append((fp, proj.name))
+                        except OSError:
+                            pass
+    return res
+
+
+def _pedacos(texto: str, janela: int = 60, passo: int = 50) -> list[tuple[int, int, str]]:
+    linhas = texto.splitlines()
+    out = []
+    for ini in range(0, max(1, len(linhas)), passo):
+        bloco = linhas[ini:ini + janela]
+        if not "".join(bloco).strip():
+            continue
+        out.append((ini + 1, ini + len(bloco), "\n".join(bloco)[:6000]))
+        if ini + janela >= len(linhas):
+            break
+    return out
+
+
+def indexar(projeto: str = "") -> str:
+    import numpy as np  # type: ignore
+    with _indice_lock:
+        db = _db()
+        atuais = _ficheiros_projetos(projeto)
+        vistos = set()
+        novos = 0
+        for fp, proj in atuais:
+            k = str(fp)
+            vistos.add(k)
+            mt = fp.stat().st_mtime
+            row = db.execute("SELECT mtime FROM ficheiros WHERE caminho=?", (k,)).fetchone()
+            if row and abs(row[0] - mt) < 0.5:
+                continue
+            try:
+                texto = fp.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            ped = _pedacos(texto)
+            raiz = next((r for r in _roots() if r in fp.parents), fp.parent)
+            rel = str(fp.relative_to(raiz))
+            vecs = _embed([f"search_document: {rel}\n{t}" for _, _, t in ped]) if ped else []
+            db.execute("DELETE FROM pedacos WHERE caminho=?", (k,))
+            for (ini, fim, t), v in zip(ped, vecs):
+                db.execute("INSERT INTO pedacos VALUES (?,?,?,?,?,?)",
+                           (k, proj, ini, fim, t, np.asarray(v, dtype=np.float32).tobytes()))
+            db.execute("INSERT OR REPLACE INTO ficheiros VALUES (?,?,?)", (k, mt, proj))
+            novos += 1
+            if novos % 20 == 0:
+                db.commit()
+        # Ficheiros apagados
+        q = "SELECT caminho FROM ficheiros" + (" WHERE lower(projeto)=lower(?)" if projeto else "")
+        for (k,) in db.execute(q, (projeto,) if projeto else ()).fetchall():
+            if k not in vistos:
+                db.execute("DELETE FROM pedacos WHERE caminho=?", (k,))
+                db.execute("DELETE FROM ficheiros WHERE caminho=?", (k,))
+        db.commit()
+        total = db.execute("SELECT COUNT(*) FROM ficheiros").fetchone()[0]
+        db.close()
+    return f"Indice atualizado: {novos} ficheiro(s) novo(s) ou alterado(s), {total} no total."
+
+
+def procurar(pergunta: str, projeto: str = "", resultados: int = 6) -> str:
+    import numpy as np  # type: ignore
+    indexar(projeto)  # rapido: so trata o que mudou
+    db = _db()
+    q = "SELECT caminho, projeto, ini, fim, texto, vec FROM pedacos" + (" WHERE lower(projeto)=lower(?)" if projeto else "")
+    rows = db.execute(q, (projeto,) if projeto else ()).fetchall()
+    db.close()
+    if not rows:
+        return "Nao ha ficheiros indexados" + (f" no projeto '{projeto}'" if projeto else "") + \
+            f". Projetos ficam em: {', '.join(str(r) for r in _roots())} (usa projetos_sincronizar_github para trazer um repositorio)."
+    qv = np.asarray(_embed([f"search_query: {pergunta}"])[0], dtype=np.float32)
+    m = np.stack([np.frombuffer(r[5], dtype=np.float32) for r in rows])
+    sims = (m @ qv) / (np.linalg.norm(m, axis=1) * (np.linalg.norm(qv) or 1) + 1e-9)
+    palavras = [w.lower() for w in _re.findall(r"[\w.]{4,}", pergunta)]
+    for i, r in enumerate(rows):
+        t = r[4].lower()
+        sims[i] += 0.04 * sum(1 for w in palavras if w in t)
+    top = np.argsort(-sims)[: max(1, min(15, int(resultados)))]
+    partes = []
+    for i in top:
+        c, proj, ini, fim, texto, _ = rows[int(i)]
+        partes.append(f"### {proj}: {c} (linhas {ini}-{fim})\n```\n{texto[:2500]}\n```")
+    return "\n\n".join(partes)
+
+
+def sincronizar_github(repositorio: str) -> str:
+    import shutil
+    import zipfile
+    dono = str(cfg().get("github_owner") or "")
+    nome = repositorio.strip().strip("/")
+    if "/" not in nome:
+        if not dono:
+            dono = _gh("GET", "/user").json().get("login", "")
+        nome = f"{dono}/{nome}"
+    r = _gh("GET", f"/repos/{nome}/zipball")
+    destino = _roots()[0] / nome.split("/")[1]
+    tmpd = Path(tempfile.mkdtemp(prefix="repo-"))
+    try:
+        zipfile.ZipFile(io.BytesIO(r.content)).extractall(tmpd)
+        raiz = next(tmpd.iterdir())
+        destino.mkdir(parents=True, exist_ok=True)
+        for item in destino.iterdir():
+            if item.name == ".git":
+                continue
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+        for item in raiz.iterdir():
+            shutil.move(str(item), str(destino / item.name))
+    finally:
+        shutil.rmtree(tmpd, ignore_errors=True)
+    return f"{nome} copiado para {destino}. " + indexar(destino.name)
+
+
+@mcp.tool(title="Projetos: procurar no código", annotations=READ)
+def projetos_procurar(pergunta: str, projeto: str = "", resultados: int = 6) -> str:
+    """Procura nos ficheiros das apps do Rui (Cockpit, Chat Local, etc.) os excertos de codigo mais relacionados com a pergunta.
+    Usa SEMPRE antes de responder a perguntas sobre o codigo das apps. projeto: nome da pasta (vazio = todos)."""
+    return procurar(pergunta, projeto, resultados)
+
+
+@mcp.tool(title="Projetos: lista", annotations=READ)
+def projetos_lista() -> str:
+    """Lista os projetos (pastas) disponiveis para pesquisa e quantos ficheiros tem cada um no indice."""
+    out = []
+    for raiz in _roots():
+        if raiz.exists():
+            out += [p.name for p in raiz.iterdir() if p.is_dir() and p.name not in IGNORAR]
+    db = _db()
+    cont = dict(db.execute("SELECT projeto, COUNT(*) FROM ficheiros GROUP BY projeto").fetchall())
+    db.close()
+    return "\n".join(f"{p}: {cont.get(p, 0)} ficheiros no indice" for p in sorted(set(out))) or "Sem projetos."
+
+
+@mcp.tool(title="Projetos: atualizar índice", annotations=READ)
+def projetos_indexar(projeto: str = "") -> str:
+    """Atualiza o indice de pesquisa dos projetos (so os ficheiros novos ou alterados)."""
+    return indexar(projeto)
+
+
+@mcp.tool(title="Projetos: trazer do GitHub", annotations=ACT)
+def projetos_sincronizar_github(repositorio: str) -> str:
+    """Descarrega a versao mais recente de um repositorio do GitHub (ex.: 'cockpit' ou 'ramarozte-sketch/ChatBot')
+    para a pasta de projetos e atualiza o indice. Substitui os ficheiros dessa pasta (exceto .git)."""
+    return sincronizar_github(repositorio)
+
+
+# ======================================================================
+# Ditado (Whisper no portatil)
+# ======================================================================
+_whisper = None
+_whisper_lock = threading.Lock()
+
+
+def transcrever(audio: bytes) -> str:
+    global _whisper
+    with _whisper_lock:
+        if _whisper is None:
+            from faster_whisper import WhisperModel  # type: ignore
+            _whisper = WhisperModel(str(cfg().get("whisper_modelo") or "small"), device="cpu", compute_type="int8")
+    with tempfile.NamedTemporaryFile(suffix=".m4a", delete=False) as f:
+        f.write(audio)
+        nome = f.name
+    try:
+        segs, _info = _whisper.transcribe(nome, language="pt", vad_filter=True, beam_size=5,
+                                          initial_prompt="Português de Portugal.")
+        return " ".join(s.text.strip() for s in segs).strip()
+    finally:
+        try:
+            os.unlink(nome)
+        except OSError:
+            pass
+
+
+# ======================================================================
+# Emparelhar o telemovel (codigo de 6 digitos mostrado no portatil)
+# ======================================================================
+import secrets as _secrets
+
+_ligar = {"codigo": "", "falhas": 0, "bloqueado_ate": 0.0}
+CODIGO_PATH = PASTA / "codigo-ligacao.txt"
+LIGACAO_PATH = PASTA / "ligacao.json"
+
+
+def novo_codigo() -> str:
+    _ligar["codigo"] = f"{_secrets.randbelow(1_000_000):06d}"
+    _ligar["falhas"] = 0
+    try:
+        CODIGO_PATH.write_text(_ligar["codigo"], encoding="utf-8")
+    except OSError:
+        pass
+    return _ligar["codigo"]
+
+
+# ======================================================================
 # Voz natural (Piper) - usada pela app Chat Local e pelo Cockpit
 # ======================================================================
 _voz = None
@@ -916,6 +1159,31 @@ class ChaveDeAcesso:
         from urllib.parse import parse_qs
         query = parse_qs((scope.get("query_string") or b"").decode())
         chave_q = (query.get("k") or [""])[0]
+        # Emparelhar: so na rede de casa (o Funnel nao publica /ligar)
+        if path.rstrip("/").endswith("/ligar/info"):
+            await self._resp(send, 200, json.dumps({"app": "ia-local", "nome": os.environ.get("COMPUTERNAME", "portatil")}).encode())
+            return
+        if path.rstrip("/").endswith("/ligar") and scope.get("method") == "POST":
+            import time as _t
+            if _t.time() < _ligar["bloqueado_ate"]:
+                await self._resp(send, 429, json.dumps({"erro": "Demasiadas tentativas. Espera um minuto."}, ensure_ascii=False).encode())
+                return
+            cod = (query.get("codigo") or [""])[0].strip().replace(" ", "")
+            if not _ligar["codigo"] or not _secrets.compare_digest(cod, _ligar["codigo"]):
+                _ligar["falhas"] += 1
+                if _ligar["falhas"] >= 5:
+                    _ligar["bloqueado_ate"] = _t.time() + 60
+                    novo_codigo()
+                await self._resp(send, 403, json.dumps({"erro": "Codigo errado. Ve o codigo no Painel IA Local."}, ensure_ascii=False).encode())
+                return
+            try:
+                dados = LIGACAO_PATH.read_text(encoding="utf-8")
+            except OSError:
+                await self._resp(send, 404, json.dumps({"erro": "Falta o ligacao.json: corre 'Reparar IA Local'."}, ensure_ascii=False).encode())
+                return
+            novo_codigo()  # cada codigo so serve uma vez
+            await self._resp(send, 200, dados.encode())
+            return
         if "/estado" in path and path.rstrip("/").endswith("/estado") and scope.get("method") == "GET":
             # A pagina em si nao tem dados; os dados pedem a chave (?k=)
             await self._resp(send, 200, PAINEL_HTML.encode(), b"text/html; charset=utf-8")
@@ -926,6 +1194,19 @@ class ChaveDeAcesso:
         if path.rstrip("/").endswith("/estado/json"):
             info = await asyncio.to_thread(estado_portatil)
             await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/stt") and scope.get("method") == "POST":
+            body = b""
+            while True:
+                msg = await receive()
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            try:
+                texto = await asyncio.to_thread(transcrever, body)
+                await self._resp(send, 200, json.dumps({"texto": texto}, ensure_ascii=False).encode())
+            except Exception as e:
+                await self._resp(send, 500, json.dumps({"error": str(e)}).encode())
             return
         if path.rstrip("/").endswith("/estado/registos"):
             nome = (query.get("f") or [""])[0]
@@ -981,6 +1262,7 @@ if __name__ == "__main__":
         print(f"Falta o ficheiro {CONFIG_PATH}")
         sys.exit(1)
     porta = int(cfg().get("porta") or 8765)
+    novo_codigo()
     app = ChaveDeAcesso(mcp.streamable_http_app())
     print(f"Conectores do Rui a correr em http://0.0.0.0:{porta}/mcp")
     uvicorn.run(app, host="0.0.0.0", port=porta, log_level="warning")

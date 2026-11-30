@@ -141,6 +141,14 @@ foreach ($k in $servicos.Keys) {
             </StackPanel>
           </Border>
 
+          <TextBlock Text="LIGAR O TELEMÓVEL" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,10,0,8"/>
+          <Border Style="{StaticResource Card}" Padding="18,12">
+            <StackPanel>
+              <TextBlock x:Name="codigo" Text="— — —" FontSize="30" FontFamily="Consolas" Foreground="{StaticResource Fg}"/>
+              <TextBlock Text="Na app: Definições › Ligar ao portátil › escreve este código (na rede de casa). Cada código só serve uma vez." FontSize="11" Foreground="{StaticResource Mut}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+            </StackPanel>
+          </Border>
+
           <TextBlock Text="AÇÕES" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,10,0,8"/>
           <UniformGrid Columns="2">
             <Button x:Name="ligarTudo" Content="Ligar tudo" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
@@ -206,6 +214,7 @@ function Ligar($k) {
       Start-Process $ts -ArgumentList 'funnel', '--bg', '--set-path', '/mcp', 'http://127.0.0.1:8765/mcp' -WindowStyle Hidden -Wait
       Start-Process $ts -ArgumentList 'funnel', '--bg', '--set-path', '/tts', 'http://127.0.0.1:8765/tts' -WindowStyle Hidden -Wait
       Start-Process $ts -ArgumentList 'funnel', '--bg', '--set-path', '/estado', 'http://127.0.0.1:8765/estado' -WindowStyle Hidden -Wait
+      Start-Process $ts -ArgumentList 'funnel', '--bg', '--set-path', '/stt', 'http://127.0.0.1:8765/stt' -WindowStyle Hidden -Wait
     }
     default {
       $c = $servicos[$k].cmd
@@ -254,6 +263,9 @@ function Atualizar {
   }
   (E 'resumo').Text = if ($ligados -eq $servicos.Count) { 'Tudo a funcionar' } else { "$ligados de $($servicos.Count) serviços ligados" }
   (E 'abrir').IsEnabled = (A-Escutar 8080)
+  $cf = Join-Path $HOME 'conectores\codigo-ligacao.txt'
+  $c6 = if ((Test-Path $cf) -and (A-Escutar 8765)) { (Get-Content $cf -Raw).Trim() } else { '' }
+  (E 'codigo').Text = if ($c6.Length -eq 6) { $c6.Substring(0,3) + ' ' + $c6.Substring(3) } else { 'liga os conectores' }
 
   if ($script:ciclo % 2 -eq 1) {
     $g = & nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>$null | Select-Object -First 1

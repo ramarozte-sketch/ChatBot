@@ -39,6 +39,8 @@ import pt.rui.chatlocal.net.WakeOnLan
 import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
 import pt.rui.chatlocal.data.CLOUD_PREFIX
+import pt.rui.chatlocal.data.AUTO_MODEL
+import pt.rui.chatlocal.data.Profile
 import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Conversation
 import pt.rui.chatlocal.data.GeneratedImage
@@ -245,12 +247,15 @@ class ChatViewModel(private val app: Application) {
         if (!s.isConfigured && !s.hasCloud) return
         _ui.update { it.copy(loadingModels = true, modelsError = null) }
         viewModelScope.launch {
-            val local = if (s.isConfigured) resolveLocal()?.second.orEmpty() else emptyList()
+            val local = (if (s.isConfigured) resolveLocal()?.second.orEmpty() else emptyList())
+                .filterNot { it.contains("embed", ignoreCase = true) }
             val cloud = if (s.hasCloud) listOf(CLOUD_PREFIX + s.cloudModel.trim()) else emptyList()
-            val list = local + cloud
+            val auto = if (local.size >= 2) listOf(AUTO_MODEL) else emptyList()
+            val list = auto + local + cloud
             _ui.update { st ->
                 val keep = st.selectedModel.takeIf { it in list }
                     ?: s.defaultModel.takeIf { it in list }
+                    ?: (if (auto.isNotEmpty()) AUTO_MODEL else null)
                     ?: local.firstOrNull { it.startsWith("qwen3.6") }
                     ?: list.firstOrNull().orEmpty()
                 st.copy(
@@ -273,6 +278,7 @@ class ChatViewModel(private val app: Application) {
         runCatching { api.listModels(Endpoint.cloud(s)) }
 
     fun saveSettings(s: Settings) {
+        if (s.serviceAlerts != _ui.value.settings.serviceAlerts) runCatching { pt.rui.chatlocal.ServiceAlertWorker.schedule(app, s.serviceAlerts) }
         store.saveSettings(s)
         speaker.rate = s.speechRate
         activeBase = ""
@@ -1035,6 +1041,50 @@ class ChatViewModel(private val app: Application) {
         }
     }
 
+    // ---------------- Escolha do modelo ----------------
+    private fun localModels(): List<String> =
+        _ui.value.models.filter { it != AUTO_MODEL && !it.startsWith(CLOUD_PREFIX) && !it.contains("embed", true) }
+
+    /** Modelo rapido (tarefas pequenas): o escolhido nas Definicoes ou o mais pequeno instalado. */
+    fun fastModelName(): String? {
+        val s = _ui.value.settings
+        val local = localModels()
+        if (s.fastModel.isNotBlank() && s.fastModel in local) return s.fastModel
+        return local.firstOrNull { Regex("(?i)[:\\-_](0\\.\\d+b|1b|2b|3b|4b|7b|8b|9b|mini|small)").containsMatchIn(it) }
+            ?: local.minByOrNull { Regex("(\\d+)b").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 999 }
+    }
+
+    /** Modelo grande (codigo e analise). */
+    fun bigModelName(): String? {
+        val s = _ui.value.settings
+        val local = localModels()
+        return local.firstOrNull { it.startsWith("qwen3.6") }
+            ?: s.defaultModel.takeIf { it in local }
+            ?: local.maxByOrNull { Regex("(\\d+)b").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 0 }
+    }
+
+    private val CODE_HINT = Regex(
+        "(?i)(c[oó]digo|kotlin|java|javascript|\\bjs\\b|html|css|python|script|fun[cç][aã]o|classe|compil|gradle|erro|exception|bug|" +
+            "app\\b|apk|cockpit|github|commit|refator|implement|analisa|explica(-me)? (em detalhe|porqu)|compara|plano|resum[eo] (este|o) (documento|ficheiro)|```)"
+    )
+
+    /** Modo Automatico: decide entre o modelo rapido e o grande. */
+    private fun resolveModel(selected: String, text: String, attachments: List<Attachment>): String {
+        if (selected != AUTO_MODEL) return selected
+        val fast = fastModelName()
+        val big = bigModelName() ?: fast ?: return selected
+        val prefer = _ui.value.settings.profile.prefer
+        val pick = when {
+            prefer == "BIG" -> big
+            prefer == "FAST" -> fast ?: big
+            attachments.any { !it.isImage } -> big
+            attachments.any { it.isImage } -> fast ?: big // o qwen3.5 ve imagens e e mais rapido
+            text.length > 350 || CODE_HINT.containsMatchIn(text) -> big
+            else -> fast ?: big
+        }
+        return pick
+    }
+
     // ---------------- Enviar / receber ----------------
     fun send(text: String): Boolean {
         val st = _ui.value
@@ -1043,10 +1093,11 @@ class ChatViewModel(private val app: Application) {
         if (!st.settings.isConfigured && !st.settings.hasCloud) {
             toast("Configura o endereço do servidor nas Definições"); return false
         }
-        val model = st.selectedModel.ifBlank { st.settings.defaultModel }
-        if (model.isBlank()) {
+        val chosen = st.selectedModel.ifBlank { st.settings.defaultModel }
+        if (chosen.isBlank()) {
             toast("Escolhe um modelo no topo do ecrã"); refreshModels(); return false
         }
+        val model = resolveModel(chosen, text, st.attachments)
         // "Lembra-te que ..." guarda na memoria
         if (st.settings.memoryEnabled) {
             MEMORY_RE.find(text.trim())?.groupValues?.get(2)?.takeIf { it.length > 3 }?.let { addMemory(it) }
@@ -1148,6 +1199,36 @@ class ChatViewModel(private val app: Application) {
         laptop.logs(base, key, name, lines)
     }
 
+    /** Procura o portatil na rede de casa (para emparelhar com o codigo). */
+    suspend fun discoverLaptop(): String? = LanScan.findLaptop(app)
+
+    /** Emparelha com o codigo de 6 digitos mostrado no Painel IA Local. */
+    suspend fun pairWithCode(ip: String, code: String): Result<String> = runCatching {
+        val json = laptop.pair(ip.trim(), code)
+        withContext(Dispatchers.Main) { importConfig(json) }
+    }
+
+    /** Ditado pelo portatil (Whisper). */
+    suspend fun transcribe(audio: ByteArray): Result<String> = runCatching {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.transcribe(base, key, audio)
+    }
+
+    /** Para os avisos: devolve um problema do portatil, ou null se esta tudo bem (ou se o portatil esta desligado). */
+    suspend fun laptopProblem(): String? {
+        if (!_ui.value.settings.isConfigured) return null
+        val st = laptopStatus().getOrNull()
+        if (st == null) {
+            // Os conectores nao respondem: so e problema se o chat do portatil responder (portatil ligado)
+            activeBase = ""
+            return if (resolveLocal() != null) "Os conectores do portátil não respondem." else null
+        }
+        val sv = st.optJSONObject("servicos") ?: return null
+        val off = sv.keys().asSequence().filter { k -> !sv.getJSONObject(k).optBoolean("ativo") }
+            .map { k -> sv.getJSONObject(k).optString("nome", k) }.toList()
+        return if (off.isEmpty()) null else "Parado no portátil: " + off.joinToString(", ")
+    }
+
     /** Endereco do painel no browser (com a chave). */
     suspend fun laptopPanelUrl(): String? = laptopTarget()?.let { (b, k) -> "$b/estado?k=${Uri.encode(k)}" }
 
@@ -1187,9 +1268,15 @@ class ChatViewModel(private val app: Application) {
     /** Corre uma rotina: o modelo responde ao pedido, podendo usar so ferramentas de leitura. */
     suspend fun runRoutine(r: Routine): String {
         val s = _ui.value.settings
-        val model = s.defaultModel.ifBlank { _ui.value.selectedModel }.removePrefix(CLOUD_PREFIX)
-        if (!s.isConfigured || model.isBlank()) throw IOException("Configura primeiro o portátil e o modelo")
+        if (!s.isConfigured) throw IOException("Configura primeiro o portátil e o modelo")
         if (activeBase.isBlank()) resolveLocal() ?: throw IOException("O portátil não está a responder")
+        if (_ui.value.models.isEmpty()) {
+            // Em segundo plano (rotina) a lista de modelos pode ainda nao existir
+            val avail = resolveLocal()?.second.orEmpty().filterNot { it.contains("embed", true) }
+            if (avail.isNotEmpty()) _ui.update { it.copy(models = avail) }
+        }
+        val model = (fastModelName() ?: s.defaultModel.ifBlank { _ui.value.selectedModel }).removePrefix(CLOUD_PREFIX)
+        if (model.isBlank() || model == AUTO_MODEL) throw IOException("Escolhe o modelo rápido nas Definições")
         val ep = localEndpoint()
         val tools = if (_ui.value.connectors.any { it.enabled }) runCatching { loadTools().first }.getOrDefault(emptyList()).filter { it.readOnly } else emptyList()
         val toolsJson = if (tools.isEmpty()) null else toolsToJson(tools)
@@ -1253,7 +1340,11 @@ class ChatViewModel(private val app: Application) {
         if (idx < 0) return
         val old = c.messages.getOrNull(idx + 1)?.takeIf { it.role == "assistant" }
         val versions = old?.let { m -> m.versions + m.current() }.orEmpty()
-        val useModel = model ?: st.selectedModel.ifBlank { c.model }
+        val useModel = model ?: resolveModel(
+            st.selectedModel.ifBlank { c.model },
+            c.messages[idx].content,
+            c.messages[idx].attachments,
+        )
         val trimmed = c.copy(messages = c.messages.subList(0, idx + 1), model = useModel, followups = emptyList())
         _ui.update { it.copy(current = trimmed) }
         runAssistant(trimmed, useModel, versions)
@@ -1295,8 +1386,8 @@ class ChatViewModel(private val app: Application) {
             var firstAt = 0L
             var usage = 0
             var err: String? = null
-            val isCloud = model.startsWith(CLOUD_PREFIX)
-            val realModel = model.removePrefix(CLOUD_PREFIX)
+            var isCloud = model.startsWith(CLOUD_PREFIX)
+            var realModel = model.removePrefix(CLOUD_PREFIX)
             try {
                 prepareContext()
                 setStatus(null)
@@ -1304,8 +1395,15 @@ class ChatViewModel(private val app: Application) {
                 val history = cur.messages.filter { it.id != assistant.id }
                 val s = _ui.value.settings
                 var ep = if (isCloud) Endpoint.cloud(s) else {
-                    if (activeBase.isBlank()) resolveLocal()
-                    localEndpoint()
+                    val ok = activeBase.isNotBlank() || resolveLocal() != null
+                    if (!ok && s.hasCloud && s.cloudFallback) {
+                        // Portatil indisponivel: usa o modelo da nuvem
+                        isCloud = true
+                        realModel = s.cloudModel.trim()
+                        updateAssistant(assistant.id) { it.copy(model = CLOUD_PREFIX + realModel) }
+                        toast("Portátil indisponível: a responder com o modelo da nuvem")
+                        Endpoint.cloud(s)
+                    } else localEndpoint()
                 }
                 // Conectores disponiveis (servidor MCP no portatil)
                 val tools: List<McpTool> = if (s.connectorsEnabled && _ui.value.connectors.any { it.enabled }) {
@@ -1337,7 +1435,7 @@ class ChatViewModel(private val app: Application) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
                     val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS
-                    val c = api.newChatCall(ep, realModel, payload, s.temperature, s.thinking, if (offerTools) toolsJson else null, viaProxy)
+                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking, if (offerTools) toolsJson else null, viaProxy)
                     call = c
                     try {
                         api.stream(c) { d ->
@@ -1510,8 +1608,10 @@ class ChatViewModel(private val app: Application) {
         viewModelScope.launch {
             val isCloud = model.startsWith(CLOUD_PREFIX)
             val ep = if (isCloud) Endpoint.cloud(s) else localEndpoint()
+            // Titulos e sugestoes com o modelo rapido (nao obriga a carregar o grande)
+            val useModel = if (isCloud) model.removePrefix(CLOUD_PREFIX) else fastModelName() ?: model
             val txt = try {
-                api.complete(ep, model.removePrefix(CLOUD_PREFIX), "Respondes apenas com JSON válido, sem mais texto.", prompt, 250)
+                api.complete(ep, useModel, "Respondes apenas com JSON válido, sem mais texto.", prompt, 250)
             } catch (e: Exception) {
                 return@launch
             }
@@ -1656,6 +1756,7 @@ class ChatViewModel(private val app: Application) {
             append(BASE_PROMPT)
             append("\nData de hoje: ").append(today()).append('.')
             if (s.style.instruction.isNotBlank()) append("\n\nEstilo de resposta: ").append(s.style.instruction)
+            if (s.profile.instruction.isNotBlank()) append("\n\n").append(s.profile.instruction)
             if (s.memoryEnabled && st.memory.isNotEmpty()) {
                 append("\n\nO que sabes sobre o utilizador (memória):\n")
                 st.memory.forEach { append("- ").append(it).append('\n') }
@@ -1879,7 +1980,8 @@ class ChatViewModel(private val app: Application) {
     /** Usa o modelo de texto para transformar uma ideia num bom prompt de imagem (em ingles). */
     suspend fun enhanceImagePrompt(idea: String): Result<String> = runCatching {
         val s = _ui.value.settings
-        val model = _ui.value.selectedModel.ifBlank { s.defaultModel }
+        val sel = _ui.value.selectedModel.ifBlank { s.defaultModel }
+        val model = if (sel.startsWith(CLOUD_PREFIX)) sel else fastModelName() ?: sel
         val isCloud = model.startsWith(CLOUD_PREFIX)
         if (!isCloud && activeBase.isBlank()) resolveLocal()
         val ep = if (isCloud) Endpoint.cloud(s) else localEndpoint()

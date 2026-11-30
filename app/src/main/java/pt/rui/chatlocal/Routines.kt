@@ -93,3 +93,32 @@ class RoutineWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         return Result.success()
     }
 }
+
+/** Verifica de 15 em 15 minutos se algum servico do portatil parou, e avisa (so quando o estado muda). */
+class ServiceAlertWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx, params) {
+    override suspend fun doWork(): Result {
+        val app = applicationContext as ChatLocalApp
+        val vm = app.controller
+        if (!vm.ui.value.settings.serviceAlerts) return Result.success()
+        val prefs = app.getSharedPreferences("alertas", Context.MODE_PRIVATE)
+        val problem = runCatching { vm.laptopProblem() }.getOrNull()
+        val last = prefs.getString("ultimo", null)
+        if (problem != last) {
+            prefs.edit().putString("ultimo", problem).apply()
+            if (problem != null) ChatLocalApp.notifyRoutine(app, 77, "IA Local: atenção", "$problem Abre o menu › Portátil para reiniciar.")
+            else if (last != null) ChatLocalApp.notifyRoutine(app, 77, "IA Local", "Os serviços do portátil voltaram a funcionar.")
+        }
+        return Result.success()
+    }
+
+    companion object {
+        fun schedule(ctx: Context, on: Boolean) {
+            val wm = WorkManager.getInstance(ctx)
+            if (!on) { wm.cancelUniqueWork("alertas_servicos"); return }
+            val req = androidx.work.PeriodicWorkRequestBuilder<ServiceAlertWorker>(15, TimeUnit.MINUTES)
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .build()
+            wm.enqueueUniquePeriodicWork("alertas_servicos", androidx.work.ExistingPeriodicWorkPolicy.KEEP, req)
+        }
+    }
+}

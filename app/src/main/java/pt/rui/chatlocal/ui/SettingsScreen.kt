@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Dialpad
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Delete
@@ -62,6 +63,8 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var connectorEdit by remember { mutableStateOf<Connector?>(null) }
     var imgMsg by remember { mutableStateOf<String?>(null) }
     var routineEdit by remember { mutableStateOf<Routine?>(null) }
+    var pairDialog by remember { mutableStateOf(false) }
+    var fastMenu by remember { mutableStateOf(false) }
     var backupImages by remember { mutableStateOf(false) }
     var backupMsg by remember { mutableStateOf<String?>(null) }
     var restoreUri by remember { mutableStateOf<android.net.Uri?>(null) }
@@ -138,7 +141,12 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 Text("Ler código QR do portátil")
             }
-            Hint("A forma mais fácil: no fim do script de instalação aparece no portátil a imagem \"Ligar telemovel.png\". Lê-a e fica tudo configurado (endereços, chave, modelo e conectores).")
+            OutlinedButton(onClick = { pairDialog = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Ligar ao portátil com código")
+            }
+            Hint("Duas formas fáceis: lê a imagem \"Ligar telemovel.png\" do portátil, ou abre o \"Painel IA Local\" no portátil e escreve aqui o código de 6 dígitos (na rede de casa). Fica tudo configurado: endereços de casa e de fora, chave, modelos e conectores.")
 
             // ---------------- Servidor ----------------
             Section("Servidor")
@@ -274,6 +282,24 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 checked = s.thinking,
                 onChange = { s = s.copy(thinking = it) },
             )
+            ExposedDropdownMenuBox(expanded = fastMenu, onExpandedChange = { fastMenu = it }) {
+                OutlinedTextField(
+                    value = s.fastModel.ifBlank { "Automático (" + (vm.fastModelName() ?: "o mais pequeno") + ")" },
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Modelo rápido") },
+                    supportingText = { Text("Usado nos títulos, sugestões, rotinas, imagens e no modo ✦ Automático para perguntas simples.") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = fastMenu) },
+                    modifier = Modifier.menuAnchor().fillMaxWidth(),
+                )
+                ExposedDropdownMenu(expanded = fastMenu, onDismissRequest = { fastMenu = false }) {
+                    DropdownMenuItem(text = { Text("Automático") }, onClick = { s = s.copy(fastModel = ""); fastMenu = false })
+                    models.filter { !it.startsWith(pt.rui.chatlocal.data.CLOUD_PREFIX) && it != pt.rui.chatlocal.data.AUTO_MODEL }.forEach { m ->
+                        DropdownMenuItem(text = { Text(m) }, onClick = { s = s.copy(fastModel = m); fastMenu = false })
+                    }
+                }
+            }
+            Hint("No seletor de modelos do chat, «✦ Automático» escolhe sozinho: o rápido para conversa, o grande para código, erros e análises. No botão de opções do chat tens também os perfis (Programação, Rápido, Carro).")
 
             // ---------------- Web ----------------
             Section("Web")
@@ -374,6 +400,11 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 valueRange = 0.5f..2f,
             )
             SwitchRow(
+                "Ditado pelo portátil (Whisper)",
+                "O botão do microfone grava e o portátil transcreve (melhor em português de Portugal). Toca outra vez para parar.",
+                s.whisperDictation,
+            ) { s = s.copy(whisperDictation = it) }
+            SwitchRow(
                 "Voz natural do portátil",
                 "Usa a voz portuguesa (Piper) que corre no portátil; se não estiver disponível, usa a do Android.",
                 s.naturalVoice,
@@ -440,7 +471,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 FilterChip(
                     selected = s.cloudUrl.contains("openrouter"),
                     onClick = { s = s.copy(cloudUrl = "https://openrouter.ai/api/v1") },
-                    label = { Text("OpenRouter") },
+                    label = { Text("OpenRouter (tem modelos grátis)") },
                 )
             }
             OutlinedTextField(
@@ -462,7 +493,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                     modifier = Modifier.menuAnchor().fillMaxWidth(),
                 )
                 ExposedDropdownMenu(expanded = cloudMenu && cloudModels.isNotEmpty(), onDismissRequest = { cloudMenu = false }) {
-                    cloudModels.take(80).forEach { m ->
+                    cloudModels.sortedBy { if (it.endsWith(":free")) 0 else 1 }.take(120).forEach { m ->
                         DropdownMenuItem(text = { Text(m) }, onClick = { s = s.copy(cloudModel = m); cloudMenu = false })
                     }
                 }
@@ -480,6 +511,12 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 },
             ) { Text("Testar e listar modelos") }
             cloudMsg?.let { Hint(it) }
+            Hint("No OpenRouter, cria uma conta grátis em openrouter.ai › Keys, cola a chave e escolhe um modelo que acabe em «:free» (gratuito, com limites diários).")
+            SwitchRow(
+                "Usar a nuvem quando o portátil não responder",
+                "Se o portátil estiver desligado ou longe, a resposta vem do modelo da nuvem (avisa quando acontece).",
+                s.cloudFallback,
+            ) { s = s.copy(cloudFallback = it) }
 
             // ---------------- Conectores ----------------
             Section("Conectores (MCP)")
@@ -516,7 +553,12 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             }
 
             // ---------------- Portatil ----------------
-            Section("Portátil (acordar pela rede)")
+            Section("Portátil")
+            SwitchRow(
+                "Avisar se um serviço do portátil parar",
+                "Verifica de 15 em 15 minutos (quando o portátil está ligado) e mostra uma notificação.",
+                s.serviceAlerts,
+            ) { s = s.copy(serviceAlerts = it) }
             Hint("Preenchido pelo código QR do instalador. Serve para o botão «Acordar» (no menu › Portátil) e para o comando «acorda o portátil».")
             OutlinedTextField(
                 value = s.laptopMacs, onValueChange = { s = s.copy(laptopMacs = it) },
@@ -633,6 +675,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         }
     }
 
+    if (pairDialog) PairDialog(vm, onDismiss = { pairDialog = false }, onDone = { pairDialog = false; s = vm.ui.value.settings; onBack() })
     routineEdit?.let { r ->
         RoutineDialog(
             vm, r, isNew = st.routines.none { it.id == r.id },
@@ -990,6 +1033,70 @@ private fun RoutineDialog(
         },
         confirmButton = {
             TextButton(enabled = prompt.isNotBlank() && build() != null, onClick = { build()?.let(onSave) }) { Text("Guardar") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+/** Ligar ao portatil com o codigo de 6 digitos do Painel IA Local. */
+@Composable
+private fun PairDialog(vm: ChatViewModel, onDismiss: () -> Unit, onDone: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var ip by remember { mutableStateOf("") }
+    var code by remember { mutableStateOf("") }
+    var searching by remember { mutableStateOf(true) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    var busy by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val found = vm.discoverLaptop()
+        searching = false
+        if (found != null) ip = found else msg = "Não encontrei o portátil automaticamente. Confirma que estás no Wi-Fi de casa e que o Painel mostra o código, ou escreve o IP do portátil."
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Ligar ao portátil") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                if (searching) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(Modifier.width(10.dp))
+                        Text("A procurar o portátil na rede de casa…")
+                    }
+                } else if (ip.isNotBlank() && msg == null) {
+                    Text("Portátil encontrado em $ip", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyMedium)
+                }
+                OutlinedTextField(
+                    value = code, onValueChange = { code = it.filter(Char::isDigit).take(6) },
+                    label = { Text("Código de 6 dígitos") },
+                    supportingText = { Text("Está no Painel IA Local do portátil.") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    textStyle = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                if (!searching && (ip.isBlank() || msg != null)) {
+                    OutlinedTextField(
+                        value = ip, onValueChange = { ip = it.trim() },
+                        label = { Text("IP do portátil (opcional)") }, placeholder = { Text("192.168.1.65") },
+                        singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                msg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && code.length == 6 && ip.isNotBlank(), onClick = {
+                busy = true
+                msg = null
+                scope.launch {
+                    vm.pairWithCode(ip, code)
+                        .onSuccess { r -> vm.toast(r); if (r.startsWith("Configurado")) onDone() else msg = r }
+                        .onFailure { msg = it.message ?: "Falhou" }
+                    busy = false
+                }
+            }) { Text(if (busy) "A ligar…" else "Ligar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )

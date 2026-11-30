@@ -1,0 +1,40 @@
+﻿; Instalador da IA Local (Setup.exe). Compilado pelo GitHub Actions com o Inno Setup.
+#ifndef Versao
+  #define Versao "1.0"
+#endif
+
+[Setup]
+AppId={{6E3C5B8A-3F0D-4C1E-9B5A-1A2B3C4D5E6F}
+AppName=IA Local
+AppVersion={#Versao}
+AppPublisher=Rui
+DefaultDirName={%USERPROFILE}\IA-Local-instalador
+DisableDirPage=yes
+DisableProgramGroupPage=yes
+DisableReadyPage=yes
+PrivilegesRequired=lowest
+OutputDir=..\saida
+OutputBaseFilename=IA-Local-Setup
+Compression=lzma2
+SolidCompression=yes
+WizardStyle=modern
+Uninstallable=no
+SetupLogging=yes
+
+[Languages]
+Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
+
+[Messages]
+pt.WelcomeLabel1=Bem-vindo à IA Local
+pt.WelcomeLabel2=Isto instala e configura no teu portátil:%n%n• Ollama com os modelos Qwen (chat e programação)%n• Open WebUI (chat no browser)%n• ComfyUI (imagens)%n• Conectores (Tesla, casa, GitHub, ficheiros) e voz natural%n• Tailscale (acesso de fora de casa)%n%nDemora 30 a 90 minutos (downloads grandes). No fim, liga o telemóvel com o código QR ou com o código de 6 dígitos do Painel IA Local.
+pt.FinishedHeadingLabel=Ficheiros prontos
+pt.FinishedLabel=Falta só a instalação e configuração automática (abre uma janela e faz algumas perguntas no início).
+
+[Files]
+Source: "Setup-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Instalar.bat"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Painel-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "conectores\server.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
+
+[Run]
+Filename: "{app}\Instalar.bat"; Description: "Instalar e configurar a IA local agora"; Flags: postinstall shellexec

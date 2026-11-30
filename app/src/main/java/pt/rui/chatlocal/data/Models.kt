@@ -171,6 +171,27 @@ enum class ResponseStyle(val label: String, val instruction: String) {
     ),
 }
 
+/** Perfil: modelo preferido, temperatura e instrucoes para um tipo de uso. */
+enum class Profile(val label: String, val instruction: String, val temperature: Float?, val prefer: String) {
+    NORMAL("Normal", "", null, "ANY"),
+    CODIGO(
+        "Programação",
+        "Estás a ajudar o Rui a programar as apps dele (Android em Kotlin/Jetpack Compose e a web app Cockpit em HTML/JavaScript para o browser do Tesla). " +
+            "Antes de responder sobre o código das apps, usa a ferramenta projetos_procurar para ver o código real. " +
+            "Dá código completo e correto, indica o ficheiro e onde colocar, e explica em poucas frases o que mudou.",
+        0.2f, "BIG",
+    ),
+    RAPIDO("Rápido", "Responde de forma curta e direta.", 0.6f, "FAST"),
+    CARRO(
+        "Carro",
+        "O Rui pode estar a conduzir: responde em 1 a 2 frases curtas, sem listas nem markdown, prontas para serem lidas em voz alta.",
+        0.6f, "FAST",
+    ),
+}
+
+/** Escolha automatica do modelo (rapido para perguntas simples, grande para codigo e analise). */
+const val AUTO_MODEL = "✦ Automático"
+
 /** Prefixo dos modelos da nuvem no seletor de modelos. */
 const val CLOUD_PREFIX = "☁ "
 
@@ -223,6 +244,13 @@ data class Settings(
     val laptopBroadcast: String = "",
     // Comandos rapidos (sem passar pelo modelo)
     val quickCommands: Boolean = true,
+    // Modelos: rapido para tarefas pequenas ("" = automatico), perfil e nuvem de reserva
+    val fastModel: String = "",
+    val profile: Profile = Profile.NORMAL,
+    val cloudFallback: Boolean = true,
+    // Ditado pelo portatil (Whisper) e avisos de servicos em baixo
+    val whisperDictation: Boolean = false,
+    val serviceAlerts: Boolean = false,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
     val hasCloud: Boolean get() = cloudUrl.isNotBlank() && cloudModel.isNotBlank()

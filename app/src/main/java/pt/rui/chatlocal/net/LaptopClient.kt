@@ -2,6 +2,7 @@ package pt.rui.chatlocal.net
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -33,6 +34,29 @@ class LaptopClient {
             if (r.code == 404) throw IOException("O servidor de conectores é antigo: corre «Reparar IA Local» no portátil")
             if (!r.isSuccessful) throw IOException("O portátil respondeu ${r.code}")
             JSONObject(r.body?.string().orEmpty())
+        }
+    }
+
+    /** Emparelhar com o codigo de 6 digitos: devolve o JSON de configuracao (o mesmo do QR). */
+    suspend fun pair(ip: String, code: String): String = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("http://$ip:8765/ligar?codigo=${code.filter(Char::isDigit)}").post(ByteArray(0).toRequestBody()).build()
+        http.newCall(req).execute().use { r ->
+            val t = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException(runCatching { JSONObject(t).optString("erro") }.getOrNull().orEmpty().ifBlank { "O portátil respondeu ${r.code}" })
+            t
+        }
+    }
+
+    /** Ditado: envia o audio e devolve o texto (Whisper no portatil). */
+    suspend fun transcribe(base: String, key: String, audio: ByteArray): String = withContext(Dispatchers.IO) {
+        val slow = http.newBuilder().readTimeout(120, TimeUnit.SECONDS).build()
+        val req = Request.Builder().url("$base/stt").header("Authorization", "Bearer $key")
+            .post(audio.toRequestBody("audio/mp4".toMediaType())).build()
+        slow.newCall(req).execute().use { r ->
+            val o = runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrElse { JSONObject() }
+            if (r.code == 404) throw IOException("O servidor de conectores é antigo: corre «Reparar IA Local» no portátil")
+            if (!r.isSuccessful) throw IOException(o.optString("error").ifBlank { "O portátil respondeu ${r.code}" })
+            o.optString("texto")
         }
     }
 

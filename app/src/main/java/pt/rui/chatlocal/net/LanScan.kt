@@ -37,6 +37,25 @@ object LanScan {
         }
     }.getOrDefault(false)
 
+    private fun isLaptop(ip: String, port: Int): Boolean = runCatching {
+        http.newCall(Request.Builder().url("http://$ip:$port/ligar/info").build()).execute().use { r ->
+            r.isSuccessful && r.body?.string().orEmpty().contains("ia-local")
+        }
+    }.getOrDefault(false)
+
+    /** Procura o servidor de conectores do portatil (porta 8765). Devolve o IP. */
+    suspend fun findLaptop(ctx: Context, port: Int = 8765): String? = withContext(Dispatchers.IO) {
+        val me = localIp(ctx) ?: return@withContext null
+        val prefix = me.substringBeforeLast('.')
+        val sem = Semaphore(48)
+        val open = coroutineScope {
+            (1..254).map { "$prefix.$it" }.filter { it != me }.map { ip ->
+                async { sem.withPermit { runCatching { Socket().use { s -> s.connect(InetSocketAddress(ip, port), 350); ip } }.getOrNull() } }
+            }.awaitAll().filterNotNull()
+        }
+        open.firstOrNull { isLaptop(it, port) }
+    }
+
     /** Devolve "http://IP:8080" do primeiro Open WebUI encontrado na mesma rede (/24). */
     suspend fun find(ctx: Context, port: Int = 8080): String? = withContext(Dispatchers.IO) {
         val me = localIp(ctx) ?: return@withContext null

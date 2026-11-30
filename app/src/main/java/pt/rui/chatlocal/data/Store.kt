@@ -56,6 +56,11 @@ class Store(context: Context) {
         laptopMacs = str("laptopMacs"),
         laptopBroadcast = str("laptopBroadcast"),
         quickCommands = prefs.getBoolean("quickCommands", true),
+        fastModel = str("fastModel"),
+        profile = enumOr(prefs.getString("profile", null), Profile.NORMAL),
+        cloudFallback = prefs.getBoolean("cloudFallback", true),
+        whisperDictation = prefs.getBoolean("whisperDictation", false),
+        serviceAlerts = prefs.getBoolean("serviceAlerts", false),
     )
 
     private fun str(key: String): String = prefs.getString(key, "") ?: ""
@@ -101,6 +106,11 @@ class Store(context: Context) {
             .putString("laptopMacs", s.laptopMacs.trim())
             .putString("laptopBroadcast", s.laptopBroadcast.trim())
             .putBoolean("quickCommands", s.quickCommands)
+            .putString("fastModel", s.fastModel)
+            .putString("profile", s.profile.name)
+            .putBoolean("cloudFallback", s.cloudFallback)
+            .putBoolean("whisperDictation", s.whisperDictation)
+            .putBoolean("serviceAlerts", s.serviceAlerts)
             .apply()
     }
 

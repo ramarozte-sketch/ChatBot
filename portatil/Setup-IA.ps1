@@ -171,6 +171,7 @@ $querFunnel = $false
 if (-not $SemTailscale) {
   $querFunnel = PerguntarSimNao "Criar um endereco publico seguro (Tailscale Funnel) para usar a IA no Cockpit do Tesla e na app fora de casa?" $true
 }
+$querRealVis = PerguntarSimNao "Instalar tambem um segundo modelo de imagens, fotorrealista (RealVisXL, ~7 GB)?" $true
 $acordado = PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true
 $tampaFechada = PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false
 Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
@@ -193,6 +194,13 @@ Atualizar-Path
 [Environment]::SetEnvironmentVariable('OLLAMA_CONTEXT_LENGTH', '32768', 'User')
 $env:OLLAMA_CONTEXT_LENGTH = '32768'
 Ok "Contexto definido para 32768 tokens"
+# Mais rapido e com mais contexto na placa de 8 GB: flash attention e cache da conversa comprimida (q8_0);
+# o modelo fica carregado 30 min depois de cada uso (a app liberta-o sozinha antes de gerar imagens)
+foreach ($par in @(@('OLLAMA_FLASH_ATTENTION', '1'), @('OLLAMA_KV_CACHE_TYPE', 'q8_0'), @('OLLAMA_KEEP_ALIVE', '30m'))) {
+  [Environment]::SetEnvironmentVariable($par[0], $par[1], 'User')
+  Set-Item -Path "env:$($par[0])" -Value $par[1]
+}
+Ok "Ollama otimizado para a RTX 5070 (flash attention, cache q8_0, modelo carregado 30 min)"
 
 $ollama = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
 if (-not (Test-Path $ollama)) {
@@ -228,6 +236,8 @@ if (-not $SemModeloGrande) {
     Ok "Modelo antigo qwen3-coder:30b removido (espaco libertado)"
   }
 }
+# Modelo de pesquisa nos projetos (a IA encontra as partes certas do codigo das tuas apps)
+$okEmbed = Puxar-Modelo 'nomic-embed-text'
 if (-not $okRapido -and -not $okGrande) { Falha "Nenhum modelo foi descarregado. Verifica a internet e volta a correr." }
 $modeloPrincipal = if ($okGrande) { 'qwen3.6:35b-a3b' } else { 'qwen3.5:9b' }
 Ok "Modelo principal: $modeloPrincipal"
@@ -300,6 +310,15 @@ if ($SemImagens) {
       $url = 'https://huggingface.co/Lykon/dreamshaper-xl-lightning/resolve/main/DreamShaperXL_Lightning-SFW.safetensors'
       if (Descarregar $url $ckpt) { Ok "Modelo de imagem pronto"; $okImagens = $true } else { Aviso "Falhou o download do modelo de imagem. Volta a correr o script para retomar." }
     }
+    if ($querRealVis) {
+      $rv = Join-Path $ckptDir 'RealVisXL_V5.0_Lightning_fp16.safetensors'
+      if ((Test-Path $rv) -and ((Get-Item $rv).Length -gt 6GB)) { Ok "Modelo fotorrealista ja existe" }
+      else {
+        Write-Host "  A descarregar o modelo fotorrealista RealVisXL V5 Lightning (~7 GB)..."
+        if (Descarregar 'https://huggingface.co/SG161222/RealVisXL_V5.0_Lightning/resolve/main/RealVisXL_V5.0_Lightning_fp16.safetensors' $rv) { Ok "Modelo fotorrealista pronto (escolhe-o na app em Imagens)" }
+        else { Aviso "Falhou o modelo fotorrealista (opcional). Volta a correr para retomar." }
+      }
+    }
     $upDir = Join-Path $comfyDir 'models\upscale_models'
     New-Item -ItemType Directory -Force $upDir | Out-Null
     $up = Join-Path $upDir 'RealESRGAN_x4plus.pth'
@@ -331,7 +350,7 @@ if ($SemConectores) {
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
-  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil | Out-Host
+  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil numpy faster-whisper | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
 
   # Voz natural em portugues de Portugal (Piper)
@@ -391,6 +410,38 @@ if ($SemConectores) {
     Escrever-Utf8 $cfgPath ($cfgObj | ConvertTo-Json -Depth 4)
   } catch { }
   if (Test-Path $srvDest) { $okConectores = $true }
+
+  # Ditado: descarrega ja o modelo Whisper (small, ~460 MB) para o primeiro ditado ser rapido
+  & $pyCon -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')" 2>$null | Out-Null
+  if ($LASTEXITCODE -eq 0) { Ok "Ditado (Whisper) pronto" } else { Aviso "O modelo de ditado sera descarregado no primeiro uso." }
+
+  # Os teus repositorios do GitHub na pasta de projetos, indexados para a IA os conhecer
+  $temToken = $false
+  try { $temToken = [bool]((Get-Content $cfgPath -Raw | ConvertFrom-Json).github_token) } catch { }
+  if ($okConectores -and $temToken) {
+    Write-Host "  A copiar os teus repositorios do GitHub e a criar o indice de pesquisa (pode demorar uns minutos)..."
+    $sync = Join-Path $env:TEMP 'ia_sync.py'
+    Escrever-Utf8 $sync @'
+import server
+repos = server._gh("GET", "/user/repos?per_page=100&affiliation=owner&sort=pushed").json()
+feitos = 0
+for r in repos:
+    if r.get("fork") or r.get("archived") or (r.get("size") or 0) > 300000:
+        continue
+    try:
+        print("  " + server.sincronizar_github(r["full_name"]), flush=True)
+        feitos += 1
+    except Exception as e:
+        print("  [!] " + r["full_name"] + ": " + str(e), flush=True)
+    if feitos >= 20:
+        break
+'@
+    Push-Location $conDir
+    & $pyCon $sync | Out-Host
+    Pop-Location
+    Remove-Item $sync -ErrorAction SilentlyContinue
+    Ok "Projetos do GitHub prontos para a pesquisa"
+  }
 }
 
 # ---------------------------------------------------------------
@@ -539,6 +590,34 @@ Start-Process explorer.exe "/select,`"$zip`""
 '@
 Escrever-Utf8 $diag $diagTxt
 Ok "Diagnostico criado"
+
+# Copia de seguranca semanal das conversas do Open WebUI (Documentos\IA-Local-copias, guarda as 4 ultimas)
+$copia = Join-Path $webDir 'Copia-IA.ps1'
+Escrever-Utf8 $copia @'
+$ErrorActionPreference = 'SilentlyContinue'
+$dados = Join-Path $HOME 'open-webui\data'
+$dest = Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'IA-Local-copias'
+New-Item -ItemType Directory -Force $dest | Out-Null
+$tmp = Join-Path $env:TEMP ('ia-copia-' + (Get-Date -Format 'yyyyMMddHHmm'))
+New-Item -ItemType Directory -Force $tmp | Out-Null
+Get-ChildItem $dados -File | ForEach-Object {
+  # Copia mesmo com o Open WebUI a correr (base de dados aberta)
+  $in = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite')
+  $out = [IO.File]::Create((Join-Path $tmp $_.Name)); $in.CopyTo($out); $out.Close(); $in.Close()
+}
+if (Test-Path (Join-Path $dados 'uploads')) { Copy-Item (Join-Path $dados 'uploads') $tmp -Recurse }
+$zip = Join-Path $dest ('openwebui-' + (Get-Date -Format 'yyyy-MM-dd') + '.zip')
+Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
+Remove-Item $tmp -Recurse -Force
+Get-ChildItem $dest -Filter 'openwebui-*.zip' | Sort-Object Name -Descending | Select-Object -Skip 4 | Remove-Item -Force
+'@
+try {
+  $acao = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -WindowStyle Hidden -ExecutionPolicy Bypass -File `"$copia`""
+  $quando = New-ScheduledTaskTrigger -Weekly -DaysOfWeek Sunday -At '13:00'
+  $defs = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries
+  Register-ScheduledTask -TaskName 'IA Local - copia semanal' -Action $acao -Trigger $quando -Settings $defs -Force | Out-Null
+  Ok "Copia de seguranca semanal das conversas (domingo, em Documentos\IA-Local-copias)"
+} catch { Aviso "Nao consegui agendar a copia semanal." }
 
 # Painel (janela com o estado dos servicos, ligar/desligar e abrir o chat)
 $painel = Join-Path $webDir 'Painel-IA.ps1'
@@ -732,7 +811,8 @@ if ($querFunnel -and $tsIp) {
   }
   if ($okConectores) { & $ts funnel --bg --set-path /mcp http://127.0.0.1:8765/mcp 2>&1 | Out-Null
                        & $ts funnel --bg --set-path /tts http://127.0.0.1:8765/tts 2>&1 | Out-Null
-                       & $ts funnel --bg --set-path /estado http://127.0.0.1:8765/estado 2>&1 | Out-Null }
+                       & $ts funnel --bg --set-path /estado http://127.0.0.1:8765/estado 2>&1 | Out-Null
+                       & $ts funnel --bg --set-path /stt http://127.0.0.1:8765/stt 2>&1 | Out-Null }
   try {
     $dns = ((& $ts status --json) | ConvertFrom-Json).Self.DNSName
     if ($dns) { $publico = "https://" + $dns.TrimEnd('.') }
@@ -766,6 +846,8 @@ try {
 } catch { }
 if ($okConectores -and $tokenConectores) { $qr.ck = $tokenConectores }
 $qrTexto = ($qr | ConvertTo-Json -Compress)
+# O mesmo conteudo serve para ligar o telemovel com o codigo de 6 digitos (Painel IA Local)
+if ($okConectores) { try { Escrever-Utf8 (Join-Path $conDir 'ligacao.json') $qrTexto; Ok "Ligacao por codigo preparada (ve o codigo no Painel IA Local)" } catch { } }
 
 $dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password = $owPass; api_key = $apiKey; chave_conectores = $tokenConectores; ip_casa = $ip; ip_tailscale = $tsIp; publico = $publico }
 Escrever-Utf8 $dadosPath ($dadosObj | ConvertTo-Json)

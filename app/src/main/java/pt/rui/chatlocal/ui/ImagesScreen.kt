@@ -64,6 +64,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -203,6 +204,28 @@ fun ImagesScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                             onClick = { vm.updateSettings { it.copy(imageEngine = ImageEngine.CLOUD) } },
                             shape = SegmentedButtonDefaults.itemShape(index = 1, count = 2),
                         ) { Text("Nuvem grátis") }
+                    }
+                    if (engine == ImageEngine.LOCAL) {
+                        var ckpts by remember { mutableStateOf<List<String>>(emptyList()) }
+                        LaunchedEffect(Unit) { ckpts = vm.comfyCheckpoints().getOrDefault(emptyList()) }
+                        if (ckpts.size > 1) {
+                            Text("Modelo de imagem", style = MaterialTheme.typography.titleSmall)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val atual = st.settings.imageCheckpoint.ifBlank { ckpts.firstOrNull { it.contains("dreamshaper", true) } ?: ckpts.first() }
+                                ckpts.forEach { c ->
+                                    val nome = when {
+                                        c.contains("realvis", true) -> "Fotorrealista (RealVis)"
+                                        c.contains("dreamshaper", true) -> "Criativo (DreamShaper)"
+                                        else -> c.substringBeforeLast('.').take(28)
+                                    }
+                                    FilterChip(
+                                        selected = c == atual,
+                                        onClick = { vm.updateSettings { it.copy(imageCheckpoint = c) } },
+                                        label = { Text(nome) },
+                                    )
+                                }
+                            }
+                        }
                     }
                     Text(
                         if (engine == ImageEngine.LOCAL)

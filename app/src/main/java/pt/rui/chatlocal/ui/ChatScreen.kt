@@ -1211,6 +1211,29 @@ private fun Composer(
         val txt = r.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
         if (!txt.isNullOrBlank()) onInput(if (input.isBlank()) txt else "$input $txt")
     }
+    // Ditado pelo portatil (Whisper)
+    val scope = rememberCoroutineScope()
+    val recorder = remember { DictationRecorder(ctx) }
+    var recording by remember { mutableStateOf(false) }
+    var transcribing by remember { mutableStateOf(false) }
+    val currentInput by rememberUpdatedState(input)
+    fun startWhisper() {
+        runCatching { recorder.start(); recording = true }.onFailure { vm.toast("Não consegui gravar: ${it.message}") }
+    }
+    fun stopWhisper() {
+        recording = false
+        val audio = recorder.stop() ?: return
+        transcribing = true
+        scope.launch {
+            vm.transcribe(audio)
+                .onSuccess { t -> if (t.isNotBlank()) onInput(if (currentInput.isBlank()) t else "$currentInput $t") }
+                .onFailure { vm.toast("Ditado: ${it.message}") }
+            transcribing = false
+        }
+    }
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { ok ->
+        if (ok) startWhisper() else vm.toast("Sem autorização para o microfone")
+    }
 
     // Atalho "/" para prompts guardados
     val slashQuery = if (input.startsWith("/") && !input.contains('\n')) input.drop(1).trim() else null
@@ -1409,10 +1432,40 @@ private fun Composer(
                                     onClick = { vm.updateSettings { it.copy(style = style) }; optionsMenu = false },
                                 )
                             }
+                            HorizontalDivider()
+                            Text(
+                                "Perfil",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            )
+                            pt.rui.chatlocal.data.Profile.entries.forEach { pr ->
+                                DropdownMenuItem(
+                                    text = { Text(pr.label) },
+                                    leadingIcon = {
+                                        if (pr == s.profile) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
+                                        else Spacer(Modifier.size(24.dp))
+                                    },
+                                    onClick = { vm.updateSettings { it.copy(profile = pr) }; optionsMenu = false },
+                                )
+                            }
                         }
                     }
-                    IconButton(onClick = { startDictation(ctx) { speech.launch(it) } }) {
-                        Icon(Icons.Outlined.Mic, contentDescription = "Ditar")
+                    IconButton(onClick = {
+                        when {
+                            !s.whisperDictation -> startDictation(ctx) { speech.launch(it) }
+                            recording -> stopWhisper()
+                            transcribing -> Unit
+                            androidx.core.content.ContextCompat.checkSelfPermission(ctx, android.Manifest.permission.RECORD_AUDIO) ==
+                                android.content.pm.PackageManager.PERMISSION_GRANTED -> startWhisper()
+                            else -> micPermission.launch(android.Manifest.permission.RECORD_AUDIO)
+                        }
+                    }) {
+                        when {
+                            transcribing -> CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                            recording -> Icon(Icons.Filled.Stop, contentDescription = "Parar o ditado", tint = MaterialTheme.colorScheme.error)
+                            else -> Icon(Icons.Outlined.Mic, contentDescription = "Ditar")
+                        }
                     }
                     Spacer(Modifier.weight(1f))
                     val canSend = input.isNotBlank() || st.attachments.isNotEmpty()

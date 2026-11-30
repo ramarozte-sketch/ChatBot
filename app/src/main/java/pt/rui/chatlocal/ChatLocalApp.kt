@@ -38,6 +38,7 @@ class ChatLocalApp : Application() {
             }
         )
         runCatching { Routines.scheduleAll(this) }
+        runCatching { ServiceAlertWorker.schedule(this, pt.rui.chatlocal.data.Store(this).loadSettings().serviceAlerts) }
     }
 
     companion object {
