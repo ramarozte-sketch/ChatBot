@@ -252,7 +252,17 @@ if ($SemImagens) {
     if (-not (Test-Path $pyComfy)) { & $base -m venv (Join-Path $comfyDir 'venv') | Out-Host }
     Write-Host "  A instalar o PyTorch para a RTX 5070 (~3 GB, pode demorar)..."
     & $pyComfy -m pip install --upgrade pip | Out-Host
-    & $pyComfy -m pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128 | Out-Host
+    # RTX 5070 (Blackwell): o ComfyUI pede o PyTorch com CUDA 13 (cu130); se a placa nao o aceitar, volta ao cu128
+    $cudaAtual = (& $pyComfy -c "import torch; print(torch.version.cuda or '')" 2>$null | Out-String).Trim()
+    if (-not $cudaAtual.StartsWith('13')) {
+      $extra = @(); if ($cudaAtual) { $extra = @('--force-reinstall', '--no-deps') }
+      & $pyComfy -m pip install --upgrade @extra torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu130 | Out-Host
+      $gpuOk = (& $pyComfy -c "import torch; print(torch.cuda.is_available())" 2>$null | Out-String).Trim()
+      if ($gpuOk -ne 'True') {
+        Aviso "O PyTorch CUDA 13 nao funcionou com o driver atual (atualiza o driver NVIDIA). A usar CUDA 12.8."
+        & $pyComfy -m pip install --force-reinstall --no-deps torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128 | Out-Host
+      } else { Ok "PyTorch com CUDA 13 pronto (mais rapido na RTX 5070)" }
+    } else { Ok "PyTorch com CUDA 13 ja instalado" }
     & $pyComfy -m pip install -r (Join-Path $comfyDir 'requirements.txt') | Out-Host
     if ($LASTEXITCODE -ne 0) { Aviso "Algumas dependencias do ComfyUI falharam (ve $log)." }
     $ckptDir = Join-Path $comfyDir 'models\checkpoints'
