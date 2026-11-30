@@ -34,6 +34,8 @@ import androidx.compose.ui.platform.LocalContext
 import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Routine
 import pt.rui.chatlocal.data.newId
+import pt.rui.chatlocal.data.CLOUD_PREFIX
+import pt.rui.chatlocal.data.AUTO_MODEL
 import pt.rui.chatlocal.Backup
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -294,7 +296,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 )
                 ExposedDropdownMenu(expanded = fastMenu, onDismissRequest = { fastMenu = false }) {
                     DropdownMenuItem(text = { Text("Automático") }, onClick = { s = s.copy(fastModel = ""); fastMenu = false })
-                    models.filter { !it.startsWith(pt.rui.chatlocal.data.CLOUD_PREFIX) && it != pt.rui.chatlocal.data.AUTO_MODEL }.forEach { m ->
+                    models.filter { !it.startsWith(CLOUD_PREFIX) && it != AUTO_MODEL }.forEach { m ->
                         DropdownMenuItem(text = { Text(m) }, onClick = { s = s.copy(fastModel = m); fastMenu = false })
                     }
                 }
