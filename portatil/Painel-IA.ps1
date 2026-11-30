@@ -46,7 +46,7 @@ foreach ($k in $servicos.Keys) {
 [xml]$xaml = @"
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-        Title="IA Local" Width="640" Height="860" MinWidth="560" MinHeight="600"
+        Title="IA Local" Width="1140" Height="700" MinWidth="900" MinHeight="560"
         WindowStartupLocation="CenterScreen" Background="#161514" FontFamily="Segoe UI Variable Display, Segoe UI">
   <Window.Resources>
     <SolidColorBrush x:Key="Fg" Color="#F3F1EA"/>
@@ -57,8 +57,8 @@ foreach ($k in $servicos.Keys) {
       <Setter Property="BorderBrush" Value="#2F2D2A"/>
       <Setter Property="BorderThickness" Value="1"/>
       <Setter Property="CornerRadius" Value="14"/>
-      <Setter Property="Padding" Value="18,14"/>
-      <Setter Property="Margin" Value="0,0,0,10"/>
+      <Setter Property="Padding" Value="18,11"/>
+      <Setter Property="Margin" Value="0,0,0,9"/>
     </Style>
     <Style x:Key="Base" TargetType="Button">
       <Setter Property="Foreground" Value="#F3F1EA"/>
@@ -92,62 +92,90 @@ foreach ($k in $servicos.Keys) {
       <Setter Property="Background" Value="Transparent"/><Setter Property="BorderThickness" Value="0"/>
       <Setter Property="Foreground" Value="#A19E95"/><Setter Property="FontWeight" Value="Normal"/><Setter Property="Padding" Value="10,8"/>
     </Style>
+    <Style x:Key="Lbl" TargetType="TextBlock">
+      <Setter Property="FontSize" Value="10"/><Setter Property="Foreground" Value="#A19E95"/>
+    </Style>
   </Window.Resources>
-  <ScrollViewer VerticalScrollBarVisibility="Auto">
-    <StackPanel Margin="28,26,28,24">
-      <Grid Margin="0,0,0,18">
-        <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+  <Grid Margin="28,22,28,20">
+    <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+
+    <Grid Margin="0,0,0,16">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+      <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+        <TextBlock Text="IA Local" FontSize="30" FontFamily="Georgia" Foreground="{StaticResource Fg}"/>
+        <TextBlock x:Name="resumo" Text="A verificar os serviços…" FontSize="14" Foreground="{StaticResource Mut}" Margin="18,0,0,4" VerticalAlignment="Bottom"/>
+      </StackPanel>
+      <Button x:Name="abrir" Grid.Column="1" Content="Abrir o chat  ↗" Style="{StaticResource Primary}" Padding="20,11" VerticalAlignment="Center"/>
+    </Grid>
+
+    <Grid Grid.Row="1">
+      <Grid.ColumnDefinitions><ColumnDefinition Width="330"/><ColumnDefinition Width="24"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+
+      <ScrollViewer VerticalScrollBarVisibility="Auto">
         <StackPanel>
-          <TextBlock Text="IA Local" FontSize="30" FontFamily="Georgia" Foreground="{StaticResource Fg}"/>
-          <TextBlock x:Name="resumo" Text="A verificar os serviços…" FontSize="13" Foreground="{StaticResource Mut}" Margin="0,4,0,0"/>
+          <TextBlock Text="MÁQUINA" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,0,0,8"/>
+          <Border Style="{StaticResource Card}" Padding="18,14">
+            <StackPanel>
+              <TextBlock Text="PLACA GRÁFICA" Style="{StaticResource Lbl}"/>
+              <StackPanel Orientation="Horizontal" Margin="0,2,0,0">
+                <TextBlock x:Name="gpu" Text="—" FontSize="22" Foreground="{StaticResource Fg}"/>
+                <TextBlock x:Name="gpu2" Text="" FontSize="12" Foreground="{StaticResource Mut}" Margin="12,0,0,4" VerticalAlignment="Bottom"/>
+              </StackPanel>
+              <Border Height="4" CornerRadius="2" Background="#33302C" Margin="0,8,0,14">
+                <Border x:Name="vram" Height="4" CornerRadius="2" Background="#D97757" HorizontalAlignment="Left" Width="0"/>
+              </Border>
+              <Grid>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+                <StackPanel>
+                  <TextBlock Text="MEMÓRIA" Style="{StaticResource Lbl}"/>
+                  <TextBlock x:Name="ram" Text="—" FontSize="16" Foreground="{StaticResource Fg}" Margin="0,2,0,0"/>
+                  <TextBlock x:Name="cpu" Text="" FontSize="11" Foreground="{StaticResource Mut}"/>
+                </StackPanel>
+                <StackPanel Grid.Column="1">
+                  <TextBlock Text="ENERGIA" Style="{StaticResource Lbl}"/>
+                  <TextBlock x:Name="energia" Text="—" FontSize="13" Foreground="{StaticResource Fg}" Margin="0,4,0,0" TextWrapping="Wrap"/>
+                </StackPanel>
+              </Grid>
+              <TextBlock Text="MODELO CARREGADO" Style="{StaticResource Lbl}" Margin="0,14,0,0"/>
+              <TextBlock x:Name="modelo" Text="nenhum" FontSize="13" Foreground="{StaticResource Fg}" Margin="0,3,0,0" TextWrapping="Wrap"/>
+            </StackPanel>
+          </Border>
+
+          <TextBlock Text="AÇÕES" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,10,0,8"/>
+          <UniformGrid Columns="2">
+            <Button x:Name="ligarTudo" Content="Ligar tudo" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
+            <Button x:Name="desligarTudo" Content="Desligar tudo" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
+            <Button x:Name="libertar" Content="Libertar a placa" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
+            <Button x:Name="qr" Content="Código QR" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
+            <Button x:Name="registos" Content="Pasta de registos" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
+            <Button x:Name="diag" Content="Diagnóstico" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
+          </UniformGrid>
+          <TextBlock x:Name="msg" Text="" FontSize="12" Foreground="{StaticResource Acc}" Margin="4,6,0,0" TextWrapping="Wrap"/>
         </StackPanel>
-        <Button x:Name="abrir" Grid.Column="1" Content="Abrir o chat  ↗" Style="{StaticResource Primary}" Padding="18,11" VerticalAlignment="Center"/>
-      </Grid>
+      </ScrollViewer>
 
-      <Border Style="{StaticResource Card}" Padding="18,16">
-        <Grid>
-          <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+      <DockPanel Grid.Column="2">
+        <TextBlock DockPanel.Dock="Top" Text="SERVIÇOS" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,0,0,8"/>
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
           <StackPanel>
-            <TextBlock Text="PLACA GRÁFICA" FontSize="10" Foreground="{StaticResource Mut}"/>
-            <TextBlock x:Name="gpu" Text="—" FontSize="20" Foreground="{StaticResource Fg}" Margin="0,4,0,0"/>
-            <TextBlock x:Name="gpu2" Text="" FontSize="11" Foreground="{StaticResource Mut}"/>
-            <Border Height="4" CornerRadius="2" Background="#33302C" Margin="0,8,16,0">
-              <Border x:Name="vram" Height="4" CornerRadius="2" Background="#D97757" HorizontalAlignment="Left" Width="0"/>
-            </Border>
+            $cards
           </StackPanel>
-          <StackPanel Grid.Column="1">
-            <TextBlock Text="MEMÓRIA E CPU" FontSize="10" Foreground="{StaticResource Mut}"/>
-            <TextBlock x:Name="ram" Text="—" FontSize="20" Foreground="{StaticResource Fg}" Margin="0,4,0,0"/>
-            <TextBlock x:Name="cpu" Text="" FontSize="11" Foreground="{StaticResource Mut}"/>
-          </StackPanel>
-          <StackPanel Grid.Column="2">
-            <TextBlock Text="MODELO CARREGADO" FontSize="10" Foreground="{StaticResource Mut}"/>
-            <TextBlock x:Name="modelo" Text="nenhum" FontSize="14" Foreground="{StaticResource Fg}" Margin="0,6,0,0" TextWrapping="Wrap"/>
-            <TextBlock x:Name="energia" Text="" FontSize="11" Foreground="{StaticResource Mut}" Margin="0,4,0,0"/>
-          </StackPanel>
-        </Grid>
-      </Border>
+        </ScrollViewer>
+      </DockPanel>
+    </Grid>
 
-      <TextBlock Text="SERVIÇOS" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,14,0,8"/>
-      $cards
-
-      <TextBlock Text="AÇÕES" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,14,0,8"/>
-      <WrapPanel>
-        <Button x:Name="ligarTudo" Content="Ligar tudo" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
-        <Button x:Name="desligarTudo" Content="Desligar tudo" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
-        <Button x:Name="libertar" Content="Libertar a placa gráfica" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
-        <Button x:Name="qr" Content="Código QR do telemóvel" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
-        <Button x:Name="registos" Content="Pasta de registos" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
-        <Button x:Name="diag" Content="Diagnóstico" Style="{StaticResource Toggle}" Margin="0,0,8,8"/>
-      </WrapPanel>
-      <TextBlock x:Name="msg" Text="" FontSize="12" Foreground="{StaticResource Acc}" Margin="4,8,0,0" TextWrapping="Wrap"/>
-      <TextBlock x:Name="enderecos" Text="" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,14,0,0" TextWrapping="Wrap"/>
-    </StackPanel>
-  </ScrollViewer>
+    <TextBlock x:Name="enderecos" Grid.Row="2" Text="" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,12,0,0" TextWrapping="Wrap"/>
+  </Grid>
 </Window>
 "@
 
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
+# Cabe sempre no ecra (formato horizontal, ate 92% da area util)
+$wa = [Windows.SystemParameters]::WorkArea
+$win.Width = [Math]::Min($win.Width, $wa.Width * 0.92)
+$win.Height = [Math]::Min($win.Height, $wa.Height * 0.92)
+$win.MinWidth = [Math]::Min($win.MinWidth, $win.Width)
+$win.MinHeight = [Math]::Min($win.MinHeight, $win.Height)
 function E($n) { $win.FindName($n) }
 
 # ---------------------------------------------------------------- Acoes
@@ -232,7 +260,7 @@ function Atualizar {
     if ($g) {
       $p = $g.Split(',') | ForEach-Object { $_.Trim() }
       (E 'gpu').Text = "$($p[1]) %"
-      (E 'gpu2').Text = "$([math]::Round([double]$p[2]/1024,1)) / $([math]::Round([double]$p[3]/1024,1)) GB · $($p[4]) °C"
+      (E 'gpu2').Text = "$([math]::Round([double]$p[2]/1024,1)) / $([math]::Round([double]$p[3]/1024,1)) GB · $([math]::Round([double]$p[4])) °C"
       $largura = ((E 'vram').Parent.ActualWidth)
       if ($largura -gt 0) { (E 'vram').Width = $largura * [double]$p[2] / [double]$p[3] }
     }
@@ -249,7 +277,7 @@ function Atualizar {
       (E 'modelo').Text = if ($nomes.Count) { $nomes -join "`n" } else { 'nenhum' }
     } catch { (E 'modelo').Text = '—' }
     $bat = Get-CimInstance Win32_Battery | Select-Object -First 1
-    if ($bat) { (E 'energia').Text = "Bateria $($bat.EstimatedChargeRemaining) %" + $(if ($bat.BatteryStatus -eq 2) { ' · à corrente' } else { ' · sem corrente' }) }
+    if ($bat) { (E 'energia').Text = "Bateria $($bat.EstimatedChargeRemaining) %" + $(if ($bat.BatteryStatus -eq 2) { "`nà corrente" } else { "`nsem corrente" }) }
   }
 }
 
