@@ -1142,6 +1142,12 @@ class ChatViewModel(private val app: Application) {
         laptop.action(base, key, action, service)
     }
 
+    /** Registos do portatil: nome vazio = lista; senao, as ultimas linhas. */
+    suspend fun laptopLogs(name: String = "", lines: Int = 300): Result<JSONObject> = runCatching {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.logs(base, key, name, lines)
+    }
+
     /** Endereco do painel no browser (com a chave). */
     suspend fun laptopPanelUrl(): String? = laptopTarget()?.let { (b, k) -> "$b/estado?k=${Uri.encode(k)}" }
 
@@ -1921,6 +1927,18 @@ class ChatViewModel(private val app: Application) {
         val f = File(dir, img.file)
         imageFile(img).copyTo(f, overwrite = true)
         return FileProvider.getUriForFile(app, "${app.packageName}.fotos", f)
+    }
+
+    /** Abre uma conversa nova a pedir ao modelo que analise um registo do portatil. */
+    fun analyzeLog(name: String, text: String) {
+        newChat()
+        val att = Attachment(name = "registo-$name.txt", mime = "text/plain", text = text.takeLast(24_000))
+        _ui.update { it.copy(attachments = listOf(att)) }
+        if (!send(
+                "Analisa este registo do serviço \"$name\" da minha IA local (Windows, Ollama, Open WebUI, ComfyUI, conectores MCP). " +
+                    "Diz-me qual é o problema, a causa mais provável e os passos exatos para o corrigir."
+            )
+        ) toast("Não consegui enviar: o chat precisa de um modelo disponível (podes usar o da nuvem ou partilhar o registo).")
     }
 
     fun useImageInChat(img: GeneratedImage) {

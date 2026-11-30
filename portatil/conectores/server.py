@@ -764,6 +764,44 @@ def dormir() -> str:
     return "O portátil vai adormecer daqui a 5 segundos. Para o acordar, usa \"Acordar portátil\" na app (na rede de casa)."
 
 
+def _ler_fim(caminho: Path, linhas: int) -> str:
+    """Le as ultimas linhas de um ficheiro de registo (UTF-8, UTF-16 ou ANSI)."""
+    dados = caminho.read_bytes()[-400_000:]
+    if dados.startswith(b"\xff\xfe") or dados[1:2] == b"\x00":
+        texto = dados.decode("utf-16-le", errors="replace")
+    else:
+        try:
+            texto = dados.decode("utf-8")
+        except UnicodeDecodeError:
+            texto = dados.decode("cp1252", errors="replace")
+    return "\n".join(texto.replace("\r", "").splitlines()[-linhas:])
+
+
+def registos(nome: str = "", linhas: int = 150) -> dict:
+    """Lista os registos disponiveis ou devolve o fim de um deles."""
+    pasta = Path.home() / "IA-Local-registos"
+    mapa = {k: Path(v) for k, v in (cfg().get("registos") or {}).items()}
+    for k in ("openwebui", "comfyui", "conectores"):
+        mapa.setdefault(k, pasta / f"{k}.log")
+    mapa.setdefault("ollama", Path(os.environ.get("LOCALAPPDATA", "")) / "Ollama" / "server.log")
+    mapa.setdefault("instalador", Path.home() / "setup-ia.log")
+    disponiveis = [k for k, v in mapa.items() if v.exists()]
+    if not nome:
+        return {"registos": disponiveis}
+    f = mapa.get(nome)
+    if not f or not f.exists():
+        return {"erro": f"Registo '{nome}' nao existe. Disponiveis: {', '.join(disponiveis)}"}
+    return {"registo": nome, "ficheiro": str(f), "texto": _ler_fim(f, max(10, min(1000, int(linhas))))}
+
+
+@mcp.tool(title="PC: ler registos", annotations=READ)
+def pc_registos(nome: str = "", linhas: int = 150) -> str:
+    """Le os registos da IA local para analisar problemas. nome: 'openwebui', 'comfyui', 'conectores', 'ollama' ou 'instalador'
+    (vazio = lista os disponiveis). Devolve as ultimas linhas."""
+    r = registos(nome, linhas)
+    return r.get("texto") or json.dumps(r, ensure_ascii=False)
+
+
 @mcp.tool(title="PC: estado do portátil", annotations=READ)
 def pc_estado() -> str:
     """Estado do portatil: servicos (Ollama, Open WebUI, ComfyUI, conectores), modelos carregados, placa grafica, CPU, RAM, bateria e Funnel."""
@@ -887,6 +925,12 @@ class ChaveDeAcesso:
             return
         if path.rstrip("/").endswith("/estado/json"):
             info = await asyncio.to_thread(estado_portatil)
+            await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/registos"):
+            nome = (query.get("f") or [""])[0]
+            n = int((query.get("n") or ["200"])[0] or 200)
+            info = await asyncio.to_thread(registos, nome, n)
             await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
             return
         if path.rstrip("/").endswith("/estado/acao") and scope.get("method") == "POST":

@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.outlined.Bedtime
+import androidx.compose.material.icons.outlined.Article
 import androidx.compose.material.icons.outlined.CleaningServices
 import androidx.compose.material.icons.outlined.OpenInBrowser
 import androidx.compose.material.icons.outlined.PowerSettingsNew
@@ -39,6 +41,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var loading by remember { mutableStateOf(false) }
     var msg by remember { mutableStateOf<String?>(null) }
     var confirmSleep by remember { mutableStateOf(false) }
+    var showLogs by remember { mutableStateOf(false) }
     var tick by remember { mutableStateOf(0) }
 
     suspend fun load() {
@@ -170,6 +173,9 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 FilledTonalButton(enabled = error == null, onClick = { act("gpu") }) {
                     Icon(Icons.Outlined.CleaningServices, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Libertar a placa")
                 }
+                OutlinedButton(enabled = error == null, onClick = { showLogs = true }) {
+                    Icon(Icons.Outlined.Article, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Registos")
+                }
                 OutlinedButton(onClick = {
                     scope.launch {
                         vm.laptopPanelUrl()?.let { u -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }
@@ -189,6 +195,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         }
     }
 
+    if (showLogs) LogsDialog(vm, onClose = { showLogs = false })
     if (confirmSleep) {
         AlertDialog(
             onDismissRequest = { confirmSleep = false },
@@ -197,5 +204,81 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             confirmButton = { TextButton(onClick = { confirmSleep = false; act("dormir") }) { Text("Pôr a dormir") } },
             dismissButton = { TextButton(onClick = { confirmSleep = false }) { Text("Cancelar") } },
         )
+    }
+}
+
+private val LOG_NAMES = mapOf(
+    "openwebui" to "Chat", "comfyui" to "Imagens", "conectores" to "Conectores", "ollama" to "Ollama", "instalador" to "Instalador",
+)
+
+/** Mostra os registos do portatil, para perceber e corrigir problemas. */
+@Composable
+private fun LogsDialog(vm: ChatViewModel, onClose: () -> Unit) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var names by remember { mutableStateOf<List<String>>(emptyList()) }
+    var sel by remember { mutableStateOf("openwebui") }
+    var text by remember { mutableStateOf("A carregar…") }
+    var errorsOnly by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        vm.laptopLogs().onSuccess { o ->
+            val a = o.optJSONArray("registos")
+            names = if (a == null) emptyList() else (0 until a.length()).map { a.getString(it) }
+            if (sel !in names) names.firstOrNull()?.let { sel = it }
+        }.onFailure { text = "Falhou: ${it.message}" }
+    }
+    LaunchedEffect(sel) {
+        text = "A carregar…"
+        text = vm.laptopLogs(sel, 400).fold(
+            { it.optString("texto").ifBlank { it.optString("erro", "(vazio)") } },
+            { "Falhou: ${it.message}" },
+        )
+    }
+    val shown = if (!errorsOnly) text else text.lines()
+        .filter { Regex("(?i)error|erro|exception|traceback|fail|falh|warn|denied|refused|parou").containsMatchIn(it) }
+        .joinToString("\n").ifBlank { "Sem erros nas últimas linhas." }
+    androidx.compose.ui.window.Dialog(
+        onDismissRequest = onClose,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Surface(Modifier.fillMaxSize()) {
+            Column(Modifier.fillMaxSize().padding(12.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Registos do portátil", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = onClose) { Text("Fechar") }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    names.forEach { n -> FilterChip(selected = n == sel, onClick = { sel = n }, label = { Text(LOG_NAMES[n] ?: n) }) }
+                    FilterChip(selected = errorsOnly, onClick = { errorsOnly = !errorsOnly }, label = { Text("Só erros") })
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        scope.launch {
+                            text = "A carregar…"
+                            text = vm.laptopLogs(sel, 400).fold({ it.optString("texto") }, { "Falhou: ${it.message}" })
+                        }
+                    }) { Text("Atualizar") }
+                    TextButton(onClick = {
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, "Registo ${LOG_NAMES[sel] ?: sel} da IA local")
+                            putExtra(Intent.EXTRA_TEXT, shown.takeLast(60_000))
+                        }
+                        ctx.startActivity(Intent.createChooser(send, "Partilhar registo"))
+                    }) { Text("Partilhar") }
+                    TextButton(onClick = { vm.analyzeLog(LOG_NAMES[sel] ?: sel, shown); onClose() }) { Text("Analisar no chat") }
+                }
+                androidx.compose.foundation.text.selection.SelectionContainer(Modifier.weight(1f)) {
+                    val vs = rememberScrollState()
+                    LaunchedEffect(shown) { vs.scrollTo(vs.maxValue) }
+                    Text(
+                        shown,
+                        style = MaterialTheme.typography.bodySmall.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace),
+                        modifier = Modifier.fillMaxSize().verticalScroll(vs).horizontalScroll(rememberScrollState()),
+                        softWrap = false,
+                    )
+                }
+            }
+        }
     }
 }

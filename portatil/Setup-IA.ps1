@@ -433,49 +433,108 @@ try {
 } catch { Aviso "Permissao de administrador recusada. O telemovel pode nao conseguir ligar." }
 
 $launcher = Join-Path $webDir 'Iniciar-IA.cmd'
+$regDir = Join-Path $HOME 'IA-Local-registos'
+New-Item -ItemType Directory -Force $regDir | Out-Null
+
+# Cada servico tem o seu .cmd, que guarda tudo o que o servico escreve num registo (IA-Local-registos\<id>.log)
+function Novo-ServicoCmd($id, $nome, $pasta, $comando, $ambiente = '') {
+  $f = Join-Path $webDir "Iniciar-$id.cmd"
+  $txt = @"
+@echo off
+title IA Local - $nome
+set PYTHONUNBUFFERED=1
+set PYTHONIOENCODING=utf-8
+$ambiente
+if not exist "%USERPROFILE%\IA-Local-registos" mkdir "%USERPROFILE%\IA-Local-registos"
+set LOG=%USERPROFILE%\IA-Local-registos\$id.log
+for %%F in ("%LOG%") do if %%~zF GTR 5000000 move /y "%LOG%" "%LOG%.antigo" >nul
+echo.>> "%LOG%"
+echo ===== %date% %time% a arrancar: $nome =====>> "%LOG%"
+echo $nome a correr. Nao feches esta janela.
+echo Registo: %LOG%
+cd /d "$pasta"
+$comando >> "%LOG%" 2>&1
+echo ===== %date% %time% $nome parou (codigo %errorlevel%) =====>> "%LOG%"
+"@
+  Escrever-Utf8 $f $txt
+  return $f
+}
+
+$ambWeb = @"
+set OLLAMA_BASE_URL=http://127.0.0.1:11434
+set WEBUI_AUTH=True
+set ENABLE_SIGNUP=True
+set ENABLE_API_KEY=True
+set ENABLE_API_KEYS=True
+set USER_PERMISSIONS_FEATURES_API_KEYS=True
+set CORS_ALLOW_ORIGIN=*
+set DATA_DIR=%USERPROFILE%\open-webui\data
+set DEFAULT_MODELS=$modeloPrincipal
+"@
+$launcherWeb = Novo-ServicoCmd 'openwebui' 'Open WebUI (chat)' '%USERPROFILE%\open-webui' '"%USERPROFILE%\open-webui\Scripts\open-webui.exe" serve --host 0.0.0.0 --port 8080' $ambWeb
+$launcherComfy = $null; $launcherCon = $null
 $linhasExtra = ''
 if ($okImagens) {
-  $linhasExtra += "start `"ComfyUI`" /min /d `"%USERPROFILE%\ComfyUI`" `"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe`" main.py --listen 0.0.0.0 --port 8188`r`n"
+  $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' '"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188'
+  $linhasExtra += "start `"ComfyUI`" /min `"$launcherComfy`"`r`n"
 }
 if ($okConectores) {
-  $linhasExtra += "start `"Conectores`" /min /d `"%USERPROFILE%\conectores`" `"%USERPROFILE%\conectores\venv\Scripts\python.exe`" server.py`r`n"
+  $launcherCon = Novo-ServicoCmd 'conectores' 'Conectores e voz' '%USERPROFILE%\conectores' '"%USERPROFILE%\conectores\venv\Scripts\python.exe" server.py'
+  $linhasExtra += "start `"Conectores`" /min `"$launcherCon`"`r`n"
 }
-$launcherWeb = Join-Path $webDir 'Iniciar-OpenWebUI.cmd'
-$cmdWeb = @"
-@echo off
-title IA Local - Open WebUI (fecha esta janela para desligar o chat)
-set OLLAMA_BASE_URL=http://127.0.0.1:11434
-set WEBUI_AUTH=True
-set ENABLE_SIGNUP=True
-set ENABLE_API_KEY=True
-set ENABLE_API_KEYS=True
-set USER_PERMISSIONS_FEATURES_API_KEYS=True
-set CORS_ALLOW_ORIGIN=*
-set DATA_DIR=%USERPROFILE%\open-webui\data
-set DEFAULT_MODELS=$modeloPrincipal
-"%USERPROFILE%\open-webui\Scripts\open-webui.exe" serve --host 0.0.0.0 --port 8080
-"@
-Escrever-Utf8 $launcherWeb $cmdWeb
 $cmd = @"
 @echo off
-title IA Local - Open WebUI (fecha esta janela para desligar o chat)
-set OLLAMA_BASE_URL=http://127.0.0.1:11434
-set WEBUI_AUTH=True
-set ENABLE_SIGNUP=True
-set ENABLE_API_KEY=True
-set ENABLE_API_KEYS=True
-set USER_PERMISSIONS_FEATURES_API_KEYS=True
-set CORS_ALLOW_ORIGIN=*
-set DATA_DIR=%USERPROFILE%\open-webui\data
-set DEFAULT_MODELS=$modeloPrincipal
+title IA Local
 tasklist /FI "IMAGENAME eq ollama.exe" | find /I "ollama.exe" >nul || start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"
 $linhasExtra
-if /I not "%1"=="/semjanela" start "" /min cmd /c "timeout /t 15 >nul & start http://localhost:8080"
-echo A iniciar a IA local...
-"%USERPROFILE%\open-webui\Scripts\open-webui.exe" serve --host 0.0.0.0 --port 8080
+if /I not "%1"=="/semjanela" start "" /min cmd /c "timeout /t 25 >nul & start http://localhost:8080"
+echo A iniciar a IA local (o chat demora 1-3 minutos a ficar pronto)...
+call "$launcherWeb"
 "@
 Escrever-Utf8 $launcher $cmd
-Ok "Lancador criado"
+Ok "Lancador criado (registos em $regDir)"
+
+# Diagnostico: junta registos e estado do sistema num zip para analisar problemas
+$diag = Join-Path $webDir 'Diagnostico-IA.ps1'
+$diagTxt = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$agora = Get-Date -Format 'yyyy-MM-dd_HH-mm'
+$tmp = Join-Path $env:TEMP "ia-diag-$agora"
+New-Item -ItemType Directory -Force $tmp | Out-Null
+Write-Host "A recolher o diagnostico da IA local..." -ForegroundColor Cyan
+function Guardar($nome, $bloco) { try { (& $bloco 2>&1 | Out-String -Width 250) | Set-Content -Encoding UTF8 (Join-Path $tmp $nome) } catch { "erro: $_" | Set-Content (Join-Path $tmp $nome) } }
+$reg = Join-Path $HOME 'IA-Local-registos'
+if (Test-Path $reg) { Copy-Item $reg (Join-Path $tmp 'registos') -Recurse }
+Copy-Item (Join-Path $HOME 'setup-ia.log') $tmp
+$ol = Join-Path $env:LOCALAPPDATA 'Ollama\server.log'
+if (Test-Path $ol) { Get-Content $ol -Tail 400 | Set-Content -Encoding UTF8 (Join-Path $tmp 'ollama-server.log') }
+$cfg = Join-Path $HOME 'conectores\config.json'
+if (Test-Path $cfg) {
+  (Get-Content $cfg -Raw) -replace '("(token|[a-z_]*token|[a-z_]*password|[a-z_]*secret|[a-z_]*psk)"\s*:\s*")[^"]*"', '$1***"' | Set-Content -Encoding UTF8 (Join-Path $tmp 'config-conectores.json')
+}
+Guardar 'servicos.txt' {
+  foreach ($u in 'http://127.0.0.1:11434/api/version','http://127.0.0.1:8080/health','http://127.0.0.1:8188/system_stats','http://127.0.0.1:8765/estado') {
+    try { $r = Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 8; "OK   $u ($($r.StatusCode))" } catch { "FALHA $u : $($_.Exception.Message)" }
+  }
+  ''; 'Portas a escutar:'
+  Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 8080,8188,8765,11434 } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess).ProcessName)" }
+}
+Guardar 'rede.txt' { ipconfig /all; Get-NetConnectionProfile | Format-List Name,InterfaceAlias,NetworkCategory,IPv4Connectivity }
+Guardar 'firewall.txt' { Get-NetFirewallRule -DisplayName 'IA Local*' | ForEach-Object { $_ | Format-List DisplayName,Enabled,Profile,Direction,Action; $_ | Get-NetFirewallPortFilter | Format-List LocalPort; $_ | Get-NetFirewallAddressFilter | Format-List RemoteAddress } }
+Guardar 'gpu.txt' { nvidia-smi; & "$HOME\ComfyUI\venv\Scripts\python.exe" -c "import torch;print('torch',torch.__version__,'cuda',torch.version.cuda,'gpu',torch.cuda.is_available())" }
+Guardar 'versoes.txt' { [Environment]::OSVersion; & ollama --version; & ollama list; & "$HOME\open-webui\Scripts\python.exe" -m pip show open-webui; & "$HOME\conectores\venv\Scripts\python.exe" -m pip show mcp; Get-PSDrive C }
+Guardar 'tailscale.txt' { & "$env:ProgramFiles\Tailscale\tailscale.exe" status; & "$env:ProgramFiles\Tailscale\tailscale.exe" funnel status }
+Guardar 'energia.txt' { powercfg /a; powercfg /query SCHEME_CURRENT SUB_SLEEP }
+$zip = Join-Path ([Environment]::GetFolderPath('Desktop')) "IA-Local-diagnostico-$agora.zip"
+Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
+Remove-Item $tmp -Recurse -Force
+Write-Host ""
+Write-Host "Diagnostico guardado em: $zip" -ForegroundColor Green
+Write-Host "Envia este ficheiro ao Claude para analisar (as chaves e palavras-passe foram tapadas)." -ForegroundColor White
+Start-Process explorer.exe "/select,`"$zip`""
+'@
+Escrever-Utf8 $diag $diagTxt
+Ok "Diagnostico criado"
 
 # Como reiniciar cada servico (painel de estado da app e ferramenta pc_reiniciar_servico)
 if ($okConectores) {
@@ -483,9 +542,14 @@ if ($okConectores) {
     $sv = [ordered]@{
       ollama = @{ iniciar = 'start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"' }
       openwebui = @{ iniciar = "start `"Open WebUI`" /min `"$launcherWeb`"" }
-      conectores = @{ iniciar = 'start "Conectores" /min /d "%USERPROFILE%\conectores" "%USERPROFILE%\conectores\venv\Scripts\python.exe" server.py' }
+      conectores = @{ iniciar = "start `"Conectores`" /min `"$launcherCon`"" }
     }
-    if ($okImagens) { $sv.comfyui = @{ iniciar = 'start "ComfyUI" /min /d "%USERPROFILE%\ComfyUI" "%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188' } }
+    if ($okImagens) { $sv.comfyui = @{ iniciar = "start `"ComfyUI`" /min `"$launcherComfy`"" } }
+    $cfgObj0 = Get-Content $cfgPath -Raw | ConvertFrom-Json
+    $reg = [ordered]@{ openwebui = (Join-Path $regDir 'openwebui.log'); comfyui = (Join-Path $regDir 'comfyui.log'); conectores = (Join-Path $regDir 'conectores.log');
+      ollama = (Join-Path $env:LOCALAPPDATA 'Ollama\server.log'); instalador = $log }
+    if ($cfgObj0.PSObject.Properties['registos']) { $cfgObj0.registos = $reg } else { $cfgObj0 | Add-Member -NotePropertyName registos -NotePropertyValue $reg }
+    Escrever-Utf8 $cfgPath ($cfgObj0 | ConvertTo-Json -Depth 5)
     $cfgObj = Get-Content $cfgPath -Raw | ConvertFrom-Json
     if ($cfgObj.PSObject.Properties['servicos']) { $cfgObj.servicos = $sv } else { $cfgObj | Add-Member -NotePropertyName servicos -NotePropertyValue $sv }
     Escrever-Utf8 $cfgPath ($cfgObj | ConvertTo-Json -Depth 5)
@@ -546,13 +610,24 @@ if (-not $jaCorre) {
   Write-Host "  A arrancar o Open WebUI (a primeira vez pode demorar varios minutos)..."
 }
 $owOk = $false
-for ($i = 0; $i -lt 120; $i++) {
-  try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $owOk = $true; break }
-  catch { Start-Sleep -Seconds 5 }
+$logWeb = Join-Path $regDir 'openwebui.log'
+$inicio = Get-Date
+$ultimaLinha = ''
+while (((Get-Date) - $inicio).TotalMinutes -lt 15) {
+  try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $owOk = $true; break } catch { }
+  Start-Sleep -Seconds 5
+  $seg = [int]((Get-Date) - $inicio).TotalSeconds
+  $l = ''
+  if (Test-Path $logWeb) { $l = (Get-Content $logWeb -Tail 6 -ErrorAction SilentlyContinue | Where-Object { $_.Trim() } | Select-Object -Last 1) }
+  if ($l -and $l -ne $ultimaLinha) { $ultimaLinha = $l; Write-Host ("  [{0,4}s] {1}" -f $seg, ($l.Substring(0, [Math]::Min(150, $l.Length)))) -ForegroundColor DarkGray }
+  elseif ($seg % 30 -lt 5) { Write-Host ("  [{0,4}s] ainda a arrancar..." -f $seg) -ForegroundColor DarkGray }
+  if ($l -match 'parou \(codigo') { break }
 }
 $apiKey = ''
 if (-not $owOk) {
-  Aviso "O Open WebUI nao respondeu em 10 minutos. Abre o 'IA Local' e volta a correr o script mais tarde."
+  Aviso "O Open WebUI nao arrancou. Ultimas linhas do registo ($logWeb):"
+  if (Test-Path $logWeb) { Get-Content $logWeb -Tail 30 | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow } }
+  Aviso "Corre 'Diagnostico IA Local' no ambiente de trabalho e envia o zip ao Claude."
 } else {
   Ok "Open WebUI a correr"
   $tokenOw = $null
@@ -730,6 +805,12 @@ try {
   $rep.Description = 'Volta a verificar e corrigir a IA local (nao apaga nada)'
   $rep.Save()
   Ok "Atalho 'Reparar IA Local' no ambiente de trabalho (corre isto se algo deixar de funcionar)"
+  $dg = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Diagnostico IA Local.lnk'))
+  $dg.TargetPath = 'powershell.exe'
+  $dg.Arguments = "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$diag`""
+  $dg.Description = 'Junta os registos num zip para analisar problemas'
+  $dg.Save()
+  Ok "Atalho 'Diagnostico IA Local' (cria um zip com os registos para enviares)"
 } catch { }
 
 $problemas = 0
