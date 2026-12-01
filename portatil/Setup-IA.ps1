@@ -957,25 +957,38 @@ if (-not $SemTailscale -and (Test-Path $ts)) {
   if ($tsIp -match '^100\.') { Ok "Tailscale ligado: $tsIp" } else { $tsIp = ''; Aviso "Tailscale sem sessao (podes entrar mais tarde pelo icone junto ao relogio)." }
 }
 
+# Corre o tailscale com limite de tempo (evita bloqueios a meio da instalacao)
+function TsRapido([string[]]$argumentos, [int]$segundos = 25) {
+  $j = Start-Job -ScriptBlock { param($exe, $a) & $exe @a 2>&1 | Out-String } -ArgumentList $ts, $argumentos
+  $r = ''
+  if (Wait-Job $j -Timeout $segundos) { $r = [string](Receive-Job $j) } else { Stop-Job $j -ErrorAction SilentlyContinue }
+  Remove-Job $j -Force -ErrorAction SilentlyContinue | Out-Null
+  return $r
+}
+
 $publico = ''
 if ($querFunnel -and $tsIp) {
   Titulo "Endereco publico seguro (Tailscale Funnel)"
-  $out = (& $ts funnel --bg 8080 2>&1 | Out-String)
+  # Cada chamada ao tailscale tem limite de tempo, para a instalacao nunca ficar bloqueada
+  $out = TsRapido @('funnel', '--bg', '8080') 30
   if ($out -match '(https://login\.tailscale\.com/\S+)') {
     Start-Process $Matches[1]
-    Write-Host "  No browser que abriu, carrega em 'Enable' para ativar o Funnel. Fico a espera..."
-    for ($i = 0; $i -lt 60; $i++) {
+    Write-Host "  No browser que abriu, carrega em 'Enable' para ativar o Funnel. Espero no maximo 3 minutos..."
+    for ($i = 0; $i -lt 36; $i++) {
       Start-Sleep -Seconds 5
-      $out = (& $ts funnel --bg 8080 2>&1 | Out-String)
+      $out = TsRapido @('funnel', '--bg', '8080') 20
       if ($out -notmatch 'login\.tailscale\.com') { break }
     }
+    if ($out -match 'login\.tailscale\.com') { Aviso "O Funnel ainda nao foi ativado no browser. Podes ativa-lo depois com o link acima." }
   }
-  if ($okConectores) { & $ts funnel --bg --set-path /mcp http://127.0.0.1:8765/mcp 2>&1 | Out-Null
-                       & $ts funnel --bg --set-path /tts http://127.0.0.1:8765/tts 2>&1 | Out-Null
-                       & $ts funnel --bg --set-path /estado http://127.0.0.1:8765/estado 2>&1 | Out-Null
-                       & $ts funnel --bg --set-path /stt http://127.0.0.1:8765/stt 2>&1 | Out-Null }
+  if ($okConectores -and $out -notmatch 'login\.tailscale\.com') {
+    TsRapido @('funnel', '--bg', '--set-path', '/mcp', 'http://127.0.0.1:8765/mcp') 20 | Out-Null
+    TsRapido @('funnel', '--bg', '--set-path', '/tts', 'http://127.0.0.1:8765/tts') 20 | Out-Null
+    TsRapido @('funnel', '--bg', '--set-path', '/estado', 'http://127.0.0.1:8765/estado') 20 | Out-Null
+    TsRapido @('funnel', '--bg', '--set-path', '/stt', 'http://127.0.0.1:8765/stt') 20 | Out-Null
+  }
   try {
-    $dns = ((& $ts status --json) | ConvertFrom-Json).Self.DNSName
+    $dns = ((TsRapido @('status', '--json') 20) | ConvertFrom-Json).Self.DNSName
     if ($dns) { $publico = "https://" + $dns.TrimEnd('.') }
   } catch { }
   if ($publico) {
