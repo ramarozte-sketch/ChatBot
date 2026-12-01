@@ -32,7 +32,10 @@ param(
   [switch]$SemArranqueAutomatico,
   [switch]$SemPerguntas,
   [int]$RamGB = 0,
-  [int]$VramGB = 0
+  [int]$VramGB = 0,
+  # Usado pelo instalador grafico: respostas em JSON e ficheiro de progresso
+  [string]$Respostas = '',
+  [string]$Progresso = ''
 )
 
 $ErrorActionPreference = 'Continue'
@@ -42,10 +45,44 @@ Start-Transcript -Path $log -Append | Out-Null
 $aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRaw = 'https://raw.githubusercontent.com/ramarozte-sketch/ChatBot/main/portatil'
 
-function Titulo($t) { Write-Host ""; Write-Host "=== $t ===" -ForegroundColor Cyan }
-function Ok($t)     { Write-Host "  [OK] $t" -ForegroundColor Green }
-function Aviso($t)  { Write-Host "  [!]  $t" -ForegroundColor Yellow }
-function Falha($t)  { Write-Host "  [X]  $t" -ForegroundColor Red; Stop-Transcript | Out-Null; exit 1 }
+# Respostas do instalador grafico (tudo escolhido antes de comecar)
+$R = $null
+if ($Respostas -and (Test-Path $Respostas)) {
+  try { $R = Get-Content $Respostas -Raw -Encoding UTF8 | ConvertFrom-Json; $SemPerguntas = $true } catch { $R = $null }
+}
+function Resp($chave, $atual) {
+  if ($R -and $R.PSObject.Properties[$chave] -and $null -ne $R.$chave) { return $R.$chave }
+  return $atual
+}
+if ($R) {
+  if (Resp 'semImagens' $false) { $SemImagens = $true }
+  if (Resp 'semConectores' $false) { $SemConectores = $true }
+  if (Resp 'semTailscale' $false) { $SemTailscale = $true }
+  if (Resp 'semArranque' $false) { $SemArranqueAutomatico = $true }
+  if ((Resp 'ram' 0) -gt 0) { $RamGB = [int](Resp 'ram' 0) }
+  if ((Resp 'vram' -1) -ge 0) { $VramGB = [int](Resp 'vram' 0); if ($VramGB -eq 0) { $VramGB = -1 } }
+}
+
+# Progresso para o instalador grafico (linhas "TIPO|texto" num ficheiro que a janela vai lendo)
+function Emitir($tipo, $texto) {
+  if (-not $Progresso) { return }
+  try {
+    $fs = [IO.File]::Open($Progresso, 'Append', 'Write', 'ReadWrite')
+    $b = [Text.Encoding]::UTF8.GetBytes("$tipo|$texto`n"); $fs.Write($b, 0, $b.Length); $fs.Close()
+  } catch { }
+}
+$script:ultimoPct = -1
+function Progresso($pct, $texto) {
+  $p = [int][math]::Floor($pct)
+  if ($p -eq $script:ultimoPct) { return }
+  $script:ultimoPct = $p
+  if ($Progresso) { Emitir 'PROG' "$p|$texto" } elseif ($p % 10 -eq 0) { Write-Host "    $p% $texto" -ForegroundColor DarkGray }
+}
+
+function Titulo($t) { $script:ultimoPct = -1; Write-Host ""; Write-Host "=== $t ===" -ForegroundColor Cyan; Emitir 'ETAPA' $t }
+function Ok($t)     { Write-Host "  [OK] $t" -ForegroundColor Green; Emitir 'OK' $t }
+function Aviso($t)  { Write-Host "  [!]  $t" -ForegroundColor Yellow; Emitir 'AVISO' $t }
+function Falha($t)  { Write-Host "  [X]  $t" -ForegroundColor Red; Emitir 'FALHA' $t; Stop-Transcript | Out-Null; exit 1 }
 
 function Atualizar-Path {
   $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
@@ -67,7 +104,45 @@ function Escrever-Utf8($caminho, $texto) {
 }
 
 function Descarregar($url, $destino) {
-  # curl.exe retoma downloads interrompidos (-C -)
+  # Download com progresso e retoma (se for interrompido, continua de onde parou)
+  $nome = Split-Path $destino -Leaf
+  for ($tent = 1; $tent -le 3; $tent++) {
+    try {
+      Add-Type -AssemblyName System.Net.Http
+      $h = New-Object System.Net.Http.HttpClientHandler
+      $h.AllowAutoRedirect = $true
+      $cli = New-Object System.Net.Http.HttpClient($h)
+      $cli.Timeout = [TimeSpan]::FromHours(6)
+      $ja = 0L
+      if (Test-Path $destino) { $ja = (Get-Item $destino).Length }
+      $req = New-Object System.Net.Http.HttpRequestMessage 'GET', $url
+      if ($ja -gt 0) { $req.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($ja, $null) }
+      $res = $cli.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+      if ([int]$res.StatusCode -eq 416) { $cli.Dispose(); return $true }   # ja estava completo
+      if (-not $res.IsSuccessStatusCode) { throw "HTTP $([int]$res.StatusCode)" }
+      $parcial = ([int]$res.StatusCode -eq 206)
+      if (-not $parcial) { $ja = 0L }
+      $total = $ja + [long]($res.Content.Headers.ContentLength)
+      $in = $res.Content.ReadAsStreamAsync().Result
+      $out = [IO.File]::Open($destino, $(if ($parcial) { 'Append' } else { 'Create' }), 'Write', 'None')
+      $buf = New-Object byte[] 1048576
+      $feito = $ja
+      while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+        $out.Write($buf, 0, $n); $feito += $n
+        if ($total -gt 0) {
+          $u = if ($total -ge 1GB) { 1GB } else { 1MB }; $un = if ($total -ge 1GB) { 'GB' } else { 'MB' }
+          Progresso (100.0 * $feito / $total) ("{0} - {1:N1} de {2:N1} {3}" -f $nome, ($feito / $u), ($total / $u), $un)
+        }
+      }
+      $out.Close(); $in.Close(); $cli.Dispose()
+      return $true
+    } catch {
+      try { if ($out) { $out.Close() } } catch { }
+      Write-Host "    Tentativa $tent falhou: $($_.Exception.Message)" -ForegroundColor DarkGray
+      Start-Sleep -Seconds 5
+    }
+  }
+  # Ultimo recurso: curl
   & curl.exe -L --fail --retry 3 -C - -o $destino $url
   return ($LASTEXITCODE -eq 0 -and (Test-Path $destino))
 }
@@ -131,6 +206,7 @@ function NovaPalavraPasse($n) {
 # Confirma a maquina (ou deixa escrever outros valores) e escolhe os modelos
 $ram = if ($RamGB -gt 0) { $RamGB } else { $ramDet }
 $vram = if ($VramGB -gt 0) { $VramGB } else { $vramDet }
+if ($VramGB -eq -1) { $vram = 0 }
 if ($RamGB -le 0 -and $VramGB -le 0 -and -not $SemPerguntas) {
   if (-not (PerguntarSimNao "Esta maquina tem $ram GB de RAM e placa grafica com $vram GB ($gpuNome). Correto?" $true)) {
     $r1 = Perguntar "Quantos GB de RAM?" "$ram"; if ($r1 -match '^\d+$') { $ram = [int]$r1 }
@@ -153,6 +229,13 @@ function Escolher-Modelos($ram, $vram) {
   return @{ grande = 'qwen3.5:2b'; rapido = 'qwen3.5:0.8b'; contexto = 8192; nivel = 'muito leve (2B + 0.8B)' }
 }
 $escolha = Escolher-Modelos $ram $vram
+# Modelos escolhidos no instalador grafico
+if ($R) {
+  if (Resp 'modeloGrande' $null) { $escolha.grande = [string](Resp 'modeloGrande' '') }
+  if (Resp 'modeloRapido' $null) { $escolha.rapido = [string](Resp 'modeloRapido' '') }
+  if ($null -ne (Resp 'modelosExtra' $null)) { $escolha.extras = @(Resp 'modelosExtra' @()) }
+  if ((Resp 'contexto' 0) -gt 0) { $escolha.contexto = [int](Resp 'contexto' 0) }
+}
 Ok "Modelos para esta maquina: nivel $($escolha.nivel)"
 if ($vram -lt 6 -and -not $SemImagens) {
   Aviso "A placa grafica tem menos de 6 GB: as imagens no portatil ficam desligadas (a app usa as imagens na nuvem)."
@@ -167,9 +250,9 @@ if ($dados -and $dados.email) {
   $owEmail = $dados.email; $owPass = $dados.password; $owNome = $dados.nome
 } else {
   Write-Host "  Conta para o Open WebUI (fica so no teu portatil):" -ForegroundColor White
-  $owNome = Perguntar "Nome" "Rui"
-  $owEmail = Perguntar "Email (pode ser inventado)" "rui@ia.local"
-  $owPass = Perguntar "Palavra-passe (Enter = gerar uma segura)" ""
+  $owNome = Resp 'nome' (Perguntar "Nome" "Rui")
+  $owEmail = Resp 'email' (Perguntar "Email (pode ser inventado)" "rui@ia.local")
+  $owPass = Resp 'password' (Perguntar "Palavra-passe (Enter = gerar uma segura)" "")
   if (-not $owPass) { $owPass = NovaPalavraPasse 16 }
 }
 
@@ -204,19 +287,25 @@ if (-not $SemConectores) {
     $resp.github_token = Perguntar "Token do GitHub"
   }
 }
+foreach ($k in 'tessie_token', 'growatt_user', 'growatt_password', 'bravia_ip', 'bravia_psk', 'smartthings_token', 'github_token') {
+  $v = Resp $k ''
+  if ($v) { $resp[$k] = [string]$v }
+}
 $permitirExecutar = $true
 if (-not $SemConectores) {
   $padraoExec = $true
   if ($conAtual -and $conAtual.PSObject.Properties['permitir_executar']) { $padraoExec = [bool]$conAtual.permitir_executar }
-  $permitirExecutar = PerguntarSimNao "Permitir que a IA execute comandos e programas no portatil (pede sempre a tua confirmacao)?" $padraoExec
+  $permitirExecutar = [bool](Resp 'permitirExecutar' (PerguntarSimNao "Permitir que a IA execute comandos e programas no portatil (pede sempre a tua confirmacao)?" $padraoExec))
 }
 $querFunnel = $false
 if (-not $SemTailscale) {
-  $querFunnel = PerguntarSimNao "Criar um endereco publico seguro (Tailscale Funnel) para usar a IA no Cockpit do Tesla e na app fora de casa?" $true
+  $querFunnel = [bool](Resp 'funnel' (PerguntarSimNao "Criar um endereco publico seguro (Tailscale Funnel) para usar a IA no Cockpit do Tesla e na app fora de casa?" $true))
 }
-$querRealVis = PerguntarSimNao "Instalar tambem um segundo modelo de imagens, fotorrealista (RealVisXL, ~7 GB)?" $true
-$acordado = PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true
-$tampaFechada = PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false
+$querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segundo modelo de imagens, fotorrealista (RealVisXL, ~7 GB)?" $true))
+$acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
+$tampaFechada = [bool](Resp 'tampa' (PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false))
+$querWhisper = [bool](Resp 'whisper' $true)
+$querRepos = [bool](Resp 'repos' $true)
 Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
 
 # ---------------------------------------------------------------
@@ -266,6 +355,34 @@ Ok "Ollama a correr"
 Titulo "3/9  Modelos de texto (download grande)"
 function Puxar-Modelo($m) {
   Write-Host "  A descarregar $m..."
+  $script:ultimoPct = -1
+  # Pela API do Ollama, para mostrar o progresso real do download
+  try {
+    Add-Type -AssemblyName System.Net.Http
+    $cli = New-Object System.Net.Http.HttpClient
+    $cli.Timeout = [TimeSpan]::FromHours(8)
+    $req = New-Object System.Net.Http.HttpRequestMessage 'POST', 'http://127.0.0.1:11434/api/pull'
+    $req.Content = New-Object System.Net.Http.StringContent((@{ model = $m; stream = $true } | ConvertTo-Json), [Text.Encoding]::UTF8, 'application/json')
+    $res = $cli.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+    $rd = New-Object IO.StreamReader($res.Content.ReadAsStreamAsync().Result)
+    $erro = $null; $fim = $false
+    while ($null -ne ($linha = $rd.ReadLine())) {
+      if (-not $linha.Trim()) { continue }
+      $j = $linha | ConvertFrom-Json
+      if ($j.error) { $erro = $j.error; break }
+      if ($j.total -and $j.completed) {
+        Progresso (100.0 * $j.completed / $j.total) ("{0} - {1:N1} de {2:N1} GB" -f $m, ($j.completed / 1GB), ($j.total / 1GB))
+      } elseif ($j.status) {
+        if ($Progresso) { Emitir 'INFO' "$m - $($j.status)" }
+      }
+      if ($j.status -eq 'success') { $fim = $true }
+    }
+    $rd.Close(); $cli.Dispose()
+    if ($fim) { Ok "$m pronto"; return $true }
+    if ($erro) { Aviso "Nao foi possivel descarregar ${m}: $erro"; return $false }
+  } catch {
+    Write-Host "    (a usar o ollama pull: $($_.Exception.Message))" -ForegroundColor DarkGray
+  }
   & $ollama pull $m | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Nao foi possivel descarregar $m"; return $false }
   Ok "$m pronto"; return $true
@@ -456,13 +573,13 @@ if ($SemConectores) {
   if (Test-Path $srvDest) { $okConectores = $true }
 
   # Ditado: descarrega ja o modelo Whisper (small, ~460 MB) para o primeiro ditado ser rapido
-  & $pyCon -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')" 2>$null | Out-Null
-  if ($LASTEXITCODE -eq 0) { Ok "Ditado (Whisper) pronto" } else { Aviso "O modelo de ditado sera descarregado no primeiro uso." }
+  if ($querWhisper) { & $pyCon -c "from faster_whisper import WhisperModel; WhisperModel('small', device='cpu', compute_type='int8')" 2>$null | Out-Null
+  if ($LASTEXITCODE -eq 0) { Ok "Ditado (Whisper) pronto" } else { Aviso "O modelo de ditado sera descarregado no primeiro uso." } }
 
   # Os teus repositorios do GitHub na pasta de projetos, indexados para a IA os conhecer
   $temToken = $false
   try { $temToken = [bool]((Get-Content $cfgPath -Raw | ConvertFrom-Json).github_token) } catch { }
-  if ($okConectores -and $temToken) {
+  if ($okConectores -and $temToken -and $querRepos) {
     Write-Host "  A copiar os teus repositorios do GitHub e a criar o indice de pesquisa (pode demorar uns minutos)..."
     $sync = Join-Path $env:TEMP 'ia_sync.py'
     Escrever-Utf8 $sync @'
@@ -988,3 +1105,5 @@ Write-Host "  No PC: duplo clique em 'IA Local' -> http://localhost:8080 (dados 
 if ($okConectores) { Write-Host "  Para mudar tokens dos conectores: 'Configurar conectores' no ambiente de trabalho." -ForegroundColor White }
 Write-Host "  Registo completo em: $log" -ForegroundColor DarkGray
 Stop-Transcript | Out-Null
+
+exit 0

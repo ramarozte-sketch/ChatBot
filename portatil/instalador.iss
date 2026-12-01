@@ -28,13 +28,14 @@ Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
 pt.WelcomeLabel1=Bem-vindo à IA Local
 pt.WelcomeLabel2=Isto instala e configura no teu portátil:%n%n• Ollama com os modelos Qwen (chat e programação)%n• Open WebUI (chat no browser)%n• ComfyUI (imagens)%n• Conectores (Tesla, casa, GitHub, ficheiros) e voz natural%n• Tailscale (acesso de fora de casa)%n%nDemora 30 a 90 minutos (downloads grandes). No fim, liga o telemóvel com o código QR ou com o código de 6 dígitos do Painel IA Local.
 pt.FinishedHeadingLabel=Ficheiros prontos
-pt.FinishedLabel=Falta só a instalação e configuração automática (abre uma janela e faz algumas perguntas no início).
+pt.FinishedLabel=A seguir abre a janela onde escolhes a máquina, as funcionalidades e os modelos, e vês o progresso de cada etapa.
 
 [Files]
 Source: "Setup-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalar.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Painel-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Instalador-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "conectores\server.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
 
 [Run]
-Filename: "{app}\Instalar.bat"; Description: "Instalar e configurar a IA local agora"; Flags: postinstall shellexec
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Instalador-IA.ps1"""; Description: "Escolher as opções e instalar agora"; Flags: postinstall nowait runhidden
