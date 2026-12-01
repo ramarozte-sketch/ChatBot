@@ -58,7 +58,7 @@ function Ligar($k) {
   $nomeCmd = Split-Path $s.cmd -Leaf
   $jaCorre = Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$nomeCmd*" }
   if ($jaCorre) { return }                   # o servico esta a arrancar: nao duplica
-  if (Test-Path $s.cmd) { Start-Process 'cmd.exe' -ArgumentList '/c', "`"$($s.cmd)`"" -WindowStyle Minimized }
+  if (Test-Path $s.cmd) { Start-Process 'cmd.exe' -ArgumentList '/c', "`"$($s.cmd)`"" -WindowStyle Hidden }
 }
 
 function Desligar($k) {

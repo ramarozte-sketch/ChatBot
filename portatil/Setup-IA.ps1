@@ -703,6 +703,8 @@ try {
 } catch { Aviso "Permissao de administrador recusada. O telemovel pode nao conseguir ligar." }
 
 $launcher = Join-Path $webDir 'Iniciar-IA.cmd'
+# Executa um comando com a janela oculta (so ficam os icones junto ao relogio)
+$oculto = Join-Path $webDir 'Oculto.vbs'
 $regDir = Join-Path $HOME 'IA-Local-registos'
 New-Item -ItemType Directory -Force $regDir | Out-Null
 # O Open WebUI recente cria uma pasta temporaria em "/tmp" (no Windows: C:\tmp); sem ela nao arranca
@@ -718,7 +720,6 @@ function Novo-ServicoCmd($id, $nome, $pasta, $comando, $ambiente = '') {
   if ($porta) { $linhaPorta = "netstat -ano | findstr /R /C:`":$porta .*LISTENING`" >nul 2>&1 && (echo Ja esta a correr. & exit /b 0)" }
   $txt = @"
 @echo off
-tasklist /V /FI "WINDOWTITLE eq IA Local - $nome" 2>nul | find /I "IA Local - $nome" >nul && exit /b 0
 title IA Local - $nome
 $linhaPorta
 set PYTHONUNBUFFERED=1
@@ -756,11 +757,11 @@ $launcherComfy = $null; $launcherCon = $null
 $linhasExtra = ''
 if ($okImagens) {
   $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' '"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188'
-  $linhasExtra += "start `"ComfyUI`" /min `"$launcherComfy`"`r`n"
+  $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherComfy`"`r`n"
 }
 if ($okConectores) {
   $launcherCon = Novo-ServicoCmd 'conectores' 'Conectores e voz' '%USERPROFILE%\conectores' '"%USERPROFILE%\conectores\venv\Scripts\python.exe" server.py'
-  $linhasExtra += "start `"Conectores`" /min `"$launcherCon`"`r`n"
+  $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherCon`"`r`n"
 }
 $cmd = @"
 @echo off
@@ -770,9 +771,10 @@ if exist "%USERPROFILE%\open-webui\Bandeja-IA.ps1" start "" /min powershell -NoP
 $linhasExtra
 if /I not "%1"=="/semjanela" start "" /min cmd /c "timeout /t 25 >nul & start http://localhost:8080"
 echo A iniciar a IA local (o chat demora 1-3 minutos a ficar pronto)...
-call "$launcherWeb"
+wscript //B "%USERPROFILE%\open-webui\Oculto.vbs" "$launcherWeb"
 "@
 Escrever-Utf8 $launcher $cmd
+Escrever-Utf8 $oculto 'CreateObject("WScript.Shell").Run """" & WScript.Arguments(0) & """", 0, False'
 Ok "Lancador criado (registos em $regDir)"
 
 # Diagnostico: junta registos e estado do sistema num zip para analisar problemas
@@ -873,10 +875,10 @@ if ($okConectores) {
   try {
     $sv = [ordered]@{
       ollama = @{ iniciar = 'start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"' }
-      openwebui = @{ iniciar = "start `"Open WebUI`" /min `"$launcherWeb`"" }
-      conectores = @{ iniciar = "start `"Conectores`" /min `"$launcherCon`"" }
+      openwebui = @{ iniciar = "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherWeb`"" }
+      conectores = @{ iniciar = "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherCon`"" }
     }
-    if ($okImagens) { $sv.comfyui = @{ iniciar = "start `"ComfyUI`" /min `"$launcherComfy`"" } }
+    if ($okImagens) { $sv.comfyui = @{ iniciar = "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherComfy`"" } }
     $cfgObj0 = Get-Content $cfgPath -Raw | ConvertFrom-Json
     $reg = [ordered]@{ openwebui = (Join-Path $regDir 'openwebui.log'); comfyui = (Join-Path $regDir 'comfyui.log'); conectores = (Join-Path $regDir 'conectores.log');
       ollama = (Join-Path $env:LOCALAPPDATA 'Ollama\server.log'); instalador = $log }
@@ -894,7 +896,8 @@ Titulo "9/9  Atalhos"
 $ws = New-Object -ComObject WScript.Shell
 $desk = [Environment]::GetFolderPath('Desktop')
 $lnk = $ws.CreateShortcut((Join-Path $desk 'IA Local.lnk'))
-$lnk.TargetPath = $launcher
+$lnk.TargetPath = 'wscript.exe'
+$lnk.Arguments = "//B `"$oculto`" `"$launcher`""
 $lnk.WorkingDirectory = $webDir
 $lnk.WindowStyle = 7
 if (Test-Path $ollamaApp) { $lnk.IconLocation = "$ollamaApp,0" }
@@ -939,7 +942,7 @@ Titulo "Arrancar tudo e configurar o Open WebUI"
 $jaCorre = $false
 try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $jaCorre = $true } catch { }
 if (-not $jaCorre) {
-  Start-Process -FilePath $launcher -ArgumentList '/semjanela' -WindowStyle Minimized
+  Start-Process -FilePath $launcher -ArgumentList '/semjanela' -WindowStyle Hidden
   # A bandeja (icones junto ao relogio) arranca ja, sem esperar pelo proximo arranque do Windows
   $bandejaPs1 = Join-Path $webDir 'Bandeja-IA.ps1'
   if (Test-Path $bandejaPs1) {
