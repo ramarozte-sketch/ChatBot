@@ -148,6 +148,26 @@ function Descarregar($url, $destino) {
 }
 
 # ---------------------------------------------------------------
+# Pasta central: o Open WebUI, o ComfyUI, os conectores e os registos ficam numa pasta escolhida.
+# Em %USERPROFILE% ficam so ligacoes (junções), por isso os programas funcionam como antes.
+$pastaCentral = [string](Resp 'pasta' '')
+$pastaCentral = $pastaCentral.Trim()
+if ($pastaCentral) {
+  New-Item -ItemType Directory -Force $pastaCentral | Out-Null
+  Escrever-Utf8 (Join-Path $HOME 'IA-Local-pasta.txt') $pastaCentral
+  foreach ($n in 'open-webui', 'ComfyUI', 'conectores', 'IA-Local-registos') {
+    $dst = Join-Path $pastaCentral $n
+    $lig = Join-Path $HOME $n
+    New-Item -ItemType Directory -Force $dst | Out-Null
+    if (-not (Test-Path $lig)) { cmd /c "mklink /J `"$lig`" `"$dst`"" | Out-Null }
+  }
+  $modelosOllama = Join-Path $pastaCentral 'ollama-modelos'
+  New-Item -ItemType Directory -Force $modelosOllama | Out-Null
+  [Environment]::SetEnvironmentVariable('OLLAMA_MODELS', $modelosOllama, 'User')
+  $env:OLLAMA_MODELS = $modelosOllama
+  Ok "Pasta central: $pastaCentral (modelos do Ollama em ollama-modelos; so instalacoes novas)"
+}
+
 Titulo "1/9  Verificacoes"
 if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
   Falha "winget nao encontrado. Instala 'App Installer' na Microsoft Store e volta a correr."

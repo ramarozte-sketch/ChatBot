@@ -28,13 +28,23 @@ Unregister-ScheduledTask -TaskName 'IA Local - copia semanal' -Confirm:$false -E
 # 4. Regras de firewall (precisa de administrador; se nao tiver, fica para a proxima vez)
 Get-NetFirewallRule -DisplayName 'IA Local*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue
 
-# 5. Dados: so se o utilizador disser que sim (por defeito nao apaga conversas nem modelos)
+# 5. Dados: as ligacoes (junções) saem sempre; os dados so se o utilizador disser que sim
+$pcFicheiro = Join-Path $HOME 'IA-Local-pasta.txt'
+$pc = ''
+if (Test-Path $pcFicheiro) { $pc = (Get-Content $pcFicheiro -Raw).Trim() }
 $resp = [System.Windows.Forms.MessageBox]::Show(
-  "Apagar tambem o Open WebUI (conversas, contas e chaves), o ComfyUI (imagens e modelos de imagem), os registos e o codigo de ligacao?`n`nNao apaga os modelos de texto do Ollama nem as copias de seguranca em Documentos.",
+  "Apagar tambem os dados da IA Local (Open WebUI com conversas e contas, ComfyUI com imagens e modelos de imagem, registos e conectores)?`n`nNao apaga os modelos de texto do Ollama nem as copias de seguranca em Documentos.",
   'IA Local - desinstalar', 'YesNo', 'Question')
-if ($resp -eq 'Yes') {
-  Remove-Item (Join-Path $HOME 'open-webui') -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path $HOME 'ComfyUI') -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path $HOME 'IA-Local-registos') -Recurse -Force -ErrorAction SilentlyContinue
-  Remove-Item (Join-Path $HOME 'conectores') -Recurse -Force -ErrorAction SilentlyContinue
+foreach ($n in 'open-webui', 'ComfyUI', 'conectores', 'IA-Local-registos') {
+  $lig = Join-Path $HOME $n
+  if (-not (Test-Path $lig)) { continue }
+  $it = Get-Item $lig -Force
+  if ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+    cmd /c "rmdir `"$lig`"" | Out-Null          # so o link: nunca apaga o conteudo da pasta central
+    if ($resp -eq 'Yes' -and $pc) { Remove-Item (Join-Path $pc $n) -Recurse -Force -ErrorAction SilentlyContinue }
+  } elseif ($resp -eq 'Yes') {
+    Remove-Item $lig -Recurse -Force -ErrorAction SilentlyContinue
+  }
 }
+if ($pc) { [Environment]::SetEnvironmentVariable('OLLAMA_MODELS', $null, 'User') }
+Remove-Item $pcFicheiro -Force -ErrorAction SilentlyContinue

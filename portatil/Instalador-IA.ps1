@@ -1,6 +1,6 @@
 ﻿# Instalador grafico da IA Local: escolhe a maquina, as funcionalidades e os modelos, e mostra o progresso de cada etapa.
 # Usa o Setup-IA.ps1 (na mesma pasta) para fazer a instalacao.
-Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
+Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase, System.Windows.Forms
 $ErrorActionPreference = 'SilentlyContinue'
 # Se algo correr mal, mostra o erro (a janela da consola esta escondida) e guarda-o num ficheiro
 trap {
@@ -370,6 +370,44 @@ foreach ($k in $func.Keys) {
   [void](E 'listaFunc').Children.Add($b)
   $cbFunc[$k] = $cb
 }
+# Pasta central (opcional): Open WebUI, ComfyUI, conectores e registos ficam todos nesta pasta
+$script:pastaCentral = ''
+$bPasta = New-Object System.Windows.Controls.Border
+$bPasta.Style = $win.FindResource('Card')
+$spPasta = New-Object System.Windows.Controls.StackPanel
+$tbPasta = New-Object System.Windows.Controls.TextBlock
+$tbPasta.Text = 'Pasta central da instalação (opcional)'
+$tbPasta.FontSize = 14
+$tbPastaInfo = New-Object System.Windows.Controls.TextBlock
+$tbPastaInfo.Text = 'Por defeito tudo fica na tua pasta de utilizador. Escolhe uma pasta (por exemplo, um disco com espaço) para juntar lá o Open WebUI, o ComfyUI, os conectores e os registos. Só se aplica a instalações novas.'
+$tbPastaInfo.Style = $win.FindResource('Mut')
+$tbPastaInfo.TextWrapping = 'Wrap'
+$tbPastaAtual = New-Object System.Windows.Controls.TextBlock
+$tbPastaAtual.Text = 'Por defeito (pasta do utilizador)'
+$tbPastaAtual.Margin = '0,6,0,6'
+$spBotoes = New-Object System.Windows.Controls.StackPanel
+$spBotoes.Orientation = 'Horizontal'
+$btPastaEscolher = New-Object System.Windows.Controls.Button
+$btPastaEscolher.Content = 'Escolher pasta…'
+$btPastaEscolher.Padding = '12,4,12,4'
+$btPastaDefeito = New-Object System.Windows.Controls.Button
+$btPastaDefeito.Content = 'Por defeito'
+$btPastaDefeito.Margin = '8,0,0,0'
+$btPastaDefeito.Padding = '12,4,12,4'
+[void]$spBotoes.Children.Add($btPastaEscolher); [void]$spBotoes.Children.Add($btPastaDefeito)
+foreach ($x in $tbPasta, $tbPastaInfo, $tbPastaAtual, $spBotoes) { [void]$spPasta.Children.Add($x) }
+$bPasta.Child = $spPasta
+[void](E 'listaFunc').Children.Add($bPasta)
+$btPastaEscolher.Add_Click({
+  $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
+  $dlg.Description = 'Escolhe a pasta central para a IA Local (cria lá a subpasta IA-Local)'
+  if ($dlg.ShowDialog() -eq 'OK') {
+    $script:pastaCentral = Join-Path $dlg.SelectedPath 'IA-Local'
+    $tbPastaAtual.Text = $script:pastaCentral
+  }
+})
+$btPastaDefeito.Add_Click({ $script:pastaCentral = ''; $tbPastaAtual.Text = 'Por defeito (pasta do utilizador)' })
+
 function Atualizar-Func {
   $semGpu = (VramSel) -lt 6
   $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
@@ -570,7 +608,7 @@ function Comecar {
   $g = Modelo-De (E 'cbGrande').SelectedItem; $r = Modelo-De (E 'cbRapido').SelectedItem
   $ex = @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked -and $_ -ne $g -and $_ -ne $r })
   $resp = [ordered]@{
-    ram = RamSel; vram = VramSel
+    ram = RamSel; vram = VramSel; pasta = $script:pastaCentral
     semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; video = [bool]$cbFunc.video.IsChecked
     semConectores = -not [bool]$cbFunc.conect.IsChecked; whisper = [bool]$cbFunc.whisper.IsChecked; repos = [bool]$cbFunc.repos.IsChecked
     permitirExecutar = [bool]$cbFunc.executar.IsChecked
