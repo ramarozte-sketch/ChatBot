@@ -2,6 +2,13 @@
 # Usa o Setup-IA.ps1 (na mesma pasta) para fazer a instalacao.
 Add-Type -AssemblyName PresentationFramework, PresentationCore, WindowsBase
 $ErrorActionPreference = 'SilentlyContinue'
+# Se algo correr mal, mostra o erro (a janela da consola esta escondida) e guarda-o num ficheiro
+trap {
+  $txt = "$($_.Exception.Message)`n`n$($_.InvocationInfo.PositionMessage)`n`n$($_.ScriptStackTrace)"
+  try { [IO.File]::WriteAllText((Join-Path $env:TEMP 'ia-local-instalador-erro.txt'), $txt) } catch { }
+  [Windows.MessageBox]::Show("O instalador encontrou um erro:`n`n$($_.Exception.Message)`n`nDetalhes em %TEMP%\ia-local-instalador-erro.txt. Podes usar o Instalar.bat /consola enquanto isto e corrigido.", 'IA Local', 'OK', 'Error') | Out-Null
+  exit 1
+}
 $aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $setup = Join-Path $aqui 'Setup-IA.ps1'
 
@@ -54,17 +61,15 @@ try { $dados = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -R
 <Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Instalar a IA Local" Width="1040" Height="700" MinWidth="880" MinHeight="580"
-        WindowStartupLocation="CenterScreen" Background="#161514" FontFamily="Segoe UI Variable Display, Segoe UI">
+        WindowStartupLocation="CenterScreen" Background="#161514" Foreground="#F3F1EA" FontFamily="Segoe UI Variable Display, Segoe UI">
   <Window.Resources>
     <SolidColorBrush x:Key="Fg" Color="#F3F1EA"/>
-    <SolidColorBrush x:Key="Mut" Color="#A19E95"/>
     <SolidColorBrush x:Key="Acc" Color="#D97757"/>
     <Style x:Key="Card" TargetType="Border">
       <Setter Property="Background" Value="#22211F"/><Setter Property="BorderBrush" Value="#2F2D2A"/>
       <Setter Property="BorderThickness" Value="1"/><Setter Property="CornerRadius" Value="14"/>
       <Setter Property="Padding" Value="18,14"/><Setter Property="Margin" Value="0,0,0,10"/>
     </Style>
-    <Style TargetType="TextBlock"><Setter Property="Foreground" Value="#F3F1EA"/></Style>
     <Style x:Key="Mut" TargetType="TextBlock"><Setter Property="Foreground" Value="#A19E95"/><Setter Property="FontSize" Value="12"/><Setter Property="TextWrapping" Value="Wrap"/></Style>
     <Style x:Key="Lbl" TargetType="TextBlock"><Setter Property="Foreground" Value="#A19E95"/><Setter Property="FontSize" Value="11"/><Setter Property="Margin" Value="2,0,0,6"/></Style>
     <Style TargetType="CheckBox">
@@ -264,11 +269,13 @@ try { $dados = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -R
 </Window>
 "@
 
+$ErrorActionPreference = 'Stop'
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 function E($n) { $win.FindName($n) }
 $wa = [Windows.SystemParameters]::WorkArea
 $win.Width = [Math]::Min($win.Width, $wa.Width * 0.94); $win.Height = [Math]::Min($win.Height, $wa.Height * 0.94)
 $win.MinWidth = [Math]::Min($win.MinWidth, $win.Width); $win.MinHeight = [Math]::Min($win.MinHeight, $win.Height)
+$ErrorActionPreference = 'SilentlyContinue'
 $bc = [Windows.Media.BrushConverter]::new()
 function Cor($h) { $bc.ConvertFrom($h) }
 
@@ -563,7 +570,8 @@ function Comecar {
   [IO.File]::WriteAllText($script:prog, '')
   $script:inicio = Get-Date
   $psi = New-Object Diagnostics.ProcessStartInfo
-  $psi.FileName = 'powershell.exe'
+  $ps64 = Join-Path $env:windir 'sysnative\WindowsPowerShell\v1.0\powershell.exe'
+  $psi.FileName = if (Test-Path $ps64) { $ps64 } else { Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe' }
   $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$setup`" -Respostas `"$arq`" -Progresso `"$($script:prog)`""
   $psi.UseShellExecute = $true
   $psi.WindowStyle = 'Hidden'
