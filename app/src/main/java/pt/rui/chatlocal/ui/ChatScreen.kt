@@ -159,6 +159,7 @@ private fun ChatScreen(
                 pendingSave = code
                 saveCode.launch("codigo.${extensionFor(lang)}")
             },
+            share = { code, lang -> shareFile(ctx, "codigo.${extensionFor(lang)}", code) },
         )
     }
 
@@ -921,14 +922,21 @@ private fun AssistantMessage(
             ) {
                 Icon(Icons.Outlined.Lightbulb, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
+                val words = remember(thinking) { thinking.split(Regex("\\s+")).count { it.isNotBlank() } }
                 Text(
-                    if (streaming && answer.isBlank()) "A raciocinar…" else "Raciocínio",
+                    if (streaming && answer.isBlank()) "A raciocinar… $words palavras" else "Raciocínio · $words palavras",
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Icon(
                     if (showThink) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
                     null, tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            if (streaming && answer.isBlank()) {
+                LinearProgressIndicator(
+                    Modifier.fillMaxWidth().padding(start = 18.dp, end = 8.dp, bottom = 4.dp),
+                    color = MaterialTheme.colorScheme.primary,
                 )
             }
             AnimatedVisibility(showThink) {
@@ -1520,6 +1528,25 @@ private fun startDictation(ctx: Context, launch: (Intent) -> Unit) {
         launch(intent)
     } catch (e: ActivityNotFoundException) {
         android.widget.Toast.makeText(ctx, "Reconhecimento de voz não disponível neste telemóvel", android.widget.Toast.LENGTH_SHORT).show()
+    }
+}
+
+/** Partilha o ficheiro inteiro (anexo), e nao o texto linha a linha. */
+private fun shareFile(ctx: Context, name: String, text: String) {
+    try {
+        val dir = java.io.File(ctx.cacheDir, "partilha").apply { mkdirs() }
+        val f = java.io.File(dir, name)
+        f.writeText(text, Charsets.UTF_8)
+        val uri = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fotos", f)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            clipData = android.content.ClipData.newRawUri(name, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        ctx.startActivity(Intent.createChooser(send, "Partilhar ficheiro"))
+    } catch (e: Exception) {
+        android.widget.Toast.makeText(ctx, "Não foi possível partilhar o ficheiro", android.widget.Toast.LENGTH_SHORT).show()
     }
 }
 

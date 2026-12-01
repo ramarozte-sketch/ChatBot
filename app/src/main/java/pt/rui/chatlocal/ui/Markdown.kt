@@ -1,7 +1,13 @@
 package pt.rui.chatlocal.ui
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.height
+import androidx.compose.material.icons.outlined.Code
+import androidx.compose.material.icons.outlined.Description
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -54,13 +60,17 @@ import kotlinx.coroutines.delay
 class CodeActions(
     val preview: (code: String, lang: String) -> Unit,
     val save: (code: String, lang: String) -> Unit,
+    val share: (code: String, lang: String) -> Unit = { _, _ -> },
 )
 
 val LocalCodeActions = staticCompositionLocalOf<CodeActions?> { null }
 
+/** Blocos de codigo com este numero de linhas (ou mais) aparecem como cartao de ficheiro, nao linha a linha. */
+const val FILE_CARD_MIN_LINES = 12
+
 /** Bloco de Markdown: texto normal, codigo ou tabela. */
 sealed class MdBlock {
-    data class Code(val lang: String, val code: String) : MdBlock()
+    data class Code(val lang: String, val code: String, val complete: Boolean = true) : MdBlock()
     data class Text(val text: String) : MdBlock()
     data class Table(val text: String) : MdBlock()
 }
@@ -100,7 +110,7 @@ fun parseBlocks(md: String): List<MdBlock> {
         flushTable()
         buf.append(line).append('\n')
     }
-    if (inCode) out.add(MdBlock.Code(lang, code.toString().trimEnd('\n'))) // ainda a chegar
+    if (inCode) out.add(MdBlock.Code(lang, code.toString().trimEnd('\n'), complete = false)) // ainda a chegar
     flushTable(); flushText()
     return out
 }
@@ -277,7 +287,9 @@ fun MarkdownView(md: String, style: TextStyle, modifier: Modifier = Modifier) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
         blocks.forEach { b ->
             when (b) {
-                is MdBlock.Code -> CodeBlock(b.lang, b.code)
+                is MdBlock.Code ->
+                    if (b.code.lines().size >= FILE_CARD_MIN_LINES || !b.complete) FileCard(b.lang, b.code, b.complete)
+                    else CodeBlock(b.lang, b.code)
                 is MdBlock.Table -> TableBlock(b.text)
                 is MdBlock.Text -> TextBlock(b.text, style)
             }
@@ -319,6 +331,73 @@ private fun TextBlock(text: String, style: TextStyle) {
                         }
                         else -> Text(inlineMd(line, codeBg, link), style = style)
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Ficheiro gerado pelo modelo: mostra um cartao com o ficheiro inteiro (guardar / partilhar),
+ * em vez de ir escrevendo o codigo linha a linha no ecra.
+ */
+@Composable
+fun FileCard(lang: String, code: String, complete: Boolean) {
+    val actions = LocalCodeActions.current
+    var showCode by remember { mutableStateOf(false) }
+    val name = "codigo.${extensionFor(lang)}"
+    val lines = remember(code) { if (code.isEmpty()) 0 else code.count { it == '\n' } + 1 }
+    val kb = remember(code) { (code.toByteArray(Charsets.UTF_8).size / 1024.0) }
+    val sizeText = String.format(java.util.Locale("pt", "PT"), "%.1f KB", kb)
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Outlined.Description, null, modifier = Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                    Text(
+                        if (complete) "Pronto · $lines linhas · $sizeText"
+                        else "A gerar… $lines linhas",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            if (!complete) {
+                Spacer(Modifier.height(8.dp))
+                LinearProgressIndicator(Modifier.fillMaxWidth())
+            } else if (actions != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { actions.save(code, lang) }) {
+                        Icon(Icons.Outlined.Save, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Guardar")
+                    }
+                    TextButton(onClick = { actions.share(code, lang) }) {
+                        Icon(Icons.Outlined.Share, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Partilhar")
+                    }
+                    Spacer(Modifier.weight(1f))
+                    TextButton(onClick = { showCode = !showCode }) {
+                        Icon(Icons.Outlined.Code, null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text(if (showCode) "Ocultar" else "Ver código")
+                    }
+                }
+            }
+            AnimatedVisibility(showCode && complete) {
+                Column {
+                    Spacer(Modifier.height(8.dp))
+                    CodeBlock(lang, code)
                 }
             }
         }
