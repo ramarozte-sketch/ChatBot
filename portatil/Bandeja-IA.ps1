@@ -116,14 +116,32 @@ function Actualizar {
   }
 }
 
+# Mostra os icones na barra de tarefas (fora da seta "^") pondo IsPromoted=1 no registo do Windows
+function Promover-Icones {
+  try {
+    $base = 'HKCU:\Control Panel\NotifyIconSettings'
+    foreach ($k in $servicos.Keys) {
+      $nome = $servicos[$k].nome
+      Get-ChildItem $base -ErrorAction SilentlyContinue | ForEach-Object {
+        $p = Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue
+        if ($p -and $p.InitialTooltip -like "$nome*" -and $p.IsPromoted -ne 1) {
+          Set-ItemProperty -Path $_.PSPath -Name IsPromoted -Value 1 -Type DWord -ErrorAction SilentlyContinue
+        }
+      }
+    }
+  } catch { }
+}
+
 # Arranque: liga o que estiver parado (sem duplicar)
 foreach ($k in $servicos.Keys) { Ligar $k }
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 4000
-$timer.Add_Tick({ Actualizar })
+$timer.Add_Tick({ Actualizar; Promover-Icones })
 $timer.Start()
 Actualizar
+Start-Sleep -Milliseconds 800
+Promover-Icones
 
 [System.Windows.Forms.Application]::Run()
 
