@@ -654,9 +654,14 @@ if (-not (Test-Path $tmpDrive)) { New-Item -ItemType Directory -Force $tmpDrive 
 # Cada servico tem o seu .cmd, que guarda tudo o que o servico escreve num registo (IA-Local-registos\<id>.log)
 function Novo-ServicoCmd($id, $nome, $pasta, $comando, $ambiente = '') {
   $f = Join-Path $webDir "Iniciar-$id.cmd"
+  # Se a porta ja estiver em uso, o servico ja esta a correr: nao arranca outra copia
+  $porta = @{ openwebui = 8080; comfyui = 8188; conectores = 8765 }[$id]
+  $linhaPorta = ''
+  if ($porta) { $linhaPorta = "netstat -ano | findstr /R /C:`":$porta .*LISTENING`" >nul 2>&1 && (echo Ja esta a correr. & exit /b 0)" }
   $txt = @"
 @echo off
 title IA Local - $nome
+$linhaPorta
 set PYTHONUNBUFFERED=1
 set PYTHONIOENCODING=utf-8
 $ambiente
@@ -796,6 +801,13 @@ if (Test-Path $painel) {
   Ok "Atalho 'Painel IA Local' no ambiente de trabalho"
 }
 
+# Bandeja (icones junto ao relogio com o estado de cada servico)
+$bandeja = Join-Path $webDir 'Bandeja-IA.ps1'
+$bandejaLocal = Join-Path $aqui 'Bandeja-IA.ps1'
+if (Descarregar "$repoRaw/Bandeja-IA.ps1" "$bandeja.novo") { Move-Item "$bandeja.novo" $bandeja -Force }
+elseif (Test-Path $bandejaLocal) { Remove-Item "$bandeja.novo" -ErrorAction SilentlyContinue; Copy-Item $bandejaLocal $bandeja -Force }
+if (Test-Path $bandeja) { Ok "Bandeja de servicos preparada (junto ao relogio)" }
+
 # Como reiniciar cada servico (painel de estado da app e ferramenta pc_reiniciar_servico)
 if ($okConectores) {
   try {
@@ -839,13 +851,14 @@ if ($okConectores) {
 $startupLnk = Join-Path ([Environment]::GetFolderPath('Startup')) 'IA Local (arranque).lnk'
 if ($SemArranqueAutomatico) { Remove-Item $startupLnk -ErrorAction SilentlyContinue }
 else {
+  # Ao ligar o Windows arranca a bandeja (um icone por servico, junto ao relogio), que liga os servicos sem duplicar
   $s = $ws.CreateShortcut($startupLnk)
-  $s.TargetPath = $launcher
-  $s.Arguments = '/semjanela'
+  $s.TargetPath = 'powershell.exe'
+  $s.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$bandeja`""
   $s.WorkingDirectory = $webDir
   $s.WindowStyle = 7
   $s.Save()
-  Ok "Arranca sozinho ao ligar o Windows"
+  Ok "Arranca sozinho ao ligar o Windows (bandeja com o estado dos servicos)"
 }
 
 # ---------------------------------------------------------------
