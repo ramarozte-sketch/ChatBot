@@ -269,7 +269,7 @@ fun ImagesScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                                 enabled = !st.imageBusy,
                                 onClick = { pickUpload.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
                             ) {
-                                Icon(Icons.Outlined.Image, null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.Outlined.AutoFixHigh, null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(8.dp))
                                 Text(upload?.first ?: "Escolher imagem")
                             }
