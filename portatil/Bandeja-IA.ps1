@@ -5,10 +5,10 @@ Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $ErrorActionPreference = 'Continue'
 # Erros nao mostram janelas (a bandeja corre escondida): ficam em IA-Local-registos\bandeja.log
-$logBandeja = Join-Path $regDir 'bandeja.log'
-trap { try { New-Item -ItemType Directory -Force (Split-Path $logBandeja) | Out-Null; Add-Content $logBandeja ("[" + (Get-Date) + "] " + $_.Exception.Message + " | " + $_.InvocationInfo.ScriptLineNumber) } catch { }; continue }
 $webDir = Join-Path $HOME 'open-webui'
 $regDir = Join-Path $HOME 'IA-Local-registos'
+$logBandeja = Join-Path $regDir 'bandeja.log'
+trap { try { New-Item -ItemType Directory -Force (Split-Path $logBandeja) | Out-Null; Add-Content $logBandeja ("[" + (Get-Date) + "] " + $_.Exception.Message + " | " + $_.InvocationInfo.ScriptLineNumber) } catch { }; continue }
 $ollamaApp = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
 
 # Instancia unica
@@ -55,6 +55,9 @@ function Ligar($k) {
   }
   $s = $servicos[$k]
   if ((Escuta $s.porta)) { return }          # ja esta a correr: nao duplica
+  $nomeCmd = Split-Path $s.cmd -Leaf
+  $jaCorre = Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*$nomeCmd*" }
+  if ($jaCorre) { return }                   # o servico esta a arrancar: nao duplica
   if (Test-Path $s.cmd) { Start-Process 'cmd.exe' -ArgumentList '/c', "`"$($s.cmd)`"" -WindowStyle Minimized }
 }
 

@@ -718,6 +718,7 @@ function Novo-ServicoCmd($id, $nome, $pasta, $comando, $ambiente = '') {
   if ($porta) { $linhaPorta = "netstat -ano | findstr /R /C:`":$porta .*LISTENING`" >nul 2>&1 && (echo Ja esta a correr. & exit /b 0)" }
   $txt = @"
 @echo off
+tasklist /V /FI "WINDOWTITLE eq IA Local - $nome" 2>nul | find /I "IA Local - $nome" >nul && exit /b 0
 title IA Local - $nome
 $linhaPorta
 set PYTHONUNBUFFERED=1
@@ -765,6 +766,7 @@ $cmd = @"
 @echo off
 title IA Local
 tasklist /FI "IMAGENAME eq ollama.exe" | find /I "ollama.exe" >nul || start "" "%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"
+if exist "%USERPROFILE%\open-webui\Bandeja-IA.ps1" start "" /min powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "%USERPROFILE%\open-webui\Bandeja-IA.ps1"
 $linhasExtra
 if /I not "%1"=="/semjanela" start "" /min cmd /c "timeout /t 25 >nul & start http://localhost:8080"
 echo A iniciar a IA local (o chat demora 1-3 minutos a ficar pronto)...
@@ -938,6 +940,12 @@ $jaCorre = $false
 try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $jaCorre = $true } catch { }
 if (-not $jaCorre) {
   Start-Process -FilePath $launcher -ArgumentList '/semjanela' -WindowStyle Minimized
+  # A bandeja (icones junto ao relogio) arranca ja, sem esperar pelo proximo arranque do Windows
+  $bandejaPs1 = Join-Path $webDir 'Bandeja-IA.ps1'
+  if (Test-Path $bandejaPs1) {
+    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`\"$bandejaPs1`\"" -WindowStyle Hidden
+    Ok "Bandeja de servicos iniciada (icones junto ao relogio)"
+  }
   Write-Host "  A arrancar o Open WebUI (a primeira vez pode demorar varios minutos)..."
 }
 $owOk = $false
