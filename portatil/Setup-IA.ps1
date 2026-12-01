@@ -139,6 +139,14 @@ if ($RamGB -le 0 -and $VramGB -le 0 -and -not $SemPerguntas) {
 }
 function Escolher-Modelos($ram, $vram) {
   $t = $ram + $vram
+  # Placas grandes: o modelo cabe (quase) todo na placa, muito mais rapido e com mais contexto
+  if ($vram -ge 24) {
+    $ex = @(); if ($t -ge 56) { $ex = @('qwen3.6:35b-a3b') }
+    return @{ grande = 'qwen3.6:27b'; rapido = 'qwen3.5:9b'; extras = $ex; contexto = 65536; nivel = 'topo (27B denso todo na placa + rapido 9B' + $(if ($ex) { ' + 35B MoE' } else { '' }) + ')' }
+  }
+  if ($vram -ge 16 -and $t -ge 32) {
+    return @{ grande = 'qwen3.6:35b-a3b'; rapido = 'qwen3.5:9b'; extras = @('qwen3.6:27b'); contexto = $(if ($ram -ge 32) { 65536 } else { 32768 }); nivel = 'muito alto (35B MoE quase todo na placa + 27B denso + rapido 9B)' }
+  }
   if ($vram -ge 6 -and $t -ge 36) { return @{ grande = 'qwen3.6:35b-a3b'; rapido = 'qwen3.5:9b'; contexto = 32768; nivel = 'alto (modelo grande MoE 35B + rapido 9B)' } }
   if ($t -ge 20) { return @{ grande = 'qwen3.5:9b'; rapido = 'qwen3.5:4b'; contexto = 32768; nivel = 'medio (9B + rapido 4B)' } }
   if ($t -ge 12) { return @{ grande = 'qwen3.5:4b'; rapido = 'qwen3.5:2b'; contexto = 16384; nivel = 'leve (4B + rapido 2B)' } }
@@ -273,6 +281,7 @@ if (-not $SemModeloGrande) {
 }
 # Modelo de pesquisa nos projetos (a IA encontra as partes certas do codigo das tuas apps)
 $okEmbed = Puxar-Modelo 'nomic-embed-text'
+foreach ($x in @($escolha.extras)) { if ($x -and -not $SemModeloGrande) { Puxar-Modelo $x | Out-Null } }
 if (-not $okRapido -and -not $okGrande) { Falha "Nenhum modelo foi descarregado. Verifica a internet e volta a correr." }
 $modeloPrincipal = if ($okGrande) { $escolha.grande } else { $escolha.rapido }
 Ok "Modelo principal: $modeloPrincipal"

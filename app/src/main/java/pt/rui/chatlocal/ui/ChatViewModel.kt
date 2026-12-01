@@ -1058,8 +1058,8 @@ class ChatViewModel(private val app: Application) {
     fun bigModelName(): String? {
         val s = _ui.value.settings
         val local = localModels()
-        return local.firstOrNull { it.startsWith("qwen3.6") }
-            ?: s.defaultModel.takeIf { it in local }
+        return s.defaultModel.takeIf { it in local }
+            ?: local.firstOrNull { it.startsWith("qwen3.6") }
             ?: local.maxByOrNull { Regex("(\\d+)b").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 0 }
     }
 
