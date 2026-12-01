@@ -27,6 +27,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
@@ -106,10 +107,15 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
             BackHandler { screen = "chat" }
             ImagesScreen(vm, st, onBack = { screen = "chat" })
         }
+        "videos" -> {
+            BackHandler { screen = "chat" }
+            VideoScreen(vm, st, onBack = { screen = "chat" })
+        }
         else -> ChatScreen(
             vm, st, sharedText,
             openSettings = { screen = "settings" },
             openImages = { screen = "images" },
+            openVideos = { screen = "videos" },
             openLaptop = { screen = "laptop" },
         )
     }
@@ -122,6 +128,7 @@ private fun ChatScreen(
     sharedText: String?,
     openSettings: () -> Unit,
     openImages: () -> Unit,
+    openVideos: () -> Unit,
     openLaptop: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -196,6 +203,7 @@ private fun ChatScreen(
                     onPin = { vm.togglePin(it.id) },
                     onSettings = { scope.launch { drawer.close() }; openSettings() },
                     onImages = { scope.launch { drawer.close() }; openImages() },
+                    onVideos = { scope.launch { drawer.close() }; openVideos() },
                     onLaptop = { scope.launch { drawer.close() }; openLaptop() },
                     onLoadRemote = vm::loadRemoteChats,
                     onOpenRemote = { vm.openRemoteChat(it); scope.launch { drawer.close() } },
@@ -447,6 +455,7 @@ private fun DrawerContent(
     onPin: (Conversation) -> Unit,
     onSettings: () -> Unit,
     onImages: () -> Unit,
+    onVideos: () -> Unit,
     onLaptop: () -> Unit,
     onLoadRemote: () -> Unit,
     onOpenRemote: (pt.rui.chatlocal.net.RemoteChat) -> Unit,
@@ -480,6 +489,13 @@ private fun DrawerContent(
                 icon = { Icon(Icons.Outlined.Image, null) },
                 selected = false,
                 onClick = onImages,
+                modifier = Modifier.padding(horizontal = 8.dp),
+            )
+            NavigationDrawerItem(
+                label = { Text("Vídeos") },
+                icon = { Icon(Icons.Filled.PlayArrow, null) },
+                selected = false,
+                onClick = onVideos,
                 modifier = Modifier.padding(horizontal = 8.dp),
             )
             NavigationDrawerItem(

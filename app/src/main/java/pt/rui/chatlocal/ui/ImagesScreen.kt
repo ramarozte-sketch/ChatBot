@@ -126,7 +126,6 @@ fun ImagesScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var upload by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
     var uploadInstr by rememberSaveable { mutableStateOf("") }
     var uploadStrength by remember { mutableStateOf(0.55f) }
-    var videoPrompt by rememberSaveable { mutableStateOf("") }
     val pickUpload = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) upload = readScaledImage(ctx, uri)
             ?: run { vm.toast("Não foi possível ler a imagem"); null }
@@ -251,45 +250,6 @@ fun ImagesScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
-
-                    // Gerar um video curto (Wan 2.2 5B, no portatil)
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Gerar um vídeo curto", style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "Wan 2.2 no portátil: cerca de 3 segundos, 640×352. Demora vários minutos e fica na galeria, em Imagens › Chat Local.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            OutlinedTextField(
-                                value = videoPrompt,
-                                onValueChange = { videoPrompt = it },
-                                label = { Text("Descreve o vídeo") },
-                                placeholder = { Text("Ex.: uma caturra a saltar entre flores ao sol") },
-                                minLines = 2,
-                                maxLines = 4,
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                            Button(
-                                enabled = videoPrompt.isNotBlank() && !st.imageBusy && engine == ImageEngine.LOCAL,
-                                onClick = { vm.generateVideo(videoPrompt) },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.fillMaxWidth(),
-                            ) { Text("Gerar vídeo") }
-                            if (engine != ImageEngine.LOCAL) {
-                                Text(
-                                    "Disponível só com o gerador «Portátil» selecionado.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
 
                     // Transformar uma imagem tua (ficheiro do telemovel)
                     Surface(
