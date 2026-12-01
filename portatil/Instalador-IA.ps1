@@ -347,6 +347,7 @@ Atualizar-Rec
 $func = [ordered]@{
   imagens  = @{ t = 'Imagens no portátil'; d = 'ComfyUI com o modelo DreamShaper XL (~10 GB). Gratuito, privado, sem limites.'; v = $true }
   realvis  = @{ t = 'Modelo de imagens fotorrealista'; d = 'RealVisXL V5 Lightning (~7 GB), para fotografias realistas.'; v = $true }
+  video    = @{ t = 'Gerador de vídeos (Wan 2.2 5B)'; d = 'Vídeos curtos a partir de texto, no ComfyUI (~18 GB). Lento numa placa de 8 GB.'; v = $false }
   conect   = @{ t = 'Conectores e voz natural'; d = 'Tesla, solar, TV, soundbar, GitHub e ficheiros do portátil; voz portuguesa (Piper).'; v = $true }
   whisper  = @{ t = 'Ditado pelo portátil (Whisper)'; d = 'Transcrição de voz mais precisa em português de Portugal (~0,5 GB).'; v = $true }
   repos    = @{ t = 'Copiar os teus projetos do GitHub'; d = 'A IA passa a conhecer o código das tuas apps (precisa do token do GitHub).'; v = $true }
@@ -372,7 +373,8 @@ foreach ($k in $func.Keys) {
 function Atualizar-Func {
   $semGpu = (VramSel) -lt 6
   $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
-  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false }
+  $cbFunc.video.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
+  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.video.IsChecked = $false }
   $con = [bool]$cbFunc.conect.IsChecked
   foreach ($k in 'whisper', 'repos', 'executar') { $cbFunc[$k].IsEnabled = $con }
   $cbFunc.funnel.IsEnabled = [bool]$cbFunc.tailscale.IsChecked
@@ -413,7 +415,7 @@ function Atualizar-Total {
   if ($r) { (E 'adRapido').Text = "$($catalogo[$r].desc). $(Adequacao $catalogo[$r].gb $ram $vram)." }
   $sel = @($g, $r) + @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked }) | Where-Object { $_ } | Select-Object -Unique
   $gb = 0.3; foreach ($m in $sel) { $gb += $catalogo[$m].gb }
-  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
+  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
   $gb += 6  # Python, Open WebUI, PyTorch
   (E 'totalDl').Text = "Espaço necessário (aproximado): $([math]::Round($gb)) GB · livre: $disco GB" + $(if ($gb -gt $disco) { '  —  ESPAÇO INSUFICIENTE' } else { '' })
 }
@@ -569,7 +571,7 @@ function Comecar {
   $ex = @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked -and $_ -ne $g -and $_ -ne $r })
   $resp = [ordered]@{
     ram = RamSel; vram = VramSel
-    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked
+    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; video = [bool]$cbFunc.video.IsChecked
     semConectores = -not [bool]$cbFunc.conect.IsChecked; whisper = [bool]$cbFunc.whisper.IsChecked; repos = [bool]$cbFunc.repos.IsChecked
     permitirExecutar = [bool]$cbFunc.executar.IsChecked
     semTailscale = -not [bool]$cbFunc.tailscale.IsChecked; funnel = [bool]$cbFunc.funnel.IsChecked -and [bool]$cbFunc.tailscale.IsChecked

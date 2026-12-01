@@ -302,6 +302,7 @@ if (-not $SemTailscale) {
   $querFunnel = [bool](Resp 'funnel' (PerguntarSimNao "Criar um endereco publico seguro (Tailscale Funnel) para usar a IA no Cockpit do Tesla e na app fora de casa?" $true))
 }
 $querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segundo modelo de imagens, fotorrealista (RealVisXL, ~7 GB)?" $true))
+$querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de videos Wan 2.2 TI2V-5B (~18 GB; lento numa placa de 8 GB)?" $false))
 $acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
 $tampaFechada = [bool](Resp 'tampa' (PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false))
 $querWhisper = [bool](Resp 'whisper' $true)
@@ -488,6 +489,43 @@ if ($SemImagens) {
       else { Aviso "Falhou o modelo para aumentar a resolucao (opcional)." }
     }
   }
+}
+
+# Gerador de videos (Wan 2.2 TI2V-5B) no ComfyUI: um so instalador trata de tudo
+if ($querVideo -and $okImagens) {
+  Write-Host "  A instalar o gerador de videos Wan 2.2 TI2V-5B (~18 GB)..."
+  $vidOk = $true
+  $vidFicheiros = @(
+    @{ url = 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors'; pasta = 'models\diffusion_models'; nome = 'wan2.2_ti2v_5B_fp16.safetensors' },
+    @{ url = 'https://huggingface.co/Comfy-Org/Wan_2.1_ComfyUI_repackaged/resolve/main/split_files/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors'; pasta = 'models\text_encoders'; nome = 'umt5_xxl_fp8_e4m3fn_scaled.safetensors' },
+    @{ url = 'https://huggingface.co/Comfy-Org/Wan_2.2_ComfyUI_Repackaged/resolve/main/split_files/vae/wan2.2_vae.safetensors'; pasta = 'models\vae'; nome = 'wan2.2_vae.safetensors' }
+  )
+  foreach ($f in $vidFicheiros) {
+    $dirV = Join-Path $comfyDir $f.pasta
+    New-Item -ItemType Directory -Force $dirV | Out-Null
+    $destV = Join-Path $dirV $f.nome
+    if (-not (Test-Path $destV)) { if (-not (Descarregar $f.url $destV)) { $vidOk = $false } }
+  }
+  if ($vidOk) {
+    $wfPastaV = Join-Path $comfyDir 'workflows-ia'
+    New-Item -ItemType Directory -Force $wfPastaV | Out-Null
+    Escrever-Utf8 (Join-Path $wfPastaV 'wan22-ti2v-5b.json') @'
+{
+  "1": {"class_type": "UNETLoader", "inputs": {"unet_name": "wan2.2_ti2v_5B_fp16.safetensors", "weight_dtype": "default"}},
+  "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": "umt5_xxl_fp8_e4m3fn_scaled.safetensors", "type": "wan", "device": "default"}},
+  "3": {"class_type": "VAELoader", "inputs": {"vae_name": "wan2.2_vae.safetensors"}},
+  "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "PROMPT", "clip": ["2", 0]}},
+  "5": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry, low quality, distorted, watermark, text", "clip": ["2", 0]}},
+  "6": {"class_type": "ModelSamplingSD3", "inputs": {"model": ["1", 0], "shift": 8}},
+  "7": {"class_type": "Wan22ImageToVideoLatent", "inputs": {"vae": ["3", 0], "width": 640, "height": 352, "length": 81, "batch_size": 1}},
+  "8": {"class_type": "KSampler", "inputs": {"model": ["6", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["7", 0], "seed": 1, "steps": 20, "cfg": 5.0, "sampler_name": "uni_pc", "scheduler": "simple", "denoise": 1.0}},
+  "9": {"class_type": "VAEDecode", "inputs": {"samples": ["8", 0], "vae": ["3", 0]}},
+  "10": {"class_type": "SaveAnimatedWEBP", "inputs": {"images": ["9", 0], "filename_prefix": "Wan22", "fps": 24, "lossless": false, "quality": 85, "method": "default"}}
+}
+'@
+    if (Test-Path (Join-Path $aqui 'Gerar-Video.ps1')) { Copy-Item (Join-Path $aqui 'Gerar-Video.ps1') (Join-Path $comfyDir 'Gerar-Video.ps1') -Force }
+    Ok "Gerador de videos pronto: powershell -File Gerar-Video.ps1 ""descricao do video"" (dentro de $comfyDir)"
+  } else { Aviso "Falhou algum ficheiro do gerador de videos. Volta a correr o instalador para retomar." }
 }
 
 # ---------------------------------------------------------------
