@@ -2,8 +2,14 @@
 
 package pt.rui.chatlocal.ui
 
+import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -82,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import java.io.ByteArrayOutputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -115,6 +122,14 @@ private val STYLES = listOf(
 @Composable
 fun ImagesScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     val scope = rememberCoroutineScope()
+    val ctx = LocalContext.current
+    var upload by remember { mutableStateOf<Pair<String, ByteArray>?>(null) }
+    var uploadInstr by rememberSaveable { mutableStateOf("") }
+    var uploadStrength by remember { mutableStateOf(0.55f) }
+    val pickUpload = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) upload = readScaledImage(ctx, uri)
+            ?: run { vm.toast("Não foi possível ler a imagem"); null }
+    }
     var prompt by rememberSaveable { mutableStateOf(st.imagePrompt) }
     var formatIdx by rememberSaveable { mutableStateOf(0) }
     var styleIdx by rememberSaveable { mutableStateOf(0) }
@@ -235,6 +250,52 @@ fun ImagesScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+
+                    // Transformar uma imagem tua (ficheiro do telemovel)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Transformar uma imagem tua", style = MaterialTheme.typography.titleSmall)
+                            Text(
+                                "Escolhe uma foto ou imagem do telemóvel e diz o que queres mudar. Usa o portátil (ComfyUI).",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                            OutlinedButton(
+                                enabled = !st.imageBusy,
+                                onClick = { pickUpload.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                            ) {
+                                Icon(Icons.Outlined.Image, null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text(upload?.first ?: "Escolher imagem")
+                            }
+                            if (upload != null) {
+                                OutlinedTextField(
+                                    value = uploadInstr,
+                                    onValueChange = { uploadInstr = it },
+                                    label = { Text("O que queres mudar?") },
+                                    placeholder = { Text("Ex.: transforma em pintura a aguarela") },
+                                    minLines = 2,
+                                    maxLines = 4,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                                Text("Intensidade da mudança: ${(uploadStrength * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                                Slider(value = uploadStrength, onValueChange = { uploadStrength = it }, valueRange = 0.2f..0.9f)
+                                Button(
+                                    enabled = uploadInstr.isNotBlank() && !st.imageBusy,
+                                    onClick = {
+                                        upload?.let { (name, bytes) -> vm.transformUpload(bytes, name, uploadInstr, uploadStrength) }
+                                    },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) { Text("Transformar imagem") }
+                            }
+                        }
+                    }
 
                     Button(
                         enabled = prompt.isNotBlank() && !st.imageBusy,
@@ -480,5 +541,27 @@ private fun ViewerButton(label: String, icon: androidx.compose.ui.graphics.vecto
         Icon(icon, null, tint = Color.White, modifier = Modifier.size(16.dp))
         Spacer(Modifier.width(6.dp))
         Text(label, color = Color.White)
+    }
+}
+
+/** Le uma imagem do telemovel, reduz para no maximo 1536 px e devolve JPEG (nome + bytes). */
+private fun readScaledImage(ctx: Context, uri: Uri): Pair<String, ByteArray>? {
+    return try {
+        val cr = ctx.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        val maxSide = 1536
+        while (bounds.outWidth / (sample * 2) >= maxSide || bounds.outHeight / (sample * 2) >= maxSide) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val decoded: Bitmap = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return null
+        val scale = maxSide.toFloat() / maxOf(decoded.width, decoded.height)
+        val bmp = if (scale < 1f) Bitmap.createScaledBitmap(decoded, (decoded.width * scale).toInt(), (decoded.height * scale).toInt(), true) else decoded
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 90, out)
+        val nome = (uri.lastPathSegment ?: "imagem").substringAfterLast('/').substringBeforeLast('.') + ".jpg"
+        nome to out.toByteArray()
+    } catch (e: Exception) {
+        null
     }
 }

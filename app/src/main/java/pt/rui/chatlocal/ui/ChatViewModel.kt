@@ -1417,6 +1417,18 @@ class ChatViewModel(private val app: Application) {
                 val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
                 if (lastUser.startsWith("/imagem", ignoreCase = true)) {
                     val desc = lastUser.substringAfter(' ', "").trim()
+                    // Com uma imagem anexada, /imagem <instrução> transforma essa imagem em vez de gerar uma nova
+                    val anexo = history.lastOrNull { it.role == "user" }?.attachments?.firstOrNull { it.isImage }
+                    if (anexo != null) {
+                        if (desc.isBlank()) throw IOException("Escreve o que queres mudar na imagem depois de /imagem")
+                        setStatus("A transformar a imagem…")
+                        val bytes = Base64.decode(anexo.base64.orEmpty(), Base64.NO_WRAP)
+                        val (w, h) = imageSize(bytes)
+                        val img = transformWith(bytes, "anexo.jpg", "", w, h, desc, 0.55f) { m -> setStatus(m) }
+                        updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                        synchronized(text) { text.append("Aqui está a imagem transformada.") }
+                        return@launch
+                    }
                     if (desc.isBlank()) throw IOException("Escreve a descrição depois de /imagem")
                     setStatus("A gerar a imagem…")
                     val img = produceImage(desc, "", 1024, 1024, imageEngineFor(), null) { m -> setStatus(m) }
@@ -1950,17 +1962,42 @@ class ChatViewModel(private val app: Application) {
     fun editImage(img: GeneratedImage, instruction: String, strength: Float) {
         if (instruction.isBlank()) return
         imageJob("A editar imagem…") {
-            val comfy = comfyBase() ?: throw IOException("A edição de imagens precisa do portátil (ComfyUI)")
-            val status: (String) -> Unit = { m -> _ui.update { it.copy(imageStatus = m) } }
-            status("A libertar a placa gráfica…")
-            if (_ui.value.settings.isConfigured) api.unloadTextModels(localEndpoint())
-            val ckpt = localCheckpoint(comfy)
-            val seed = Random.nextLong(1, Int.MAX_VALUE.toLong())
-            val prompt = listOf(img.prompt, instruction).filter { it.isNotBlank() }.joinToString(", ")
-            val bytes = imageApi.edit(comfy, ckpt, imageFile(img).readBytes(), img.file, prompt, NEGATIVE, strength.toDouble(), seed, status)
-            imageApi.free(comfy)
-            saveGenerated(bytes, "$instruction (editada)", "Local", img.width, img.height, seed)
+            transformWith(
+                imageFile(img).readBytes(), img.file, img.prompt, img.width, img.height,
+                instruction, strength,
+            ) { m -> _ui.update { it.copy(imageStatus = m) } }
         }
+    }
+
+    /** Transforma uma imagem tua (ficheiro do telemóvel) com uma instrução (só no portátil). */
+    fun transformUpload(bytes: ByteArray, name: String, instruction: String, strength: Float) {
+        if (instruction.isBlank()) { _ui.update { it.copy(imageError = "Escreve o que queres mudar na imagem") }; return }
+        val (w, h) = imageSize(bytes)
+        imageJob("A transformar imagem…") {
+            transformWith(bytes, name, "", w, h, instruction, strength) { m -> _ui.update { it.copy(imageStatus = m) } }
+        }
+    }
+
+    private fun imageSize(bytes: ByteArray): Pair<Int, Int> {
+        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+        return (o.outWidth.takeIf { it > 0 } ?: 1024) to (o.outHeight.takeIf { it > 0 } ?: 1024)
+    }
+
+    /** Núcleo img2img: envia a imagem ao ComfyUI com a instrução e guarda o resultado. */
+    private suspend fun transformWith(
+        source: ByteArray, sourceName: String, basePrompt: String, w: Int, h: Int,
+        instruction: String, strength: Float, status: (String) -> Unit,
+    ): GeneratedImage {
+        val comfy = comfyBase() ?: throw IOException("A transformação de imagens precisa do portátil (ComfyUI)")
+        status("A libertar a placa gráfica…")
+        if (_ui.value.settings.isConfigured) api.unloadTextModels(localEndpoint())
+        val ckpt = localCheckpoint(comfy)
+        val seed = Random.nextLong(1, Int.MAX_VALUE.toLong())
+        val prompt = listOf(basePrompt, instruction).filter { it.isNotBlank() }.joinToString(", ")
+        val bytes = imageApi.edit(comfy, ckpt, source, sourceName, prompt, NEGATIVE, strength.toDouble(), seed, status)
+        imageApi.free(comfy)
+        return saveGenerated(bytes, "$instruction (transformada)", "Local", w, h, seed)
     }
 
     /** Duplica a resolucao de uma imagem (so no portatil). */
