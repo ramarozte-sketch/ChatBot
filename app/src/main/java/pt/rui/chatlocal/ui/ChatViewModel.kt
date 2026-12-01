@@ -323,7 +323,7 @@ class ChatViewModel(private val app: Application) {
     }
 
     /** Comeca o inicio de sessao OAuth de um conector. Devolve o endereco a abrir no browser. */
-    suspend fun beginOAuth(c: Connector): Result<String> = runCatching {
+    suspend fun beginOAuth(c: Connector): Result<String> = safely {
         if (_ui.value.connectors.none { it.id == c.id }) saveConnector(c)
         val url = connectorUrl(c) ?: throw IOException("Falta o URL do conector")
         var header: String? = null
@@ -416,7 +416,7 @@ class ChatViewModel(private val app: Application) {
     }
 
     /** Testa um conector (ainda que nao esteja guardado). */
-    suspend fun testConnector(c: Connector): Result<List<McpTool>> = runCatching {
+    suspend fun testConnector(c: Connector): Result<List<McpTool>> = safely {
         val url = connectorUrl(c) ?: throw IOException(
             if (c.builtIn) "Configura primeiro o endereço do portátil" else "Falta o URL do conector"
         )
@@ -1174,7 +1174,7 @@ class ChatViewModel(private val app: Application) {
         return url.removeSuffix("/").removeSuffix("/mcp") to c.auth
     }
 
-    suspend fun laptopStatus(): Result<JSONObject> = runCatching {
+    suspend fun laptopStatus(): Result<JSONObject> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil (lê o código QR do instalador)")
         try {
             laptop.status(base, key)
@@ -1188,13 +1188,13 @@ class ChatViewModel(private val app: Application) {
         }
     }
 
-    suspend fun laptopAction(action: String, service: String = ""): Result<String> = runCatching {
+    suspend fun laptopAction(action: String, service: String = ""): Result<String> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.action(base, key, action, service)
     }
 
     /** Registos do portatil: nome vazio = lista; senao, as ultimas linhas. */
-    suspend fun laptopLogs(name: String = "", lines: Int = 300): Result<JSONObject> = runCatching {
+    suspend fun laptopLogs(name: String = "", lines: Int = 300): Result<JSONObject> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.logs(base, key, name, lines)
     }
@@ -1203,13 +1203,13 @@ class ChatViewModel(private val app: Application) {
     suspend fun discoverLaptop(): String? = LanScan.findLaptop(app)
 
     /** Emparelha com o codigo de 6 digitos mostrado no Painel IA Local. */
-    suspend fun pairWithCode(ip: String, code: String): Result<String> = runCatching {
+    suspend fun pairWithCode(ip: String, code: String): Result<String> = safely {
         val json = laptop.pair(ip.trim(), code)
         withContext(Dispatchers.Main) { importConfig(json) }
     }
 
     /** Ditado pelo portatil (Whisper). */
-    suspend fun transcribe(audio: ByteArray): Result<String> = runCatching {
+    suspend fun transcribe(audio: ByteArray): Result<String> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.transcribe(base, key, audio)
     }
@@ -1843,7 +1843,7 @@ class ChatViewModel(private val app: Application) {
         return candidates.firstOrNull()
     }
 
-    suspend fun comfyCheckpoints(): Result<List<String>> = runCatching {
+    suspend fun comfyCheckpoints(): Result<List<String>> = safely {
         val comfy = comfyBase() ?: throw IOException("Configura primeiro o endereço do portátil")
         imageApi.checkpoints(comfy)
     }
@@ -1978,7 +1978,7 @@ class ChatViewModel(private val app: Application) {
     fun imageByFile(file: String): GeneratedImage? = _ui.value.images.firstOrNull { it.file == file }
 
     /** Usa o modelo de texto para transformar uma ideia num bom prompt de imagem (em ingles). */
-    suspend fun enhanceImagePrompt(idea: String): Result<String> = runCatching {
+    suspend fun enhanceImagePrompt(idea: String): Result<String> = safely {
         val s = _ui.value.settings
         val sel = _ui.value.selectedModel.ifBlank { s.defaultModel }
         val model = if (sel.startsWith(CLOUD_PREFIX)) sel else fastModelName() ?: sel
@@ -2045,6 +2045,15 @@ class ChatViewModel(private val app: Application) {
 
     fun useImageInChat(img: GeneratedImage) {
         addImage(Uri.fromFile(imageFile(img)))
+    }
+
+    /** Como runCatching, mas deixa passar o cancelamento (sair do ecra nao e um erro). */
+    private inline fun <T> safely(block: () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Throwable) {
+        Result.failure(e)
     }
 
     companion object {

@@ -46,7 +46,9 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
 
     suspend fun load() {
         loading = true
-        vm.laptopStatus().onSuccess { info = it; error = null }.onFailure { error = it.message ?: it.toString() }
+        vm.laptopStatus().onSuccess { info = it; error = null }.onFailure {
+            if (it !is kotlinx.coroutines.CancellationException) error = it.message ?: it.toString()
+        }
         loading = false
     }
     LaunchedEffect(tick) {
