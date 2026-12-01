@@ -9,7 +9,7 @@ $ollamaApp = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama app.exe'
 $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
 
 $servicos = [ordered]@{
-  ollama     = @{ nome = 'Modelos de texto'; sub = 'Ollama · qwen3.6 e qwen3.5'; porta = 11434; log = (Join-Path $env:LOCALAPPDATA 'Ollama\server.log') }
+  ollama     = @{ nome = 'Modelos de texto'; sub = 'Ollama · chat, código e visão'; porta = 11434; log = (Join-Path $env:LOCALAPPDATA 'Ollama\server.log') }
   openwebui  = @{ nome = 'Chat'; sub = 'Open WebUI · porta 8080'; porta = 8080; cmd = (Join-Path $webDir 'Iniciar-openwebui.cmd'); log = (Join-Path $regDir 'openwebui.log') }
   comfyui    = @{ nome = 'Imagens'; sub = 'ComfyUI · porta 8188'; porta = 8188; cmd = (Join-Path $webDir 'Iniciar-comfyui.cmd'); log = (Join-Path $regDir 'comfyui.log') }
   conectores = @{ nome = 'Conectores e voz'; sub = 'Tesla, casa, GitHub, ficheiros · porta 8765'; porta = 8765; cmd = (Join-Path $webDir 'Iniciar-conectores.cmd'); log = (Join-Path $regDir 'conectores.log') }

@@ -17,7 +17,8 @@
   Todas as perguntas sao feitas no inicio; depois podes deixar o portatil a trabalhar.
 
   Opcoes:
-    -SemModeloGrande         nao descarrega o qwen3.6:35b-a3b
+    -SemModeloGrande         nao descarrega o modelo grande
+    -RamGB 32 -VramGB 8      indica a RAM e a memoria da placa grafica (senao deteta sozinho)
     -SemImagens              nao instala o ComfyUI nem o modelo de imagem (~11 GB)
     -SemConectores           nao instala o servidor de conectores
     -SemTailscale            nao instala o Tailscale
@@ -29,7 +30,9 @@ param(
   [switch]$SemConectores,
   [switch]$SemTailscale,
   [switch]$SemArranqueAutomatico,
-  [switch]$SemPerguntas
+  [switch]$SemPerguntas,
+  [int]$RamGB = 0,
+  [int]$VramGB = 0
 )
 
 $ErrorActionPreference = 'Continue'
@@ -92,6 +95,15 @@ if (Get-Command nvidia-smi -ErrorAction SilentlyContinue) {
 } else {
   Aviso "Driver NVIDIA nao detetado. Atualiza pelo Lenovo Vantage ou app NVIDIA, senao a IA fica muito lenta."
 }
+# RAM e memoria da placa grafica (para escolher os modelos certos para esta maquina)
+$ramDet = 0; $vramDet = 0; $gpuNome = 'sem placa NVIDIA'
+try { $ramDet = [int][math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) } catch { }
+try {
+  $g0 = (& nvidia-smi --query-gpu=name,memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1)
+  if ($g0) { $gpuNome = $g0.Split(',')[0].Trim(); $vramDet = [int][math]::Round([double]$g0.Split(',')[1].Trim() / 1024) }
+} catch { }
+Ok "Detetado: $ramDet GB de RAM, $gpuNome com $vramDet GB"
+
 $livreGB = [math]::Round((Get-PSDrive -Name ($env:USERPROFILE.Substring(0,1))).Free / 1GB)
 Ok "Espaco livre no disco: $livreGB GB"
 if ($livreGB -lt 50) { Aviso "Pouco espaco: tudo junto pode ocupar ~50 GB." }
@@ -114,6 +126,29 @@ function PerguntarSimNao($texto, $padrao = $true) {
 function NovaPalavraPasse($n) {
   $chars = (48..57) + (65..90) + (97..122)
   return -join (1..$n | ForEach-Object { [char]($chars | Get-Random) })
+}
+
+# Confirma a maquina (ou deixa escrever outros valores) e escolhe os modelos
+$ram = if ($RamGB -gt 0) { $RamGB } else { $ramDet }
+$vram = if ($VramGB -gt 0) { $VramGB } else { $vramDet }
+if ($RamGB -le 0 -and $VramGB -le 0 -and -not $SemPerguntas) {
+  if (-not (PerguntarSimNao "Esta maquina tem $ram GB de RAM e placa grafica com $vram GB ($gpuNome). Correto?" $true)) {
+    $r1 = Perguntar "Quantos GB de RAM?" "$ram"; if ($r1 -match '^\d+$') { $ram = [int]$r1 }
+    $r2 = Perguntar "Quantos GB tem a placa grafica (VRAM)? 0 se nao tiver NVIDIA" "$vram"; if ($r2 -match '^\d+$') { $vram = [int]$r2 }
+  }
+}
+function Escolher-Modelos($ram, $vram) {
+  $t = $ram + $vram
+  if ($vram -ge 6 -and $t -ge 36) { return @{ grande = 'qwen3.6:35b-a3b'; rapido = 'qwen3.5:9b'; contexto = 32768; nivel = 'alto (modelo grande MoE 35B + rapido 9B)' } }
+  if ($t -ge 20) { return @{ grande = 'qwen3.5:9b'; rapido = 'qwen3.5:4b'; contexto = 32768; nivel = 'medio (9B + rapido 4B)' } }
+  if ($t -ge 12) { return @{ grande = 'qwen3.5:4b'; rapido = 'qwen3.5:2b'; contexto = 16384; nivel = 'leve (4B + rapido 2B)' } }
+  return @{ grande = 'qwen3.5:2b'; rapido = 'qwen3.5:0.8b'; contexto = 8192; nivel = 'muito leve (2B + 0.8B)' }
+}
+$escolha = Escolher-Modelos $ram $vram
+Ok "Modelos para esta maquina: nivel $($escolha.nivel)"
+if ($vram -lt 6 -and -not $SemImagens) {
+  Aviso "A placa grafica tem menos de 6 GB: as imagens no portatil ficam desligadas (a app usa as imagens na nuvem)."
+  $SemImagens = $true
 }
 
 $dadosPath = Join-Path $HOME 'open-webui\dados-ia-local.json'
@@ -191,9 +226,9 @@ if ($parados -gt 0) { Ok "Servicos parados para atualizar (voltam a arrancar no 
 Titulo "2/9  Ollama"
 if (-not (Instalar-Winget 'Ollama.Ollama' 'Ollama')) { Falha "Sem o Ollama nao e possivel continuar." }
 Atualizar-Path
-[Environment]::SetEnvironmentVariable('OLLAMA_CONTEXT_LENGTH', '32768', 'User')
-$env:OLLAMA_CONTEXT_LENGTH = '32768'
-Ok "Contexto definido para 32768 tokens"
+[Environment]::SetEnvironmentVariable('OLLAMA_CONTEXT_LENGTH', "$($escolha.contexto)", 'User')
+$env:OLLAMA_CONTEXT_LENGTH = "$($escolha.contexto)"
+Ok "Contexto definido para $($escolha.contexto) tokens"
 # Mais rapido e com mais contexto na placa de 8 GB: flash attention e cache da conversa comprimida (q8_0);
 # o modelo fica carregado 30 min depois de cada uso (a app liberta-o sozinha antes de gerar imagens)
 foreach ($par in @(@('OLLAMA_FLASH_ATTENTION', '1'), @('OLLAMA_KV_CACHE_TYPE', 'q8_0'), @('OLLAMA_KEEP_ALIVE', '30m'))) {
@@ -227,10 +262,10 @@ function Puxar-Modelo($m) {
   if ($LASTEXITCODE -ne 0) { Aviso "Nao foi possivel descarregar $m"; return $false }
   Ok "$m pronto"; return $true
 }
-$okRapido = Puxar-Modelo 'qwen3.5:9b'
+$okRapido = Puxar-Modelo $escolha.rapido
 $okGrande = $false
 if (-not $SemModeloGrande) {
-  $okGrande = Puxar-Modelo 'qwen3.6:35b-a3b'
+  $okGrande = Puxar-Modelo $escolha.grande
   if ($okGrande -and ((& $ollama list) -match 'qwen3-coder:30b')) {
     & $ollama rm 'qwen3-coder:30b' | Out-Host
     Ok "Modelo antigo qwen3-coder:30b removido (espaco libertado)"
@@ -239,7 +274,7 @@ if (-not $SemModeloGrande) {
 # Modelo de pesquisa nos projetos (a IA encontra as partes certas do codigo das tuas apps)
 $okEmbed = Puxar-Modelo 'nomic-embed-text'
 if (-not $okRapido -and -not $okGrande) { Falha "Nenhum modelo foi descarregado. Verifica a internet e volta a correr." }
-$modeloPrincipal = if ($okGrande) { 'qwen3.6:35b-a3b' } else { 'qwen3.5:9b' }
+$modeloPrincipal = if ($okGrande) { $escolha.grande } else { $escolha.rapido }
 Ok "Modelo principal: $modeloPrincipal"
 
 # ---------------------------------------------------------------
