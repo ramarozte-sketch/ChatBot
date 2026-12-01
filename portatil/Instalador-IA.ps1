@@ -28,6 +28,8 @@ try { $cpuNome = (Get-CimInstance Win32_Processor | Select-Object -First 1).Name
 $catalogo = [ordered]@{
   'qwen3.6:35b-a3b' = @{ gb = 24; desc = 'Qwen 3.6 35B (MoE) — o melhor equilíbrio: forte em código e rápido' }
   'qwen3.6:27b'     = @{ gb = 18; desc = 'Qwen 3.6 27B (denso) — o mais forte em código; ideal com placa de 24 GB' }
+  'qwen3.6:27b-coding-mxfp8'     = @{ gb = 31; desc = 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar' }
+  'qwen3.6:35b-a3b-coding-mxfp8' = @{ gb = 38; desc = 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar' }
   'qwen3.5:9b'      = @{ gb = 6.6; desc = 'Qwen 3.5 9B — rápido, vê imagens; ótimo como modelo rápido' }
   'qwen3.5:4b'      = @{ gb = 3.4; desc = 'Qwen 3.5 4B — leve, para máquinas modestas' }
   'qwen3.5:2b'      = @{ gb = 2; desc = 'Qwen 3.5 2B — muito leve' }
