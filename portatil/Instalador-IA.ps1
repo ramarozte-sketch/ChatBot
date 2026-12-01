@@ -411,13 +411,16 @@ $btPastaDefeito.Add_Click({ $script:pastaCentral = ''; $tbPastaAtual.Text = 'Por
 function Atualizar-Func {
   $semGpu = (VramSel) -lt 6
   $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
-  $cbFunc.video.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
+  # Video: independente, mas precisa do ComfyUI (que fica ativo automaticamente)
+  $cbFunc.video.IsEnabled = -not $semGpu
+  if ([bool]$cbFunc.video.IsChecked -and -not $semGpu) { $cbFunc.imagens.IsChecked = $true; $cbFunc.imagens.IsEnabled = $false }
+  elseif (-not $semGpu) { $cbFunc.imagens.IsEnabled = $true }
   if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.video.IsChecked = $false }
   $con = [bool]$cbFunc.conect.IsChecked
   foreach ($k in 'whisper', 'repos', 'executar') { $cbFunc[$k].IsEnabled = $con }
   $cbFunc.funnel.IsEnabled = [bool]$cbFunc.tailscale.IsChecked
 }
-foreach ($k in 'imagens', 'conect', 'tailscale') { $cbFunc[$k].Add_Click({ Atualizar-Func }) }
+foreach ($k in 'imagens', 'conect', 'tailscale', 'video') { $cbFunc[$k].Add_Click({ Atualizar-Func }) }
 if ($conCfg -and $conCfg.PSObject.Properties['permitir_executar']) { $cbFunc.executar.IsChecked = [bool]$conCfg.permitir_executar }
 Atualizar-Func
 
