@@ -17,6 +17,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import threading
 import wave
 from pathlib import Path
@@ -617,6 +618,130 @@ def pc_python(codigo: str, pasta: str = "", tempo_max_s: int = 120) -> str:
             os.unlink(nome)
         except OSError:
             pass
+
+
+# ======================================================================
+# Geracao de imagens e videos (ComfyUI no portatil, porta 8188)
+# ======================================================================
+COMFY = "http://127.0.0.1:8188"
+FORMATOS_IMAGEM = {
+    "quadrado": (1024, 1024),
+    "retrato": (832, 1216),
+    "paisagem": (1216, 832),
+}
+
+
+def _comfy_fila(wf: dict, tempo_max_s: int = 180) -> list[dict]:
+    """Envia um fluxo ao ComfyUI e espera pelos resultados. Devolve a lista de ficheiros de saida."""
+    cid = _secrets.token_hex(8)
+    r = httpx.post(f"{COMFY}/prompt", json={"prompt": wf, "client_id": cid}, timeout=20)
+    r.raise_for_status()
+    pid = r.json()["prompt_id"]
+    fim = time.time() + tempo_max_s
+    while time.time() < fim:
+        time.sleep(2)
+        h = httpx.get(f"{COMFY}/history/{pid}", timeout=20).json()
+        if pid in h:
+            item = h[pid]
+            if item.get("status", {}).get("status_str") == "error":
+                raise RuntimeError("O ComfyUI devolveu um erro (ver o registo do ComfyUI)")
+            if item.get("outputs"):
+                saida = []
+                for no in item["outputs"].values():
+                    saida.extend(no.get("images", []))
+                return saida
+    raise TimeoutError("Demorou demasiado tempo a gerar")
+
+
+def _comfy_descarregar(item: dict, destino: Path) -> Path:
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    params = {"filename": item["filename"], "subfolder": item.get("subfolder", ""), "type": item.get("type", "output")}
+    with httpx.stream("GET", f"{COMFY}/view", params=params, timeout=60) as r:
+        r.raise_for_status()
+        with open(destino, "wb") as f:
+            for parte in r.iter_bytes():
+                f.write(parte)
+    return destino
+
+
+def _comfy_ativo() -> bool:
+    try:
+        return httpx.get(f"{COMFY}/system_stats", timeout=5).status_code == 200
+    except Exception:
+        return False
+
+
+def _ckpt_imagem() -> str:
+    info = httpx.get(f"{COMFY}/object_info/CheckpointLoaderSimple", timeout=20).json()
+    nomes = info["CheckpointLoaderSimple"]["input"]["required"]["ckpt_name"][0]
+    for n in nomes:
+        if "dreamshaper" in n.lower():
+            return n
+    return nomes[0]
+
+
+@mcp.tool(title="Imagens: gerar", annotations=ACT)
+def gerar_imagem(descricao: str, formato: str = "quadrado") -> str:
+    """Gera uma imagem no portatil (ComfyUI, gratuito e privado) a partir de uma descricao em ingles ou portugues.
+    formato: 'quadrado', 'retrato' ou 'paisagem'. A imagem fica em Imagens IA, na pasta do utilizador."""
+    if not descricao.strip():
+        return "Diz o que queres na imagem."
+    if not _comfy_ativo():
+        return "O ComfyUI nao esta a correr no portatil. Liga-o pela bandeja (icone Imagens) e tenta outra vez."
+    w, h = FORMATOS_IMAGEM.get(formato, FORMATOS_IMAGEM["quadrado"])
+    wf = {
+        "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _ckpt_imagem()}},
+        "2": {"class_type": "CLIPTextEncode", "inputs": {"text": descricao, "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry, low quality, watermark, text, distorted", "clip": ["1", 1]}},
+        "4": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+        "5": {"class_type": "KSampler", "inputs": {
+            "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
+            "seed": _secrets.randbelow(2**31 - 1) + 1, "steps": 8, "cfg": 2.0,
+            "sampler_name": "dpmpp_sde", "scheduler": "karras", "denoise": 1.0}},
+        "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
+        "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "IA-Local"}},
+    }
+    try:
+        saida = _comfy_fila(wf, 180)
+    except TimeoutError:
+        return "A imagem ainda esta a ser gerada e demorou demasiado. Tenta de novo daqui a um minuto."
+    except Exception as e:
+        return f"Nao consegui gerar a imagem: {e}"
+    if not saida:
+        return "O ComfyUI nao devolveu nenhuma imagem."
+    destino = Path.home() / "Imagens IA" / f"imagem-{time.strftime('%Y%m%d-%H%M%S')}.png"
+    _comfy_descarregar(saida[0], destino)
+    return f"Imagem gerada e guardada em: {destino}"
+
+
+@mcp.tool(title="Videos: gerar", annotations=ACT)
+def gerar_video(descricao: str) -> str:
+    """Comeca a gerar um video curto (~3 segundos) no portatil com o Wan 2.2 TI2V-5B. Demora varios minutos:
+    esta ferramenta devolve logo e o video fica em Videos IA, na pasta do utilizador, quando estiver pronto."""
+    if not descricao.strip():
+        return "Diz como queres o video."
+    if not _comfy_ativo():
+        return "O ComfyUI nao esta a correr no portatil. Liga-o pela bandeja (icone Imagens) e tenta outra vez."
+    caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
+    if not caminho.exists():
+        return "O gerador de videos nao esta instalado. Corre o instalador da IA Local e marca 'Gerador de videos'."
+    wf = json.loads(caminho.read_text(encoding="utf-8"))
+    wf["4"]["inputs"]["text"] = descricao
+    wf["8"]["inputs"]["seed"] = _secrets.randbelow(2**31 - 1) + 1
+
+    def trabalho() -> None:
+        try:
+            saida = _comfy_fila(wf, 40 * 60)
+            if saida:
+                pasta = Path.home() / "Videos IA"
+                _comfy_descarregar(saida[0], pasta / f"video-{time.strftime('%Y%m%d-%H%M%S')}.webp")
+        except Exception as e:
+            (Path.home() / "IA-Local-registos").mkdir(parents=True, exist_ok=True)
+            with open(Path.home() / "IA-Local-registos" / "videos.log", "a", encoding="utf-8") as f:
+                f.write(f"{time.ctime()} erro: {e}\n")
+
+    threading.Thread(target=trabalho, daemon=True).start()
+    return "Comecei a gerar o video. Fica em Videos IA, na pasta do utilizador, dentro de uns minutos."
 
 
 # ======================================================================

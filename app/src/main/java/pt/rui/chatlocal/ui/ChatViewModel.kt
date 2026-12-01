@@ -1958,6 +1958,47 @@ class ChatViewModel(private val app: Application) {
         }
     }
 
+    /** Gera um video curto no portatil (Wan 2.2 5B) e guarda-o na galeria (so no portatil). */
+    fun generateVideo(prompt: String) {
+        if (prompt.isBlank()) { _ui.update { it.copy(imageError = "Escreve o que queres no vídeo") }; return }
+        if (_ui.value.imageBusy) return
+        _ui.update { it.copy(imageBusy = true, imageError = null, imageStatus = "A preparar o vídeo…") }
+        GenerationService.start(app, "A gerar vídeo…")
+        viewModelScope.launch {
+            try {
+                val comfy = comfyBase() ?: throw IOException("O vídeo precisa do portátil (ComfyUI)")
+                if (_ui.value.settings.isConfigured) api.unloadTextModels(localEndpoint())
+                val bytes = imageApi.video(comfy, prompt.trim()) { m -> _ui.update { it.copy(imageStatus = m) } }
+                imageApi.free(comfy)
+                saveVideoToGallery(bytes)
+                toast("Vídeo guardado na galeria (Pictures/Chat Local)")
+            } catch (e: CancellationException) {
+                // cancelado
+            } catch (e: Exception) {
+                _ui.update { it.copy(imageError = e.message ?: e.toString()) }
+                toast("Vídeo: ${e.message ?: e}")
+            } finally {
+                _ui.update { it.copy(imageBusy = false, imageStatus = null) }
+                GenerationService.stop(app)
+            }
+        }
+    }
+
+    private suspend fun saveVideoToGallery(bytes: ByteArray) = withContext(Dispatchers.IO) {
+        val name = "video_${System.currentTimeMillis()}.webp"
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/webp")
+                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chat Local")
+            }
+            val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("Sem acesso à galeria")
+            app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("Sem acesso à galeria")
+        } else {
+            File(store.imagesDir, name).writeBytes(bytes)
+        }
+    }
+
     /** Altera uma imagem com uma instrucao (so no portatil). */
     fun editImage(img: GeneratedImage, instruction: String, strength: Float) {
         if (instruction.isBlank()) return

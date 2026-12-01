@@ -68,7 +68,10 @@ class ImageClient {
     }
 
     /** Envia um fluxo ao ComfyUI e espera pela imagem do no "9" (SaveImage). */
-    private suspend fun runWorkflow(comfy: String, wf: JSONObject, onProgress: (String) -> Unit): ByteArray {
+    private suspend fun runWorkflow(
+        comfy: String, wf: JSONObject, onProgress: (String) -> Unit,
+        outNode: String = "9", maxSegundos: Long = 600,
+    ): ByteArray {
         val body = JSONObject().put("prompt", wf).put("client_id", UUID.randomUUID().toString())
         val promptId = http.newCall(
             Request.Builder().url("$comfy/prompt").post(body.toString().toRequestBody(json)).build()
@@ -88,7 +91,7 @@ class ImageClient {
             delay(1500)
             val secs = (System.currentTimeMillis() - started) / 1000
             onProgress("A gerar no portátil… ${secs}s")
-            if (secs > 600) throw IOException("O ComfyUI demorou demasiado (mais de 10 minutos)")
+            if (secs > maxSegundos) throw IOException("O ComfyUI demorou demasiado (mais de ${maxSegundos / 60} minutos)")
             val hist = http.newCall(Request.Builder().url("$comfy/history/$promptId").get().build())
                 .execute().use { r -> JSONObject(r.body?.string().orEmpty().ifBlank { "{}" }) }
             val entry = hist.optJSONObject(promptId) ?: continue
@@ -98,7 +101,7 @@ class ImageClient {
                 throw IOException("O ComfyUI deu erro: $msgs")
             }
             val outputs = entry.optJSONObject("outputs") ?: continue
-            val images = outputs.optJSONObject("9")?.optJSONArray("images") ?: continue
+            val images = outputs.optJSONObject(outNode)?.optJSONArray("images") ?: continue
             if (images.length() == 0) continue
             val img = images.getJSONObject(0)
             val url = "$comfy/view?filename=" + enc(img.optString("filename")) +
@@ -150,6 +153,27 @@ class ImageClient {
             .put("8", node("VAEDecode", JSONObject().put("samples", link("3", 0)).put("vae", link("4", 2))))
             .put("9", node("SaveImage", JSONObject().put("filename_prefix", "ChatLocal_edit").put("images", link("8", 0))))
         runWorkflow(comfy, wf, onProgress)
+    }
+
+    /** Gera um video curto com o Wan 2.2 TI2V-5B (instalado pelo instalador). Devolve um WebP animado. */
+    suspend fun video(comfy: String, prompt: String, onProgress: (String) -> Unit): ByteArray {
+        val wf = JSONObject()
+            .put("1", node("UNETLoader", JSONObject().put("unet_name", "wan2.2_ti2v_5B_fp16.safetensors").put("weight_dtype", "default")))
+            .put("2", node("CLIPLoader", JSONObject().put("clip_name", "umt5_xxl_fp8_e4m3fn_scaled.safetensors").put("type", "wan").put("device", "default")))
+            .put("3", node("VAELoader", JSONObject().put("vae_name", "wan2.2_vae.safetensors")))
+            .put("4", node("CLIPTextEncode", JSONObject().put("text", prompt).put("clip", link("2", 0))))
+            .put("5", node("CLIPTextEncode", JSONObject().put("text", "blurry, low quality, distorted, watermark, text").put("clip", link("2", 0))))
+            .put("6", node("ModelSamplingSD3", JSONObject().put("model", link("1", 0)).put("shift", 8)))
+            .put("7", node("Wan22ImageToVideoLatent", JSONObject().put("vae", link("3", 0)).put("width", 640).put("height", 352).put("length", 81).put("batch_size", 1)))
+            .put("8", node("KSampler", JSONObject()
+                .put("model", link("6", 0)).put("positive", link("4", 0)).put("negative", link("5", 0))
+                .put("latent_image", link("7", 0)).put("seed", (1..Int.MAX_VALUE).random())
+                .put("steps", 20).put("cfg", 5.0).put("sampler_name", "uni_pc").put("scheduler", "simple").put("denoise", 1.0)))
+            .put("9", node("VAEDecode", JSONObject().put("samples", link("8", 0)).put("vae", link("3", 0))))
+            .put("10", node("SaveAnimatedWEBP", JSONObject()
+                .put("images", link("9", 0)).put("filename_prefix", "Wan22").put("fps", 24)
+                .put("lossless", false).put("quality", 85).put("method", "default")))
+        return runWorkflow(comfy, wf, onProgress, outNode = "10", maxSegundos = 2400)
     }
 
     /** Duplica a resolucao com o modelo RealESRGAN (x4 e depois reduz para x2). */
