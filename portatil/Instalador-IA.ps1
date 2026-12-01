@@ -474,7 +474,8 @@ $etapas = @(
   @{ k = 'Verificacao final'; n = 'Verificação final'; w = 2 },
   @{ k = 'Concluido'; n = 'Concluído'; w = 1 }
 )
-$pesoTotal = ($etapas | Measure-Object -Property w -Sum).Sum
+$pesoTotal = 0; foreach ($et in $etapas) { $pesoTotal += [int]$et.w }
+if ($pesoTotal -le 0) { $pesoTotal = 1 }
 $script:etapaIdx = -1; $script:etapaPct = 0; $script:feito = 0; $script:avisos = @()
 $script:proc = $null; $script:prog = ''; $script:lidos = 0; $script:inicio = Get-Date
 $linhasLog = New-Object System.Collections.Generic.List[string]
@@ -532,6 +533,9 @@ function Ler-Progresso {
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromMilliseconds(500)
 $timer.Add_Tick({
+  try { Passo-Timer } catch { try { Log "  (erro na janela: $($_.Exception.Message))" } catch { } }
+})
+function Passo-Timer {
   Ler-Progresso
   $el = (Get-Date) - $script:inicio
   (E 'tempo').Text = "{0:00}:{1:00}:{2:00}" -f [int]$el.TotalHours, $el.Minutes, $el.Seconds
@@ -544,9 +548,21 @@ $timer.Add_Tick({
       Log ''; Log "Corre «Diagnostico IA Local» no ambiente de trabalho e envia o zip ao Claude."
     }
   }
-})
+}
 
 function Comecar {
+  $ja = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*Setup-IA.ps1*-Progresso*' } | Select-Object -First 1
+  if ($ja) {
+    $m = [regex]::Match($ja.CommandLine, '-Progresso\s+"([^"]+)"')
+    if ($m.Success -and (Test-Path $m.Groups[1].Value)) {
+      $script:prog = $m.Groups[1].Value
+      $script:proc = [Diagnostics.Process]::GetProcessById([int]$ja.ProcessId)
+      $script:inicio = $ja.CreationDate
+      Log "Já havia uma instalação a correr: a acompanhar o progresso dela."
+      $timer.Start()
+      return
+    }
+  }
   $g = Modelo-De (E 'cbGrande').SelectedItem; $r = Modelo-De (E 'cbRapido').SelectedItem
   $ex = @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked -and $_ -ne $g -and $_ -ne $r })
   $resp = [ordered]@{
