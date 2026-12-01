@@ -20,7 +20,8 @@ OutputBaseFilename=IA-Local-Setup
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
-Uninstallable=no
+Uninstallable=yes
+UninstallDisplayName=IA Local
 SetupLogging=yes
 
 [Languages]
@@ -37,9 +38,13 @@ Source: "Setup-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalar.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Painel-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Bandeja-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Desinstalar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Gerar-Video.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalador-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "conectores\server.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
 
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Instalador-IA.ps1"""; Description: "Escolher as opções e instalar agora"; Flags: postinstall nowait runhidden
+
+[UninstallRun]
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Desinstalar-IA.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "DesinstalarIA"
