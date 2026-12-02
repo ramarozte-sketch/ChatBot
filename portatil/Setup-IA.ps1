@@ -877,6 +877,12 @@ if (Descarregar "$repoRaw/Bandeja-IA.ps1" "$bandeja.novo") { Move-Item "$bandeja
 elseif (Test-Path $bandejaLocal) { Remove-Item "$bandeja.novo" -ErrorAction SilentlyContinue; Copy-Item $bandejaLocal $bandeja -Force }
 if (Test-Path $bandeja) { Ok "Bandeja de servicos preparada (junto ao relogio)" }
 
+# Funcao do Open WebUI: modelos "Imagem" e "Video" no seletor do chat
+$funcMedia = Join-Path $webDir 'ia_local_media.py'
+$funcMediaLocal = Join-Path $aqui 'ia_local_media.py'
+if (Descarregar "$repoRaw/ia_local_media.py" "$funcMedia.novo") { Move-Item "$funcMedia.novo" $funcMedia -Force }
+elseif (Test-Path $funcMediaLocal) { Remove-Item "$funcMedia.novo" -ErrorAction SilentlyContinue; Copy-Item $funcMediaLocal $funcMedia -Force }
+
 # Como reiniciar cada servico (painel de estado da app e ferramenta pc_reiniciar_servico)
 if ($okConectores) {
   try {
@@ -1018,6 +1024,27 @@ if (-not $owOk) {
         Ok "Conectores ligados ao Open WebUI do PC"
       } catch {
         Aviso "Nao consegui ligar os conectores ao Open WebUI do PC automaticamente (a app do telemovel nao precisa disto)."
+      }
+    }
+
+    # Modelos "Imagem (ComfyUI)" e "Video (Wan 2.2)" no seletor do chat
+    if (Test-Path $funcMedia) {
+      try {
+        $codigo = [IO.File]::ReadAllText($funcMedia, [Text.Encoding]::UTF8)
+        $fb = @{ id = 'ia_local_media'; name = 'IA Local: Imagens e Videos'; content = $codigo
+                 meta = @{ description = 'Gerar imagens e videos com o ComfyUI local' } } | ConvertTo-Json -Depth 5
+        $existe = $true
+        try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_media' -Headers $h | Out-Null } catch { $existe = $false }
+        if ($existe) {
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_media/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($fb)) | Out-Null
+        } else {
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/create' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($fb)) | Out-Null
+        }
+        $f = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_media' -Headers $h
+        if (-not $f.is_active) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_media/toggle' -Method Post -Headers $h | Out-Null }
+        Ok "No chat do PC ja tens os modelos 'Imagem (ComfyUI)' e 'Video (Wan 2.2)' no seletor de modelos"
+      } catch {
+        Aviso "Nao consegui adicionar os modelos de imagem e video ao Open WebUI: $($_.Exception.Message)"
       }
     }
   }

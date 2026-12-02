@@ -38,6 +38,7 @@ Source: "Setup-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalar.bat"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Painel-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Bandeja-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "ia_local_media.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Desinstalar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Gerar-Video.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalador-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion

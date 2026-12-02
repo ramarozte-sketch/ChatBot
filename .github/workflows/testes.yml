@@ -60,6 +60,7 @@ jobs:
           $erros = Select-String -Path "$env:RUNNER_TEMP\setup.log" -Pattern 'CategoryInfo|FullyQualifiedErrorId'
           if ($erros) { Write-Host "ERROS do PowerShell no setup:"; $erros | Select-Object -First 10 | ForEach-Object { Write-Host $_.Line }; $f++ }
           if (-not (Select-String -Path "$env:RUNNER_TEMP\setup.log" -Pattern 'Bandeja de servicos iniciada' -Quiet)) { Write-Host "FALTA: a bandeja nao foi iniciada"; $f++ }
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\setup.log" -Pattern "Video \(Wan 2.2\)' no seletor" -Quiet)) { Write-Host "FALTA: modelos Imagem/Video nao foram instalados no Open WebUI"; $f++ }
           if ($f) { exit 1 }
       - name: Registos
         if: always()
