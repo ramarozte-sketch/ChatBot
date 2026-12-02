@@ -1234,8 +1234,15 @@ class ChatViewModel(private val app: Application) {
 
     suspend fun wakeLaptop(): String {
         val s = _ui.value.settings
-        WakeOnLan.send(WakeOnLan.parseMacs(s.laptopMacs), s.laptopBroadcast)
-        return "Enviei o sinal para acordar o portátil. Demora uns 10 a 30 segundos (só funciona na rede de casa)."
+        val macs = WakeOnLan.parseMacs(s.laptopMacs)
+        WakeOnLan.send(macs, s.laptopBroadcast)
+        // Confirma se acordou (ate 60 s) e volta a enviar o sinal a meio
+        for (i in 0 until 12) {
+            kotlinx.coroutines.delay(5_000)
+            if (laptopStatus().isSuccess) return "O portátil acordou e está a responder."
+            if (i == 3 || i == 7) runCatching { WakeOnLan.send(macs, s.laptopBroadcast) }
+        }
+        return "Enviei o sinal, mas o portátil não respondeu em 60 segundos. Só funciona na rede de casa, e se estava hibernado ou desligado tens de carregar no botão. Por Wi-Fi o Wake-on-LAN depende da placa do portátil (com cabo funciona quase sempre)."
     }
 
     // ---------------- Rotinas ----------------

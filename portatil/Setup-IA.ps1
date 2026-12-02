@@ -708,6 +708,20 @@ try {
   else { Aviso "Nao foi possivel configurar a firewall." }
 } catch { Aviso "Permissao de administrador recusada. O telemovel pode nao conseguir ligar." }
 
+# Confirma se a placa de rede em uso ficou "armada" para acordar o portatil (Wake-on-LAN)
+try {
+  $armadas = (powercfg /devicequery wake_armed 2>$null) -join "`n"
+  $ativa = Get-NetAdapter -Physical -ErrorAction SilentlyContinue | Where-Object { $_.Status -eq 'Up' } | Select-Object -First 1
+  if ($ativa -and $armadas -match [regex]::Escape($ativa.InterfaceDescription)) {
+    Ok "Acordar pela rede (Wake-on-LAN) ativo na placa '$($ativa.InterfaceDescription)'"
+  } elseif ($ativa) {
+    Aviso "A placa '$($ativa.InterfaceDescription)' nao ficou armada para acordar o portatil pela rede. Gestor de dispositivos > placa de rede > Gestao de energia: marca 'Permitir que este dispositivo acorde o computador' e 'Apenas pacote magico'. Em Wi-Fi isto depende da placa; com cabo funciona quase sempre."
+  }
+  if ((powercfg /a 2>$null) -join "`n" -match 'S0 Low Power Idle') {
+    Aviso "Este portatil usa 'espera moderna' (S0). O Wake-on-LAN por Wi-Fi pode nao funcionar; se acontecer, liga o cabo de rede ou muda 'Sleep Mode' para 'Linux' na BIOS (Lenovo)."
+  }
+} catch { }
+
 $launcher = Join-Path $webDir 'Iniciar-IA.cmd'
 # Tudo o que e visivel (atalhos, dados, QR, diagnosticos) fica numa unica pasta no ambiente de trabalho
 $pastaAtalhos = Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local'
@@ -820,7 +834,7 @@ Guardar 'firewall.txt' { Get-NetFirewallRule -DisplayName 'IA Local*' | ForEach-
 Guardar 'gpu.txt' { nvidia-smi; & "$HOME\ComfyUI\venv\Scripts\python.exe" -c "import torch;print('torch',torch.__version__,'cuda',torch.version.cuda,'gpu',torch.cuda.is_available())" }
 Guardar 'versoes.txt' { [Environment]::OSVersion; & ollama --version; & ollama list; & "$HOME\open-webui\Scripts\python.exe" -m pip show open-webui; & "$HOME\conectores\venv\Scripts\python.exe" -m pip show mcp; Get-PSDrive C }
 Guardar 'tailscale.txt' { & "$env:ProgramFiles\Tailscale\tailscale.exe" status; & "$env:ProgramFiles\Tailscale\tailscale.exe" funnel status }
-Guardar 'energia.txt' { powercfg /a; powercfg /query SCHEME_CURRENT SUB_SLEEP }
+Guardar 'energia.txt' { powercfg /a; powercfg /query SCHEME_CURRENT SUB_SLEEP; 'wake_armed:'; powercfg /devicequery wake_armed; 'wake_programmable:'; powercfg /devicequery wake_programmable; Get-NetAdapterPowerManagement | Format-List Name,WakeOnMagicPacket,WakeOnPattern }
 $zip = Join-Path $pastaAtalhos "IA-Local-diagnostico-$agora.zip"
 Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
 Remove-Item $tmp -Recurse -Force

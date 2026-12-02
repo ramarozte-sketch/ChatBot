@@ -884,8 +884,13 @@ def libertar_gpu() -> str:
 def dormir() -> str:
     if os.name != "nt":
         return "So funciona no Windows."
-    # Espera 5 s para a resposta chegar ao telemovel antes de adormecer
-    _correr_cmd("timeout /t 5 >nul\r\nrundll32.exe powrprof.dll,SetSuspendState 0,1,0")
+    # Suspensao a serio (S3 / espera moderna). O antigo "rundll32 ... SetSuspendState" HIBERNA quando a
+    # hibernacao esta ativa, e do estado de hibernacao o Wake-on-LAN nao acorda o portatil.
+    # Espera 5 s para a resposta chegar ao telemovel antes de adormecer.
+    ps = ("Start-Sleep -Seconds 5; Add-Type -AssemblyName System.Windows.Forms; "
+          "[void][System.Windows.Forms.Application]::SetSuspendState([System.Windows.Forms.PowerState]::Suspend, $false, $false)")
+    subprocess.Popen(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", ps],
+                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     return "O portátil vai adormecer daqui a 5 segundos. Para o acordar, usa \"Acordar portátil\" na app (na rede de casa)."
 
 
