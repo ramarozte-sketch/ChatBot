@@ -262,12 +262,18 @@ if ($vram -lt 6 -and -not $SemImagens) {
   $SemImagens = $true
 }
 
+# Palavras-passe e chaves ficam cifradas com o DPAPI do Windows (so este utilizador as le)
+function Proteger($t) { if (-not $t) { return '' }; return (ConvertFrom-SecureString (ConvertTo-SecureString ([string]$t) -AsPlainText -Force)) }
+function Desproteger($t) {
+  if (-not $t) { return '' }
+  try { $s = ConvertTo-SecureString $t; return [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) } catch { return '' }
+}
 $dadosPath = Join-Path $HOME 'open-webui\dados-ia-local.json'
 $dados = $null
 if (Test-Path $dadosPath) { try { $dados = Get-Content $dadosPath -Raw | ConvertFrom-Json } catch { $dados = $null } }
 if ($dados -and $dados.email) {
   Ok "Conta do Open WebUI ja definida ($($dados.email))"
-  $owEmail = $dados.email; $owPass = $dados.password; $owNome = $dados.nome
+  $owEmail = $dados.email; $owPass = $(if ($dados.password_dpapi) { Desproteger $dados.password_dpapi } else { $dados.password }); $owNome = $dados.nome
 } else {
   Write-Host "  Conta para o Open WebUI (fica so no teu portatil):" -ForegroundColor White
   $owNome = Resp 'nome' (Perguntar "Nome" "Rui")
@@ -877,6 +883,12 @@ if (Descarregar "$repoRaw/Bandeja-IA.ps1" "$bandeja.novo") { Move-Item "$bandeja
 elseif (Test-Path $bandejaLocal) { Remove-Item "$bandeja.novo" -ErrorAction SilentlyContinue; Copy-Item $bandejaLocal $bandeja -Force }
 if (Test-Path $bandeja) { Ok "Bandeja de servicos preparada (junto ao relogio)" }
 
+# Mostrar dados (palavra-passe e chaves, guardadas cifradas)
+$mostrar = Join-Path $webDir 'Mostrar-Dados.ps1'
+$mostrarLocal = Join-Path $aqui 'Mostrar-Dados.ps1'
+if (Descarregar "$repoRaw/Mostrar-Dados.ps1" "$mostrar.novo") { Move-Item "$mostrar.novo" $mostrar -Force }
+elseif (Test-Path $mostrarLocal) { Remove-Item "$mostrar.novo" -ErrorAction SilentlyContinue; Copy-Item $mostrarLocal $mostrar -Force }
+
 # Funcao do Open WebUI: modelos "Imagem" e "Video" no seletor do chat
 $funcMedia = Join-Path $webDir 'ia_local_media.py'
 $funcMediaLocal = Join-Path $aqui 'ia_local_media.py'
@@ -917,6 +929,14 @@ if (Test-Path $ollamaApp) { $lnk.IconLocation = "$ollamaApp,0" }
 $lnk.Description = 'IA local: chat, imagens e conectores'
 $lnk.Save()
 Ok "Atalho 'IA Local' no ambiente de trabalho"
+if (Test-Path $mostrar) {
+  $md = $ws.CreateShortcut((Join-Path $pastaAtalhos 'Mostrar dados.lnk'))
+  $md.TargetPath = 'powershell.exe'
+  $md.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$mostrar`""
+  $md.WorkingDirectory = $webDir
+  $md.Description = 'Palavra-passe, chaves e enderecos da IA Local'
+  $md.Save()
+}
 if ($okConectores) {
   $l2 = $ws.CreateShortcut((Join-Path $desk 'Configurar conectores.lnk'))
   $l2.TargetPath = 'notepad.exe'
@@ -1139,31 +1159,11 @@ $qrTexto = ($qr | ConvertTo-Json -Compress)
 # O mesmo conteudo serve para ligar o telemovel com o codigo de 6 digitos (Painel IA Local)
 if ($okConectores) { try { Escrever-Utf8 (Join-Path $conDir 'ligacao.json') $qrTexto; Ok "Ligacao por codigo preparada (ve o codigo no Painel IA Local)" } catch { } }
 
-$dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password = $owPass; api_key = $apiKey; chave_conectores = $tokenConectores; ip_casa = $ip; ip_tailscale = $tsIp; publico = $publico }
+$dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password_dpapi = (Proteger $owPass); api_key_dpapi = (Proteger $apiKey); chave_conectores_dpapi = (Proteger $tokenConectores); ip_casa = $ip; ip_tailscale = $tsIp; publico = $publico }
 Escrever-Utf8 $dadosPath ($dadosObj | ConvertTo-Json)
 $desk = $pastaAtalhos
-$txt = @"
-IA Local - os teus dados (guarda este ficheiro em seguranca)
-
-Open WebUI (http://localhost:8080)
-  Email:          $owEmail
-  Palavra-passe:  $owPass
-  Chave API:      $apiKey
-
-App Chat Local
-  Endereco casa:  http://$($ip):8080
-  Endereco fora:  $(if ($tsIp) { "http://$($tsIp):8080" } else { '(sem Tailscale)' })
-  Chave conectores: $tokenConectores
-  Painel de estado: http://localhost:8765/estado?k=$tokenConectores
-
-Cockpit no Tesla (Avatar > Inteligencia > IA local)
-  Endereco:       $(if ($publico) { $publico } else { '(sem endereco publico)' })
-  Chave API:      $apiKey
-  Chave conectores: $tokenConectores
-
-Para configurar a app: Definicoes > Ler codigo QR do portatil (imagem 'Ligar telemovel.png').
-"@
-Escrever-Utf8 (Join-Path $desk 'IA Local - dados.txt') $txt
+# Versoes antigas deixavam um ficheiro de texto com as palavras-passe: apaga-o
+Remove-Item (Join-Path $desk 'IA Local - dados.txt') -Force -ErrorAction SilentlyContinue
 
 $pyQr = if (Test-Path (Join-Path $conDir 'venv\Scripts\python.exe')) { Join-Path $conDir 'venv\Scripts\python.exe' } else { $pyWeb }
 & $pyQr -m pip install --quiet "qrcode[pil]" | Out-Null
@@ -1176,7 +1176,7 @@ Escrever-Utf8 $qrTmp $qrTexto
 if (Test-Path $qrPng) {
   Ok "Codigo QR guardado na pasta 'IA Local' do ambiente de trabalho: 'Ligar telemovel.png'"
   Start-Process $qrPng
-} else { Aviso "Nao consegui gerar o QR. Os dados estao em 'IA Local - dados.txt' na pasta 'IA Local' do ambiente de trabalho." }
+} else { Aviso "Nao consegui gerar o QR. Os teus dados estao no atalho 'Mostrar dados' da pasta 'IA Local' do ambiente de trabalho." }
 Remove-Item $qrTmp -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------
@@ -1230,7 +1230,7 @@ Write-Host "  1. No telemovel: instala a app Chat Local e o Tailscale (mesma con
 Write-Host "  2. Na app: Definicoes > 'Ler codigo QR do portatil' e aponta para a imagem que abriu no ecra." -ForegroundColor White
 Write-Host "  3. Pronto: chat, imagens e conectores configurados." -ForegroundColor White
 Write-Host ""
-Write-Host "  No PC: duplo clique em 'IA Local' -> http://localhost:8080 (dados em 'IA Local - dados.txt')." -ForegroundColor White
+Write-Host "  No PC: duplo clique em 'IA Local' -> http://localhost:8080 (palavra-passe e chaves: atalho 'Mostrar dados' na pasta 'IA Local')." -ForegroundColor White
 if ($okConectores) { Write-Host "  Para mudar tokens dos conectores: 'Configurar conectores' no ambiente de trabalho." -ForegroundColor White }
 Write-Host "  Registo completo em: $log" -ForegroundColor DarkGray
 Stop-Transcript | Out-Null

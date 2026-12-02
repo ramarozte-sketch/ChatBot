@@ -1,6 +1,7 @@
 ﻿# Bandeja da IA Local: um icone por servico, junto ao relogio.
 # Verde = a correr, vermelho = parado. Clique direito: ligar, desligar, abrir.
 # Só corre uma instancia (mutex). Arranca sozinha ao ligar o Windows.
+# Se um servico cair sozinho, volta a ligá-lo (até 3 vezes em 10 minutos). Menu: 'Atualizar tudo'.
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 
 $ErrorActionPreference = 'Continue'
@@ -78,10 +79,10 @@ foreach ($k in $servicos.Keys) {
   [void]$menu.Items.Add('-')
   $mLigar = New-Object System.Windows.Forms.ToolStripMenuItem 'Ligar'
   $mLigar.Tag = $k
-  $mLigar.Add_Click({ Ligar $this.Tag })
+  $mLigar.Add_Click({ $icones[$this.Tag].manual = $false; Ligar $this.Tag })
   $mDesligar = New-Object System.Windows.Forms.ToolStripMenuItem 'Desligar'
   $mDesligar.Tag = $k
-  $mDesligar.Add_Click({ Desligar $this.Tag })
+  $mDesligar.Add_Click({ $icones[$this.Tag].manual = $true; Desligar $this.Tag })
   [void]$menu.Items.Add($mLigar)
   [void]$menu.Items.Add($mDesligar)
   if ($k -eq 'openwebui') {
@@ -89,6 +90,9 @@ foreach ($k in $servicos.Keys) {
     $mAbrir.Add_Click({ Start-Process 'http://localhost:8080' })
     [void]$menu.Items.Add($mAbrir)
   }
+  $mAtualizar = New-Object System.Windows.Forms.ToolStripMenuItem 'Atualizar tudo (Open WebUI, ComfyUI, modelos)'
+  $mAtualizar.Add_Click({ Atualizar-Tudo })
+  [void]$menu.Items.Add($mAtualizar)
   $mRegistos = New-Object System.Windows.Forms.ToolStripMenuItem 'Registos'
   $mRegistos.Add_Click({ New-Item -ItemType Directory -Force $regDir | Out-Null; Start-Process explorer.exe $regDir })
   [void]$menu.Items.Add($mRegistos)
@@ -99,7 +103,7 @@ foreach ($k in $servicos.Keys) {
   $ni.ContextMenuStrip = $menu
   $ni.Visible = $true
   if ($k -eq 'openwebui') { $ni.Add_DoubleClick({ Start-Process 'http://localhost:8080' }) }
-  $icones[$k] = @{ ni = $ni; estado = $estado; cor = $null }
+  $icones[$k] = @{ ni = $ni; estado = $estado; cor = $null; visto = $false; falhas = 0; manual = $false; reinicios = @() }
 }
 
 function Actualizar {
@@ -116,6 +120,73 @@ function Actualizar {
     }
     $i.ni.Text = "$($s.nome): $texto"
     $i.estado.Text = "Estado: $texto"
+
+    # Reinicio automatico: so se ja esteve a correr, nao foi desligado por mim e nao ha uma atualizacao em curso
+    if ($ligado) { $i.visto = $true; $i.falhas = 0 }
+    elseif ($i.visto -and -not $i.manual -and -not $script:atualizando) {
+      $i.falhas++
+      if ($i.falhas -ge 3) {
+        $i.falhas = 0; $i.visto = $false
+        $agora = Get-Date
+        $i.reinicios = @($i.reinicios | Where-Object { ($agora - $_).TotalMinutes -lt 10 })
+        if ($i.reinicios.Count -lt 3) {
+          $i.reinicios += $agora
+          Ligar $k
+          Aviso-Bandeja "$($s.nome) parou e foi ligado outra vez."
+        } else {
+          Aviso-Bandeja "$($s.nome) continua a falhar. Abre 'Registos' no menu do icone."
+        }
+      }
+    }
+  }
+}
+
+function Aviso-Bandeja($texto) {
+  try { $icones['ollama'].ni.ShowBalloonTip(6000, 'IA Local', $texto, [System.Windows.Forms.ToolTipIcon]::Info) } catch { }
+}
+
+# Atualizar tudo: para os servicos, atualiza Open WebUI, ComfyUI e modelos, e volta a liga-los
+$script:atualizando = $false
+$script:procAtualizar = $null
+function Atualizar-Tudo {
+  if ($script:atualizando) { Aviso-Bandeja 'Ja esta a atualizar. Aguarda.'; return }
+  $script:atualizando = $true
+  foreach ($k in $servicos.Keys) { if ($k -ne 'ollama') { try { Desligar $k } catch { } } }
+  New-Item -ItemType Directory -Force $regDir | Out-Null
+  $log = Join-Path $regDir 'atualizar.log'
+  $ps1 = Join-Path $env:TEMP 'atualizar-ia-local.ps1'
+  $corpo = @'
+param($Web, $Comfy, $Log)
+$ErrorActionPreference = 'Continue'
+function L($t) { Add-Content $Log ("[" + (Get-Date) + "] " + $t) }
+L '===== atualizacao ====='
+$py = Join-Path $Web 'Scripts\python.exe'
+if (Test-Path $py) { L 'Open WebUI...'; & $py -m pip install -U open-webui *>> $Log }
+if (Test-Path (Join-Path $Comfy '.git')) {
+  L 'ComfyUI...'
+  git -C $Comfy pull --ff-only *>> $Log
+  $cpy = Join-Path $Comfy 'venv\Scripts\python.exe'
+  if (Test-Path $cpy) { & $cpy -m pip install -r (Join-Path $Comfy 'requirements.txt') *>> $Log }
+}
+$ol = Get-Command ollama -ErrorAction SilentlyContinue
+if ($ol) {
+  L 'Modelos de texto...'
+  $nomes = & ollama list | Select-Object -Skip 1 | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ }
+  foreach ($n in $nomes) { L "ollama pull $n"; & ollama pull $n *>> $Log }
+}
+L '===== fim ====='
+'@
+  Set-Content -Path $ps1 -Value $corpo -Encoding UTF8
+  $script:procAtualizar = Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$ps1`"", '-Web', "`"$webDir`"", '-Comfy', "`"$(Join-Path $HOME 'ComfyUI')`"", '-Log', "`"$log`"" -WindowStyle Hidden -PassThru
+  Aviso-Bandeja 'A atualizar... pode demorar varios minutos. Volto a ligar tudo no fim.'
+}
+
+function Verificar-Atualizacao {
+  if ($script:atualizando -and $script:procAtualizar -and $script:procAtualizar.HasExited) {
+    $script:atualizando = $false
+    $script:procAtualizar = $null
+    foreach ($k in $servicos.Keys) { $icones[$k].manual = $false; $icones[$k].visto = $false; Ligar $k }
+    Aviso-Bandeja 'Atualizacao concluida. A ligar os servicos outra vez.'
   }
 }
 
@@ -140,7 +211,7 @@ foreach ($k in $servicos.Keys) { Ligar $k }
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 4000
-$timer.Add_Tick({ Actualizar; Promover-Icones })
+$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones })
 $timer.Start()
 Actualizar
 Start-Sleep -Milliseconds 800
