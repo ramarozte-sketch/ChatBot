@@ -44,7 +44,7 @@ jobs:
       - name: Setup ponta a ponta (sem GPU, sem modelo grande)
         shell: powershell
         run: |
-          & .\portatil\Setup-IA.ps1 -SemModeloGrande -SemImagens -SemTailscale -SemArranqueAutomatico -SemPerguntas -RamGB 16 -VramGB 0
+          & .\portatil\Setup-IA.ps1 -SemModeloGrande -SemImagens -SemTailscale -SemArranqueAutomatico -SemPerguntas -RamGB 16 -VramGB 0 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\setup.log"
           Write-Host "codigo de saida: $LASTEXITCODE"
       - name: Verificar resultado
         if: always()
@@ -57,6 +57,9 @@ jobs:
           foreach ($porta in 8080) {
             try { $c = New-Object Net.Sockets.TcpClient('127.0.0.1', $porta); $c.Close(); Write-Host "OK   porta $porta" } catch { Write-Host "FALHA porta $porta"; $f++ }
           }
+          $erros = Select-String -Path "$env:RUNNER_TEMP\setup.log" -Pattern 'CategoryInfo|FullyQualifiedErrorId'
+          if ($erros) { Write-Host "ERROS do PowerShell no setup:"; $erros | Select-Object -First 10 | ForEach-Object { Write-Host $_.Line }; $f++ }
+          if (-not (Select-String -Path "$env:RUNNER_TEMP\setup.log" -Pattern 'Bandeja de servicos iniciada' -Quiet)) { Write-Host "FALTA: a bandeja nao foi iniciada"; $f++ }
           if ($f) { exit 1 }
       - name: Registos
         if: always()

@@ -953,7 +953,7 @@ if (-not $jaCorre) {
   # A bandeja (icones junto ao relogio) arranca ja, sem esperar pelo proximo arranque do Windows
   $bandejaPs1 = Join-Path $webDir 'Bandeja-IA.ps1'
   if (Test-Path $bandejaPs1) {
-    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`\"$bandejaPs1`\"" -WindowStyle Hidden
+    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$bandejaPs1`"" -WindowStyle Hidden
     Ok "Bandeja de servicos iniciada (icones junto ao relogio)"
   }
   Write-Host "  A arrancar o Open WebUI (a primeira vez pode demorar varios minutos)..."
