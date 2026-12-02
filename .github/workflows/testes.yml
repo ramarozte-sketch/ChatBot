@@ -46,6 +46,19 @@ jobs:
         run: |
           & .\portatil\Setup-IA.ps1 -SemModeloGrande -SemImagens -SemTailscale -SemArranqueAutomatico -SemPerguntas -RamGB 16 -VramGB 0 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\setup.log"
           Write-Host "codigo de saida: $LASTEXITCODE"
+      - name: Segunda execucao (le a conta guardada e cifrada, como no Reparar)
+        shell: powershell
+        run: |
+          & .\portatil\Setup-IA.ps1 -SemModeloGrande -SemImagens -SemTailscale -SemArranqueAutomatico -SemPerguntas -RamGB 16 -VramGB 0 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\setup2.log"
+      - name: Verificar segredos cifrados
+        shell: powershell
+        run: |
+          $j = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -Raw | ConvertFrom-Json
+          if ($j.password -or $j.api_key) { throw "palavra-passe ou chave em texto simples no JSON" }
+          if (-not $j.password_dpapi) { throw "falta password_dpapi" }
+          if (Select-String -Path "$env:RUNNER_TEMP\setup2.log" -Pattern 'Conta do Open WebUI ja definida' -Quiet) { Write-Host "OK   conta lida do ficheiro cifrado" } else { throw "a segunda execucao nao reutilizou a conta" }
+          if (Select-String -Path "$env:RUNNER_TEMP\setup2.log" -Pattern 'Sessao iniciada' -Quiet) { Write-Host "OK   sessao iniciada com a palavra-passe decifrada" } else { throw "nao iniciou sessao com a palavra-passe decifrada" }
+          if (Test-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local\IA Local - dados.txt')) { throw "ficheiro de dados em texto simples ainda existe" }
       - name: Verificar resultado
         if: always()
         shell: powershell
