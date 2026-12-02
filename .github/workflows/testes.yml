@@ -28,6 +28,16 @@ jobs:
             else { Write-Host "OK   $($_.Name)" }
           }
           if ($erros) { throw "$erros erro(s) de sintaxe" }
+      - name: Sintaxe dos scripts gerados pelo setup (diagnostico)
+        shell: powershell
+        run: |
+          $txt = Get-Content portatil\Setup-IA.ps1 -Raw -Encoding UTF8
+          $m = [regex]::Match($txt, "\`$diagTxt = @'\r?\n([\s\S]*?)\r?\n'@")
+          if (-not $m.Success) { throw "nao encontrei o script de diagnostico" }
+          $t = $null; $e = $null
+          [void][System.Management.Automation.Language.Parser]::ParseInput($m.Groups[1].Value, [ref]$t, [ref]$e)
+          if ($e.Count) { $e | ForEach-Object { Write-Host "ERRO linha $($_.Extent.StartLineNumber): $($_.Message)" }; throw "erros no script de diagnostico" }
+          Write-Host "OK   script de diagnostico"
       - name: Sintaxe do servidor de conectores
         shell: powershell
         run: |

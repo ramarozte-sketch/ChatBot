@@ -861,6 +861,8 @@ $diag = Join-Path $webDir 'Diagnostico-IA.ps1'
 $diagTxt = @'
 $ErrorActionPreference = 'SilentlyContinue'
 $agora = Get-Date -Format 'yyyy-MM-dd_HH-mm'
+$pastaAtalhos = Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local'
+New-Item -ItemType Directory -Force $pastaAtalhos | Out-Null
 $tmp = Join-Path $env:TEMP "ia-diag-$agora"
 New-Item -ItemType Directory -Force $tmp | Out-Null
 Write-Host "A recolher o diagnostico da IA local..." -ForegroundColor Cyan
@@ -880,6 +882,20 @@ Guardar 'servicos.txt' {
   }
   ''; 'Portas a escutar:'
   Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 8080,8188,8765,11434 } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess).ProcessName)" }
+}
+Guardar 'ligacao.txt' {
+  'IPs deste portatil:'
+  Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -notlike '169.254*' } | Format-Table InterfaceAlias, IPAddress, PrefixOrigin -AutoSize
+  ''; 'Enderecos guardados na app/setup (sem segredos):'
+  try { $d = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -Raw | ConvertFrom-Json; "ip_casa=$($d.ip_casa)  ip_tailscale=$($d.ip_tailscale)" } catch { 'sem dados' }
+  ''; 'Teste pelo IP da rede (como faz o telemovel):'
+  foreach ($ip in (Get-NetIPAddress -AddressFamily IPv4 | Where-Object { $_.IPAddress -like '192.168.*' -or $_.IPAddress -like '10.*' }).IPAddress) {
+    foreach ($p in 8080, 8765) {
+      try { $r = Invoke-WebRequest "http://${ip}:$p/" -UseBasicParsing -TimeoutSec 6; "OK    http://${ip}:$p ($($r.StatusCode))" }
+      catch { $c = $_.Exception.Response; if ($c) { "OK    http://${ip}:$p (resposta HTTP $([int]$c.StatusCode))" } else { "FALHA http://${ip}:$p : $($_.Exception.Message)" } }
+    }
+  }
+  ''; 'Ultimo arranque do Windows:'; (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
 }
 Guardar 'rede.txt' { ipconfig /all; Get-NetConnectionProfile | Format-List Name,InterfaceAlias,NetworkCategory,IPv4Connectivity }
 Guardar 'firewall.txt' { Get-NetFirewallRule -DisplayName 'IA Local*' | ForEach-Object { $_ | Format-List DisplayName,Enabled,Profile,Direction,Action; $_ | Get-NetFirewallPortFilter | Format-List LocalPort; $_ | Get-NetFirewallAddressFilter | Format-List RemoteAddress } }
