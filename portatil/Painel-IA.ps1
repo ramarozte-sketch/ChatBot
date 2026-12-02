@@ -143,10 +143,18 @@ foreach ($k in $servicos.Keys) {
 
           <TextBlock Text="LIGAR O TELEMÓVEL" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,10,0,8"/>
           <Border Style="{StaticResource Card}" Padding="18,12">
-            <StackPanel>
-              <TextBlock x:Name="codigo" Text="— — —" FontSize="30" FontFamily="Consolas" Foreground="{StaticResource Fg}"/>
-              <TextBlock Text="Na app: Definições › Ligar ao portátil › escreve este código (na rede de casa). Cada código só serve uma vez." FontSize="11" Foreground="{StaticResource Mut}" TextWrapping="Wrap" Margin="0,4,0,0"/>
-            </StackPanel>
+            <Grid>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
+              <Border x:Name="qrCaixa" Width="132" Height="132" Background="White" CornerRadius="8" Padding="4" Margin="0,0,16,0" Cursor="Hand" ToolTip="Clica para ampliar">
+                <Image x:Name="qrImg" Stretch="Uniform" RenderOptions.BitmapScalingMode="NearestNeighbor"/>
+              </Border>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="1. Abre a app Chat Local" FontSize="12" Foreground="{StaticResource Fg}"/>
+                <TextBlock Text="2. Definições › Ler código QR do portátil, ou escreve o código:" FontSize="12" Foreground="{StaticResource Mut}" TextWrapping="Wrap" Margin="0,2,0,6"/>
+                <TextBlock x:Name="codigo" Text="— — —" FontSize="30" FontFamily="Consolas" Foreground="{StaticResource Fg}"/>
+                <TextBlock Text="Na rede de casa. Cada código só serve uma vez; aparece outro depois de usado." FontSize="11" Foreground="{StaticResource Mut}" TextWrapping="Wrap" Margin="0,4,0,0"/>
+              </StackPanel>
+            </Grid>
           </Border>
 
           <TextBlock Text="AÇÕES" FontSize="11" Foreground="{StaticResource Mut}" Margin="4,10,0,8"/>
@@ -185,6 +193,18 @@ $win.Height = [Math]::Min($win.Height, $wa.Height * 0.92)
 $win.MinWidth = [Math]::Min($win.MinWidth, $win.Width)
 $win.MinHeight = [Math]::Min($win.MinHeight, $win.Height)
 function E($n) { $win.FindName($n) }
+
+# QR de ligacao do telemovel: mostra a imagem guardada pelo instalador dentro do painel
+$script:qrPng = Join-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local') 'Ligar telemovel.png'
+function Carregar-QR {
+  try {
+    if (Test-Path $script:qrPng) {
+      $bi = New-Object System.Windows.Media.Imaging.BitmapImage
+      $bi.BeginInit(); $bi.CacheOption = 'OnLoad'; $bi.UriSource = New-Object Uri($script:qrPng); $bi.EndInit(); $bi.Freeze()
+      (E 'qrImg').Source = $bi
+    }
+  } catch { }
+}
 
 # ---------------------------------------------------------------- Acoes
 function Mensagem($t) { (E 'msg').Text = $t }
@@ -313,6 +333,7 @@ foreach ($k in $servicos.Keys) {
   try { Invoke-RestMethod 'http://127.0.0.1:8188/free' -Method Post -ContentType 'application/json' -Body '{"unload_models":true,"free_memory":true}' -TimeoutSec 5 | Out-Null } catch { }
   Mensagem 'Memória da placa gráfica libertada.'; Atualizar
 })
+(E 'qrCaixa').Add_MouseLeftButtonUp({ if (Test-Path $script:qrPng) { Start-Process $script:qrPng } })
 (E 'qr').Add_Click({ $q = Join-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local') 'Ligar telemovel.png'; if (Test-Path $q) { Start-Process $q } else { Mensagem 'Ainda não há código QR: corre o instalador.' } })
 (E 'registos').Add_Click({ New-Item -ItemType Directory -Force $regDir | Out-Null; Start-Process explorer.exe $regDir })
 (E 'diag').Add_Click({ $d = Join-Path $webDir 'Diagnostico-IA.ps1'; if (Test-Path $d) { Start-Process powershell -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$d`"" } })
@@ -332,6 +353,6 @@ try {
 $timer = New-Object Windows.Threading.DispatcherTimer
 $timer.Interval = [TimeSpan]::FromSeconds(3)
 $timer.Add_Tick({ Atualizar })
-$win.Add_ContentRendered({ Atualizar; $timer.Start() })
+$win.Add_ContentRendered({ Atualizar; Carregar-QR; $timer.Start() })
 $win.Add_Closed({ $timer.Stop() })
 [void]$win.ShowDialog()
