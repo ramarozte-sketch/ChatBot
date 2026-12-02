@@ -1,5 +1,20 @@
 package pt.rui.chatlocal.ui
 
+import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
+import android.graphics.drawable.AnimatedImageDrawable
+import android.os.Build
+import android.util.Base64
+import android.widget.ImageView
+import androidx.compose.foundation.Image
+import androidx.compose.runtime.produceState
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.viewinterop.AndroidView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import java.nio.ByteBuffer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -73,7 +88,11 @@ sealed class MdBlock {
     data class Code(val lang: String, val code: String, val complete: Boolean = true) : MdBlock()
     data class Text(val text: String) : MdBlock()
     data class Table(val text: String) : MdBlock()
+    /** Imagem ou video (webp animado) embutido como ![alt](data:image/...;base64,...), vindo das funcoes do Open WebUI. */
+    data class Media(val alt: String, val mime: String, val b64: String, val complete: Boolean) : MdBlock()
 }
+
+private val MEDIA_RE = Regex("^!\\[([^\\]]*)]\\(data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\\r\\n]*)(\\)?)$")
 
 fun parseBlocks(md: String): List<MdBlock> {
     val out = mutableListOf<MdBlock>()
@@ -106,6 +125,14 @@ fun parseBlocks(md: String): List<MdBlock> {
             continue
         }
         if (inCode) { code.append(line).append('\n'); continue }
+        if (t.startsWith("![") && t.contains("](data:image/")) {
+            val m = MEDIA_RE.find(t.trimEnd())
+            if (m != null) {
+                flushText(); flushTable()
+                out.add(MdBlock.Media(m.groupValues[1], m.groupValues[2], m.groupValues[3], m.groupValues[4] == ")"))
+                continue
+            }
+        }
         if (t.startsWith("|")) { flushText(); table.append(t).append('\n'); continue }
         flushTable()
         buf.append(line).append('\n')
@@ -143,6 +170,7 @@ fun splitThinking(content: String): Pair<String, String> {
 /** Texto limpo para ler em voz alta (sem codigo nem simbolos de Markdown). */
 fun speakable(md: String): String {
     var t = splitThinking(md).second
+    t = t.replace(Regex("!\\[[^\\]]*]\\(data:[^)]*\\)"), "")
     t = t.replace(Regex("```[\\s\\S]*?(```|$)"), " (segue código no ecrã.) ")
     t = t.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "\$1")
     t = t.replace(Regex("https?://\\S+"), "")
@@ -291,9 +319,45 @@ fun MarkdownView(md: String, style: TextStyle, modifier: Modifier = Modifier) {
                     if (b.code.lines().size >= FILE_CARD_MIN_LINES || !b.complete) FileCard(b.lang, b.code, b.complete)
                     else CodeBlock(b.lang, b.code)
                 is MdBlock.Table -> TableBlock(b.text)
+                is MdBlock.Media -> MediaBlock(b.alt, b.mime, b.b64, b.complete)
                 is MdBlock.Text -> TextBlock(b.text, style)
             }
         }
+    }
+}
+
+@Composable
+private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean) {
+    if (!complete) {
+        Text(
+            if (mime.contains("webp")) "A receber o vídeo…" else "A receber a imagem…",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        return
+    }
+    val bytes by produceState<ByteArray?>(null, b64) {
+        value = withContext(Dispatchers.Default) { runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() }
+    }
+    val data = bytes ?: return
+    val shape = RoundedCornerShape(12.dp)
+    if (mime.contains("webp") && Build.VERSION.SDK_INT >= 28) {
+        AndroidView(
+            factory = { ctx ->
+                ImageView(ctx).apply {
+                    adjustViewBounds = true
+                    scaleType = ImageView.ScaleType.FIT_CENTER
+                    runCatching {
+                        val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data)))
+                        setImageDrawable(d)
+                        (d as? AnimatedImageDrawable)?.apply { repeatCount = AnimatedImageDrawable.REPEAT_INFINITE; start() }
+                    }
+                }
+            },
+            modifier = Modifier.fillMaxWidth().clip(shape),
+        )
+    } else {
+        val bmp = remember(data) { BitmapFactory.decodeByteArray(data, 0, data.size) }
+        if (bmp != null) Image(bmp.asImageBitmap(), alt, Modifier.fillMaxWidth().clip(shape), contentScale = ContentScale.FillWidth)
     }
 }
 

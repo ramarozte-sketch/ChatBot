@@ -1665,7 +1665,7 @@ class ChatViewModel(private val app: Application) {
         val links = if (st.settings.autoReadLinks) {
             LINK_RE.findAll(user.content).map { it.value.trimEnd('.', ',', ')', ';', '!', '?') }.distinct().take(2).toList()
         } else emptyList()
-        val doSearch = st.settings.webSearch && user.content.isNotBlank()
+        val doSearch = st.settings.webSearch && user.content.isNotBlank() && !cur.model.startsWith("ia_local_media.")
         if (links.isEmpty() && !doSearch) return
 
         val ctx = StringBuilder()

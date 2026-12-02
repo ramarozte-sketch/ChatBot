@@ -127,9 +127,12 @@ class ApiClient {
             .put("stream_options", JSONObject().put("include_usage", true))
         // Pedido para desligar o raciocinio (respostas mais rapidas). Ignorado se o servidor nao suportar.
         if (ep.local && !thinking) body.put("think", false)
-        if (tools != null && tools.length() > 0) body.put("tools", tools)
+        // Os modelos "Imagem" e "Video" do Open WebUI (funcao ia_local_media) nao sao do Ollama: nao levam ferramentas
+        // e tem de passar pelo Open WebUI, nao pelo atalho direto ao Ollama.
+        val isPipe = model.startsWith("ia_local_media.")
+        if (!isPipe && tools != null && tools.length() > 0) body.put("tools", tools)
         // Com ferramentas, no Open WebUI fala diretamente com o Ollama (o pedido passa sem alteracoes)
-        val path = if (viaProxy && tools != null && tools.length() > 0 && ep.openWebUI) "/ollama/v1/chat/completions" else ep.chatPath
+        val path = if (!isPipe && viaProxy && tools != null && tools.length() > 0 && ep.openWebUI) "/ollama/v1/chat/completions" else ep.chatPath
         val req = Request.Builder()
             .url(ep.base + path)
             .auth(ep)
