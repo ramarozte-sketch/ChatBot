@@ -1232,6 +1232,16 @@ class ChatViewModel(private val app: Application) {
     /** Endereco do painel no browser (com a chave). */
     suspend fun laptopPanelUrl(): String? = laptopTarget()?.let { (b, k) -> "$b/estado?k=${Uri.encode(k)}" }
 
+    /** Ecra inicial sem ligacao: tenta acordar o portatil (Wake-on-LAN) e volta a procurar os modelos. */
+    fun wakeAndRetry() {
+        toast("A acordar o portátil… pode demorar até 1 minuto")
+        viewModelScope.launch {
+            val r = runCatching { wakeLaptop() }.getOrElse { "Falhou: ${it.message}" }
+            toast(r)
+            refreshModels()
+        }
+    }
+
     suspend fun wakeLaptop(): String {
         val s = _ui.value.settings
         val macs = WakeOnLan.parseMacs(s.laptopMacs)

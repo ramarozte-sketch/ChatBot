@@ -254,6 +254,7 @@ private fun ChatScreen(
                         EmptyState(
                             st, openSettings,
                             onRetry = vm::refreshModels,
+                            onWake = vm::wakeAndRetry,
                             onSuggestion = { input = it },
                             onScan = {
                                 scanQr(ctx, onResult = { raw -> vm.toast(vm.importConfig(raw)) }, onError = { vm.toast(it) })
@@ -672,6 +673,7 @@ private fun EmptyState(
     st: UiState,
     openSettings: () -> Unit,
     onRetry: () -> Unit,
+    onWake: () -> Unit,
     onSuggestion: (String) -> Unit,
     onScan: () -> Unit,
 ) {
@@ -730,6 +732,7 @@ private fun EmptyState(
             st.modelsError != null -> InfoCard(
                 "Não consegui ligar ao portátil:\n${st.modelsError}\n\nConfirma que o portátil está ligado e com o \"IA Local\" a correr. Se correste o instalador, usa \"Reparar IA Local\" no portátil. Fora de casa, ativa o Tailscale no telemóvel.",
                 "Tentar de novo", onRetry,
+                "Acordar portátil", onWake,
             )
             else -> Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 SUGESTOES.forEach { s ->
@@ -749,7 +752,7 @@ private fun EmptyState(
 }
 
 @Composable
-private fun InfoCard(text: String, action: String, onClick: () -> Unit) {
+private fun InfoCard(text: String, action: String, onClick: () -> Unit, action2: String? = null, onClick2: (() -> Unit)? = null) {
     Surface(
         shape = RoundedCornerShape(14.dp),
         color = MaterialTheme.colorScheme.surfaceContainer,
@@ -759,6 +762,10 @@ private fun InfoCard(text: String, action: String, onClick: () -> Unit) {
             Text(text, style = MaterialTheme.typography.bodyMedium, textAlign = TextAlign.Center)
             Spacer(Modifier.height(12.dp))
             Button(onClick = onClick) { Text(action) }
+            if (action2 != null && onClick2 != null) {
+                Spacer(Modifier.height(8.dp))
+                OutlinedButton(onClick = onClick2) { Text(action2) }
+            }
         }
     }
 }
