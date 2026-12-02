@@ -1,0 +1,69 @@
+name: Testes do instalador
+
+on:
+  push:
+    paths: ["portatil/**", ".github/workflows/testes.yml"]
+  pull_request:
+    paths: ["portatil/**"]
+  workflow_dispatch:
+    inputs:
+      instalacao_completa:
+        description: "Correr tambem o Setup-IA.ps1 de ponta a ponta (lento)"
+        type: boolean
+        default: false
+
+jobs:
+  sintaxe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Sintaxe de todos os scripts PowerShell (Windows PowerShell 5)
+        shell: powershell
+        run: |
+          $erros = 0
+          Get-ChildItem portatil -Recurse -Include *.ps1 | ForEach-Object {
+            $t = $null; $e = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$t, [ref]$e)
+            if ($e.Count) { $erros += $e.Count; $e | ForEach-Object { Write-Host "ERRO $($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" } }
+            else { Write-Host "OK   $($_.Name)" }
+          }
+          if ($erros) { throw "$erros erro(s) de sintaxe" }
+      - name: Sintaxe do servidor de conectores
+        shell: powershell
+        run: |
+          python -m py_compile portatil\conectores\server.py
+          if ($LASTEXITCODE -ne 0) { throw "server.py com erros" }
+
+  instalacao:
+    if: github.event_name == 'workflow_dispatch' && inputs.instalacao_completa
+    needs: sintaxe
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Setup ponta a ponta (sem GPU, sem modelo grande)
+        shell: powershell
+        run: |
+          & .\portatil\Setup-IA.ps1 -SemModeloGrande -SemImagens -SemTailscale -SemArranqueAutomatico -SemPerguntas -RamGB 16 -VramGB 0
+          Write-Host "codigo de saida: $LASTEXITCODE"
+      - name: Verificar resultado
+        if: always()
+        shell: powershell
+        run: |
+          $f = 0
+          foreach ($p in 'open-webui\Iniciar-IA.cmd','open-webui\Oculto.vbs','open-webui\Bandeja-IA.ps1','open-webui\Iniciar-openwebui.cmd') {
+            if (Test-Path (Join-Path $HOME $p)) { Write-Host "OK   $p" } else { Write-Host "FALTA $p"; $f++ }
+          }
+          foreach ($porta in 8080) {
+            try { $c = New-Object Net.Sockets.TcpClient('127.0.0.1', $porta); $c.Close(); Write-Host "OK   porta $porta" } catch { Write-Host "FALHA porta $porta"; $f++ }
+          }
+          if ($f) { exit 1 }
+      - name: Registos
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: registos-instalacao
+          path: |
+            ~/IA-Local-registos/**
+            ~/IA-Local-setup*.log
+          if-no-files-found: ignore
