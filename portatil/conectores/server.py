@@ -55,12 +55,21 @@ def need(key: str, what: str) -> str:
 READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False)
 ACT = ToolAnnotations(readOnlyHint=False, destructiveHint=True)
 
+# O mcp >= 1.23 so aceita por defeito pedidos com Host "localhost" (protecao contra DNS rebinding) e responde
+# "421 Invalid Host header" ao telemovel, que usa o IP de casa ou do Tailscale. O acesso ja esta protegido pela chave.
+try:
+    from mcp.server.transport_security import TransportSecuritySettings
+    _SEGURANCA = {"transport_security": TransportSecuritySettings(enable_dns_rebinding_protection=False)}
+except Exception:
+    _SEGURANCA = {}
+
 mcp = FastMCP(
     "Conectores do Rui",
     instructions="Conectores para o Tesla (Tessie), a casa (solar Growatt, TV Sony Bravia, soundbar Samsung), "
                  "o GitHub e os ficheiros do portatil do Rui. Responde em portugues de Portugal.",
     stateless_http=True,
     json_response=True,
+    **_SEGURANCA,
 )
 
 # ======================================================================

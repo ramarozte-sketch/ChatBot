@@ -24,6 +24,34 @@ def _texto(msg) -> str:
     return str(c).strip()
 
 
+def _melhorar_pedido(pedido: str, tipo: str) -> str:
+    """Traduz e enriquece o pedido para ingles com o modelo de texto mais pequeno (os geradores percebem mal portugues:
+    'caturra' saia gato). Se algo falhar, usa o pedido original."""
+    try:
+        modelos = httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", [])
+        modelos = [m for m in modelos if "embed" not in m["name"].lower()]
+        if not modelos:
+            return pedido
+        modelo = min(modelos, key=lambda m: m.get("size", 1 << 60))["name"]
+        sistema = (
+            f"You rewrite a user's request into a prompt for an AI {tipo} generator. Reply with ONE line in English only: "
+            "a vivid comma-separated visual description (subject, colors, setting, lighting, style). Keep every detail the user "
+            "gave (subject, colors, count). Portuguese animal names: caturra = cockatiel (a small crested parrot, Nymphicus hollandicus), "
+            "periquito = budgerigar, gato = cat, cao = dog. No explanations, no quotes."
+        )
+        r = httpx.post(
+            f"{OLLAMA}/api/chat",
+            json={"model": modelo, "stream": False, "think": False, "keep_alive": 0,
+                  "options": {"num_predict": 160, "temperature": 0.3},
+                  "messages": [{"role": "system", "content": sistema}, {"role": "user", "content": pedido}]},
+            timeout=120,
+        )
+        txt = r.json().get("message", {}).get("content", "").strip().strip('"').splitlines()[0].strip()
+        return txt if len(txt) > 8 else pedido
+    except Exception:
+        return pedido
+
+
 def _libertar_texto() -> None:
     """Descarrega os modelos de texto da GPU para haver memoria para imagem/video."""
     try:
@@ -141,7 +169,10 @@ class Pipe:
             "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
             "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "IA-Local"}},
         }
-        yield "A preparar a GPU e a gerar a imagem...\n\n"
+        yield "A preparar o pedido e a gerar a imagem...\n\n"
+        pedido = _melhorar_pedido(pedido, "image")
+        wf["2"]["inputs"]["text"] = pedido
+        yield f"*Pedido usado: {pedido}*\n\n"
         _libertar_texto()
         try:
             saida = None
@@ -167,6 +198,9 @@ class Pipe:
         wf["4"]["inputs"]["text"] = pedido
         wf["8"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
         yield "A gerar o video (~3 segundos de filme). Demora varios minutos; podes esperar aqui.\n\n"
+        pedido = _melhorar_pedido(pedido, "video")
+        wf["4"]["inputs"]["text"] = pedido
+        yield f"*Pedido usado: {pedido}*\n\n"
         _libertar_texto()
         try:
             saida = None
