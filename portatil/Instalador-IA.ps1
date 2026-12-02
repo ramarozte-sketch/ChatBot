@@ -347,6 +347,7 @@ Atualizar-Rec
 $func = [ordered]@{
   imagens  = @{ t = 'Imagens no portátil'; d = 'ComfyUI com o modelo DreamShaper XL (~10 GB). Gratuito, privado, sem limites.'; v = $true }
   realvis  = @{ t = 'Modelo de imagens fotorrealista'; d = 'RealVisXL V5 Lightning (~7 GB), para fotografias realistas.'; v = $true }
+  flux     = @{ t = 'Imagens de alta qualidade (Flux.1 schnell)'; d = 'Percebe muito melhor o pedido e desenha melhor animais, mãos e texto (~12 GB). Mais lento (cerca de 1 minuto por imagem).'; v = $false }
   video    = @{ t = 'Gerador de vídeos (Wan 2.2 5B)'; d = 'Vídeos curtos a partir de texto, no ComfyUI (~18 GB). Lento numa placa de 8 GB.'; v = $false }
   conect   = @{ t = 'Conectores e voz natural'; d = 'Tesla, solar, TV, soundbar, GitHub e ficheiros do portátil; voz portuguesa (Piper).'; v = $true }
   whisper  = @{ t = 'Ditado pelo portátil (Whisper)'; d = 'Transcrição de voz mais precisa em português de Portugal (~0,5 GB).'; v = $true }
@@ -410,12 +411,12 @@ $btPastaDefeito.Add_Click({ $script:pastaCentral = ''; $tbPastaAtual.Text = 'Por
 
 function Atualizar-Func {
   $semGpu = (VramSel) -lt 6
-  $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
+  $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.flux.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
   # Video: independente, mas precisa do ComfyUI (que fica ativo automaticamente)
   $cbFunc.video.IsEnabled = -not $semGpu
   if ([bool]$cbFunc.video.IsChecked -and -not $semGpu) { $cbFunc.imagens.IsChecked = $true; $cbFunc.imagens.IsEnabled = $false }
   elseif (-not $semGpu) { $cbFunc.imagens.IsEnabled = $true }
-  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.video.IsChecked = $false }
+  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.flux.IsChecked = $false; $cbFunc.video.IsChecked = $false }
   $con = [bool]$cbFunc.conect.IsChecked
   foreach ($k in 'whisper', 'repos', 'executar') { $cbFunc[$k].IsEnabled = $con }
   $cbFunc.funnel.IsEnabled = [bool]$cbFunc.tailscale.IsChecked
@@ -456,7 +457,7 @@ function Atualizar-Total {
   if ($r) { (E 'adRapido').Text = "$($catalogo[$r].desc). $(Adequacao $catalogo[$r].gb $ram $vram)." }
   $sel = @($g, $r) + @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked }) | Where-Object { $_ } | Select-Object -Unique
   $gb = 0.3; foreach ($m in $sel) { $gb += $catalogo[$m].gb }
-  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
+  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.flux.IsChecked) { $gb += 12 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
   $gb += 6  # Python, Open WebUI, PyTorch
   (E 'totalDl').Text = "Espaço necessário (aproximado): $([math]::Round($gb)) GB · livre: $disco GB" + $(if ($gb -gt $disco) { '  —  ESPAÇO INSUFICIENTE' } else { '' })
 }
@@ -612,7 +613,7 @@ function Comecar {
   $ex = @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked -and $_ -ne $g -and $_ -ne $r })
   $resp = [ordered]@{
     ram = RamSel; vram = VramSel; pasta = $script:pastaCentral
-    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; video = [bool]$cbFunc.video.IsChecked
+    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; flux = [bool]$cbFunc.flux.IsChecked; video = [bool]$cbFunc.video.IsChecked
     semConectores = -not [bool]$cbFunc.conect.IsChecked; whisper = [bool]$cbFunc.whisper.IsChecked; repos = [bool]$cbFunc.repos.IsChecked
     permitirExecutar = [bool]$cbFunc.executar.IsChecked
     semTailscale = -not [bool]$cbFunc.tailscale.IsChecked; funnel = [bool]$cbFunc.funnel.IsChecked -and [bool]$cbFunc.tailscale.IsChecked

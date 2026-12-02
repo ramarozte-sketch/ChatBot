@@ -129,7 +129,8 @@ class Pipe:
 
     def pipes(self):
         return [
-            {"id": "imagem", "name": "Imagem (ComfyUI)"},
+            {"id": "imagem", "name": "Imagem (rapida)"},
+            {"id": "imagem_flux", "name": "Imagem Flux (melhor qualidade, ~1 min)"},
             {"id": "video", "name": "Video (Wan 2.2)"},
         ]
 
@@ -149,6 +150,8 @@ class Pipe:
             return "O ComfyUI nao esta a correr. Liga-o pelo icone 'Imagens' junto ao relogio e tenta outra vez."
         if modelo.endswith("video"):
             return self._video(pedido)
+        if modelo.endswith("imagem_flux"):
+            return self._imagem_flux(pedido)
         return self._imagem(pedido)
 
     def _imagem(self, pedido: str):
@@ -186,6 +189,41 @@ class Pipe:
             yield "![imagem](data:image/png;base64," + base64.b64encode(png).decode() + ")\n"
         except Exception as e:
             yield f"Nao consegui gerar a imagem: {e}"
+        finally:
+            _libertar_comfy()
+
+    def _imagem_flux(self, pedido: str):
+        caminho = Path.home() / "ComfyUI" / "workflows-ia" / "flux-schnell-gguf.json"
+        if not caminho.exists():
+            yield "O Flux nao esta instalado. Corre o instalador da IA Local e marca 'Imagens de alta qualidade (Flux.1 schnell)'."
+            return
+        formato = "quadrado"
+        for f in FORMATOS:
+            if f in pedido.lower():
+                formato = f
+        w, h = FORMATOS[formato]
+        wf = json.loads(caminho.read_text(encoding="utf-8"))
+        yield "A preparar o pedido e a gerar a imagem com o Flux (cerca de 1 minuto)...\n\n"
+        pedido = _melhorar_pedido(pedido, "image (FLUX, natural-language sentence style)")
+        wf["4"]["inputs"]["text"] = pedido
+        wf["6"]["inputs"]["width"], wf["6"]["inputs"]["height"] = w, h
+        wf["7"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
+        yield f"*Pedido usado: {pedido}*\n\n"
+        _libertar_texto()
+        try:
+            saida = None
+            for tipo, v in _executar(wf, 900, "A gerar a imagem..."):
+                if tipo == "p":
+                    yield v
+                else:
+                    saida = v
+            png = _bytes(saida[0])
+            pasta = Path.home() / "Imagens IA"
+            pasta.mkdir(parents=True, exist_ok=True)
+            (pasta / f"flux-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)
+            yield "\n![imagem](data:image/png;base64," + base64.b64encode(png).decode() + ")\n"
+        except Exception as e:
+            yield f"Nao consegui gerar a imagem: {e}. Se for a primeira vez, reinicia o ComfyUI (icone I da bandeja > Desligar e Ligar)."
         finally:
             _libertar_comfy()
 

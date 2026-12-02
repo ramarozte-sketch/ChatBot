@@ -328,6 +328,7 @@ if (-not $SemTailscale) {
   $querFunnel = [bool](Resp 'funnel' (PerguntarSimNao "Criar um endereco publico seguro (Tailscale Funnel) para usar a IA no Cockpit do Tesla e na app fora de casa?" $true))
 }
 $querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segundo modelo de imagens, fotorrealista (RealVisXL, ~7 GB)?" $true))
+$querFlux = [bool](Resp 'flux' (PerguntarSimNao "Instalar tambem o Flux.1 schnell (imagens de muito melhor qualidade e que percebem melhor o pedido, ~12 GB; mais lento)?" $false))
 $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de videos Wan 2.2 TI2V-5B (~18 GB; lento numa placa de 8 GB)?" $false))
 $acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
 $tampaFechada = [bool](Resp 'tampa' (PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false))
@@ -515,6 +516,57 @@ if ($SemImagens) {
       else { Aviso "Falhou o modelo para aumentar a resolucao (opcional)." }
     }
   }
+}
+
+# Flux.1 schnell (GGUF Q4) no ComfyUI: imagens de qualidade superior (licenca Apache 2.0, sem login)
+if ($querFlux -and $okImagens) {
+  Write-Host "  A instalar o Flux.1 schnell (~12 GB)..."
+  $fluxOk = $true
+  # No ComfyUI-GGUF: permite carregar modelos .gguf
+  $gguDir = Join-Path $comfyDir 'custom_nodes\ComfyUI-GGUF'
+  if (-not (Test-Path (Join-Path $gguDir 'nodes.py'))) {
+    $zipG = Join-Path $env:TEMP 'comfyui-gguf.zip'
+    if (Descarregar 'https://github.com/city96/ComfyUI-GGUF/archive/refs/heads/main.zip' $zipG) {
+      $tmpG = Join-Path $env:TEMP 'comfyui-gguf-extr'
+      Remove-Item $tmpG -Recurse -Force -ErrorAction SilentlyContinue
+      Expand-Archive $zipG -DestinationPath $tmpG -Force
+      New-Item -ItemType Directory -Force (Join-Path $comfyDir 'custom_nodes') | Out-Null
+      Move-Item (Get-ChildItem $tmpG -Directory | Select-Object -First 1).FullName $gguDir
+      Remove-Item $zipG, $tmpG -Recurse -Force -ErrorAction SilentlyContinue
+    } else { $fluxOk = $false }
+  }
+  if ($fluxOk) { & $pyComfy -m pip install --upgrade gguf | Out-Host }
+  $fluxFicheiros = @(
+    @{ url = 'https://huggingface.co/city96/FLUX.1-schnell-gguf/resolve/main/flux1-schnell-Q4_K_S.gguf'; pasta = 'models\unet'; nome = 'flux1-schnell-Q4_K_S.gguf' },
+    @{ url = 'https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/t5xxl_fp8_e4m3fn.safetensors'; pasta = 'models\clip'; nome = 't5xxl_fp8_e4m3fn.safetensors' },
+    @{ url = 'https://huggingface.co/comfyanonymous/flux_text_encoders/resolve/main/clip_l.safetensors'; pasta = 'models\clip'; nome = 'clip_l.safetensors' },
+    @{ url = 'https://huggingface.co/Comfy-Org/z_image_turbo/resolve/main/split_files/vae/ae.safetensors'; pasta = 'models\vae'; nome = 'ae.safetensors' }
+  )
+  foreach ($f in $fluxFicheiros) {
+    $dirF = Join-Path $comfyDir $f.pasta
+    New-Item -ItemType Directory -Force $dirF | Out-Null
+    $destF = Join-Path $dirF $f.nome
+    if (-not (Test-Path $destF)) { if (-not (Descarregar $f.url $destF)) { $fluxOk = $false } }
+  }
+  if ($fluxOk) {
+    $wfPastaF = Join-Path $comfyDir 'workflows-ia'
+    New-Item -ItemType Directory -Force $wfPastaF | Out-Null
+    $wfFlux = @'
+{
+  "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": "flux1-schnell-Q4_K_S.gguf"}},
+  "2": {"class_type": "DualCLIPLoader", "inputs": {"clip_name1": "t5xxl_fp8_e4m3fn.safetensors", "clip_name2": "clip_l.safetensors", "type": "flux"}},
+  "3": {"class_type": "VAELoader", "inputs": {"vae_name": "ae.safetensors"}},
+  "4": {"class_type": "CLIPTextEncode", "inputs": {"text": "PROMPT", "clip": ["2", 0]}},
+  "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},
+  "6": {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}},
+  "7": {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": ["4", 0], "negative": ["5", 0], "latent_image": ["6", 0], "seed": 1, "steps": 4, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}},
+  "8": {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}},
+  "9": {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "IA-Local-Flux"}}
+}
+'@
+    [IO.File]::WriteAllText((Join-Path $wfPastaF 'flux-schnell-gguf.json'), $wfFlux, (New-Object Text.UTF8Encoding($false)))
+    Ok "Flux.1 schnell pronto: escolhe 'Imagem Flux' no seletor de modelos do chat (reinicia o ComfyUI uma vez)"
+  } else { Aviso "Falhou algum ficheiro do Flux. Volta a correr o instalador para retomar." }
 }
 
 # Gerador de videos (Wan 2.2 TI2V-5B) no ComfyUI: um so instalador trata de tudo
