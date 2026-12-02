@@ -313,7 +313,7 @@ foreach ($k in $servicos.Keys) {
   try { Invoke-RestMethod 'http://127.0.0.1:8188/free' -Method Post -ContentType 'application/json' -Body '{"unload_models":true,"free_memory":true}' -TimeoutSec 5 | Out-Null } catch { }
   Mensagem 'Memória da placa gráfica libertada.'; Atualizar
 })
-(E 'qr').Add_Click({ $q = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Ligar telemovel.png'; if (Test-Path $q) { Start-Process $q } else { Mensagem 'Ainda não há código QR: corre o instalador.' } })
+(E 'qr').Add_Click({ $q = Join-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local') 'Ligar telemovel.png'; if (Test-Path $q) { Start-Process $q } else { Mensagem 'Ainda não há código QR: corre o instalador.' } })
 (E 'registos').Add_Click({ New-Item -ItemType Directory -Force $regDir | Out-Null; Start-Process explorer.exe $regDir })
 (E 'diag').Add_Click({ $d = Join-Path $webDir 'Diagnostico-IA.ps1'; if (Test-Path $d) { Start-Process powershell -ArgumentList '-NoExit', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$d`"" } })
 

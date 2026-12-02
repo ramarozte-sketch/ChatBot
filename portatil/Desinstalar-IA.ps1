@@ -22,6 +22,7 @@ $arr = [Environment]::GetFolderPath('Startup')
 foreach ($n in 'IA Local.lnk', 'Painel IA Local.lnk', 'Configurar conectores.lnk', 'Diagnostico IA Local.lnk', 'Reparar IA Local.lnk', 'IA Local - dados.txt') {
   Remove-Item (Join-Path $desk $n) -Force -ErrorAction SilentlyContinue
 }
+Remove-Item (Join-Path $desk 'IA Local') -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $arr 'IA Local (arranque).lnk') -Force -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName 'IA Local - copia semanal' -Confirm:$false -ErrorAction SilentlyContinue
 

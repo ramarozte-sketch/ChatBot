@@ -645,7 +645,7 @@ function Comecar {
 # ---------------------------------------------------------------- Pagina 5: fim
 function Fim {
   Ir 5
-  $desk = [Environment]::GetFolderPath('Desktop')
+  $desk = Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local'
   $png = Join-Path $desk 'Ligar telemovel.png'
   if (Test-Path $png) {
     $bmp = New-Object Windows.Media.Imaging.BitmapImage

@@ -28,7 +28,7 @@ while ($true) {
 }
 
 $saida = $item.outputs.'10'.images | Select-Object -First 1
-$pasta = Join-Path ([Environment]::GetFolderPath('Desktop')) 'Videos IA'
+$pasta = Join-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local') 'Videos'
 New-Item -ItemType Directory -Force $pasta | Out-Null
 $destino = Join-Path $pasta ("video-" + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.webp')
 Invoke-WebRequest "$base/view?filename=$($saida.filename)&subfolder=$($saida.subfolder)&type=$($saida.type)" -OutFile $destino -UseBasicParsing

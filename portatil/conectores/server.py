@@ -717,7 +717,7 @@ def gerar_imagem(descricao: str, formato: str = "quadrado") -> str:
 @mcp.tool(title="Videos: gerar", annotations=ACT)
 def gerar_video(descricao: str) -> str:
     """Comeca a gerar um video curto (~3 segundos) no portatil com o Wan 2.2 TI2V-5B. Demora varios minutos:
-    esta ferramenta devolve logo e o video fica em Videos IA, na pasta do utilizador, quando estiver pronto."""
+    esta ferramenta devolve logo e o video fica na pasta IA Local > Videos, no ambiente de trabalho, quando estiver pronto."""
     if not descricao.strip():
         return "Diz como queres o video."
     if not _comfy_ativo():
@@ -733,7 +733,7 @@ def gerar_video(descricao: str) -> str:
         try:
             saida = _comfy_fila(wf, 40 * 60)
             if saida:
-                pasta = Path.home() / "Videos IA"
+                pasta = Path.home() / "Desktop" / "IA Local" / "Videos"
                 _comfy_descarregar(saida[0], pasta / f"video-{time.strftime('%Y%m%d-%H%M%S')}.webp")
         except Exception as e:
             (Path.home() / "IA-Local-registos").mkdir(parents=True, exist_ok=True)
@@ -741,7 +741,7 @@ def gerar_video(descricao: str) -> str:
                 f.write(f"{time.ctime()} erro: {e}\n")
 
     threading.Thread(target=trabalho, daemon=True).start()
-    return "Comecei a gerar o video. Fica em Videos IA, na pasta do utilizador, dentro de uns minutos."
+    return "Comecei a gerar o video. Fica na pasta IA Local > Videos, no ambiente de trabalho, dentro de uns minutos."
 
 
 # ======================================================================

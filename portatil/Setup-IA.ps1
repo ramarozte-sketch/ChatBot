@@ -703,6 +703,13 @@ try {
 } catch { Aviso "Permissao de administrador recusada. O telemovel pode nao conseguir ligar." }
 
 $launcher = Join-Path $webDir 'Iniciar-IA.cmd'
+# Tudo o que e visivel (atalhos, dados, QR, diagnosticos) fica numa unica pasta no ambiente de trabalho
+$pastaAtalhos = Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local'
+New-Item -ItemType Directory -Force $pastaAtalhos | Out-Null
+# Limpa os atalhos soltos de versoes anteriores
+foreach ($n in 'IA Local.lnk','Painel IA Local.lnk','Configurar conectores.lnk','Diagnostico IA Local.lnk','Reparar IA Local.lnk','IA Local - dados.txt','Ligar telemovel.png') {
+  Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) $n) -Force -ErrorAction SilentlyContinue
+}
 # Executa um comando com a janela oculta (so ficam os icones junto ao relogio)
 $oculto = Join-Path $webDir 'Oculto.vbs'
 $regDir = Join-Path $HOME 'IA-Local-registos'
@@ -808,7 +815,7 @@ Guardar 'gpu.txt' { nvidia-smi; & "$HOME\ComfyUI\venv\Scripts\python.exe" -c "im
 Guardar 'versoes.txt' { [Environment]::OSVersion; & ollama --version; & ollama list; & "$HOME\open-webui\Scripts\python.exe" -m pip show open-webui; & "$HOME\conectores\venv\Scripts\python.exe" -m pip show mcp; Get-PSDrive C }
 Guardar 'tailscale.txt' { & "$env:ProgramFiles\Tailscale\tailscale.exe" status; & "$env:ProgramFiles\Tailscale\tailscale.exe" funnel status }
 Guardar 'energia.txt' { powercfg /a; powercfg /query SCHEME_CURRENT SUB_SLEEP }
-$zip = Join-Path ([Environment]::GetFolderPath('Desktop')) "IA-Local-diagnostico-$agora.zip"
+$zip = Join-Path $pastaAtalhos "IA-Local-diagnostico-$agora.zip"
 Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
 Remove-Item $tmp -Recurse -Force
 Write-Host ""
@@ -853,7 +860,7 @@ $painelLocal = Join-Path $aqui 'Painel-IA.ps1'
 if (Descarregar "$repoRaw/Painel-IA.ps1" "$painel.novo") { Move-Item "$painel.novo" $painel -Force }
 elseif (Test-Path $painelLocal) { Remove-Item "$painel.novo" -ErrorAction SilentlyContinue; Copy-Item $painelLocal $painel -Force }
 if (Test-Path $painel) {
-  $pl = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Painel IA Local.lnk'))
+  $pl = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pastaAtalhos 'Painel IA Local.lnk'))
   $pl.TargetPath = 'powershell.exe'
   $pl.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File `"$painel`""
   $pl.WorkingDirectory = $webDir
@@ -894,7 +901,7 @@ if ($okConectores) {
 # ---------------------------------------------------------------
 Titulo "9/9  Atalhos"
 $ws = New-Object -ComObject WScript.Shell
-$desk = [Environment]::GetFolderPath('Desktop')
+$desk = $pastaAtalhos
 $lnk = $ws.CreateShortcut((Join-Path $desk 'IA Local.lnk'))
 $lnk.TargetPath = 'wscript.exe'
 $lnk.Arguments = "//B `"$oculto`" `"$launcher`""
@@ -1107,7 +1114,7 @@ if ($okConectores) { try { Escrever-Utf8 (Join-Path $conDir 'ligacao.json') $qrT
 
 $dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password = $owPass; api_key = $apiKey; chave_conectores = $tokenConectores; ip_casa = $ip; ip_tailscale = $tsIp; publico = $publico }
 Escrever-Utf8 $dadosPath ($dadosObj | ConvertTo-Json)
-$desk = [Environment]::GetFolderPath('Desktop')
+$desk = $pastaAtalhos
 $txt = @"
 IA Local - os teus dados (guarda este ficheiro em seguranca)
 
@@ -1140,9 +1147,9 @@ $qrTmp = Join-Path $env:TEMP 'qr.txt'
 Escrever-Utf8 $qrTmp $qrTexto
 & $pyQr $qrPy $qrTmp $qrPng
 if (Test-Path $qrPng) {
-  Ok "Codigo QR guardado no ambiente de trabalho: 'Ligar telemovel.png'"
+  Ok "Codigo QR guardado na pasta 'IA Local' do ambiente de trabalho: 'Ligar telemovel.png'"
   Start-Process $qrPng
-} else { Aviso "Nao consegui gerar o QR. Os dados estao em 'IA Local - dados.txt' no ambiente de trabalho." }
+} else { Aviso "Nao consegui gerar o QR. Os dados estao em 'IA Local - dados.txt' na pasta 'IA Local' do ambiente de trabalho." }
 Remove-Item $qrTmp -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------
@@ -1156,14 +1163,14 @@ try {
     $srvOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\server.py'
     if (Test-Path $srvOrig) { Copy-Item $srvOrig (Join-Path $repDir 'conectores\server.py') -Force }
   }
-  $rep = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Reparar IA Local.lnk'))
+  $rep = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pastaAtalhos 'Reparar IA Local.lnk'))
   $rep.TargetPath = 'powershell.exe'
   $rep.Arguments = "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $repDir 'Setup-IA.ps1')`" -SemPerguntas"
   $rep.WorkingDirectory = $repDir
   $rep.Description = 'Volta a verificar e corrigir a IA local (nao apaga nada)'
   $rep.Save()
   Ok "Atalho 'Reparar IA Local' no ambiente de trabalho (corre isto se algo deixar de funcionar)"
-  $dg = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('Desktop')) 'Diagnostico IA Local.lnk'))
+  $dg = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pastaAtalhos 'Diagnostico IA Local.lnk'))
   $dg.TargetPath = 'powershell.exe'
   $dg.Arguments = "-NoExit -NoProfile -ExecutionPolicy Bypass -File `"$diag`""
   $dg.Description = 'Junta os registos num zip para analisar problemas'
