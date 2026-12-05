@@ -426,7 +426,16 @@ if (-not $SemModeloGrande) {
 }
 # Modelo de pesquisa nos projetos (a IA encontra as partes certas do codigo das tuas apps)
 $okEmbed = Puxar-Modelo 'nomic-embed-text'
-foreach ($x in @($escolha.extras)) { if ($x -and -not $SemModeloGrande) { Puxar-Modelo $x | Out-Null } }
+foreach ($x in @($escolha.extras)) {
+  if (-not $x -or $SemModeloGrande) { continue }
+  if ($x -match 'Qwen4') {
+    # O Qwen4 precisa do Ollama 0.40.21 ou mais recente
+    $verOk = $true
+    try { $v = [version]((Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version -replace '[^0-9.].*$', ''); $verOk = ($v -ge [version]'0.40.21') } catch { }
+    if (-not $verOk) { Aviso "O $x precisa do Ollama 0.40.21 ou mais recente (atualiza o Ollama e volta a correr). Ignorado."; continue }
+  }
+  Puxar-Modelo $x | Out-Null
+}
 if (-not $okRapido -and -not $okGrande) { Falha "Nenhum modelo foi descarregado. Verifica a internet e volta a correr." }
 $modeloPrincipal = if ($okGrande) { $escolha.grande } else { $escolha.rapido }
 Ok "Modelo principal: $modeloPrincipal"
