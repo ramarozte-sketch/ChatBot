@@ -465,6 +465,25 @@ foreach ($x in @($escolha.extras)) {
 }
 if (-not $okRapido -and -not $okGrande) { Falha "Nenhum modelo foi descarregado. Verifica a internet e volta a correr." }
 $modeloPrincipal = if ($okGrande) { $escolha.grande } else { $escolha.rapido }
+# Qwen4 (36 GB) numa placa de 8 GB: variante afinada (contexto mais pequeno e sem "rascunho" do Ollama),
+# que o torna bem mais rapido do que com as definicoes por defeito
+if ($okGrande -and $modeloPrincipal -match '^qwen4') {
+  $nomeRapido = 'qwen4-rapido'
+  $base = $modeloPrincipal
+  $tentativas = @(
+    @('PARAMETER num_ctx 16384', 'PARAMETER draft_num_predict 0'),
+    @('PARAMETER num_ctx 16384')
+  )
+  $criado = $false
+  foreach ($params in $tentativas) {
+    $mf = Join-Path $env:TEMP 'Modelfile-qwen4-rapido'
+    Escrever-Utf8 $mf ((@("FROM $base") + $params) -join "`n")
+    & $ollama create $nomeRapido -f $mf 2>&1 | Out-Host
+    if ($LASTEXITCODE -eq 0) { $criado = $true; break }
+  }
+  if ($criado) { $modeloPrincipal = $nomeRapido; Ok "Variante afinada criada: $nomeRapido (contexto 16384, mais rapida na tua placa)" }
+  else { Aviso "Nao consegui criar a variante afinada do Qwen4; fica com as definicoes por defeito." }
+}
 Ok "Modelo principal: $modeloPrincipal"
 
 # ---------------------------------------------------------------
