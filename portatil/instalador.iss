@@ -43,12 +43,16 @@ Source: "ia_local_media.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_auto.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Desinstalar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Reverter-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Atualizar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "versao.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "Gerar-Video.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalador-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "conectores\server.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
 
 [Run]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Instalador-IA.ps1"""; Description: "Escolher as opções e instalar agora"; Flags: postinstall nowait runhidden
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Instalador-IA.ps1"""; Description: "Escolher as opções e instalar agora"; Flags: postinstall nowait runhidden skipifsilent
+; Atualizacao remota (pedida pela app do telemovel): sem janelas, corre o Setup com as respostas da ultima instalacao
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""{app}\Atualizar-IA.ps1"""; Flags: nowait runhidden; Check: WizardSilent
 
 [UninstallRun]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Desinstalar-IA.ps1"""; Flags: runhidden waituntilterminated; RunOnceId: "DesinstalarIA"

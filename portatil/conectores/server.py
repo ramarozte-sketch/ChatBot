@@ -856,6 +856,107 @@ def _tailscale() -> str:
     return "tailscale"
 
 
+# ----------------------------------------------------------------------
+# Atualizacao remota: a app do telemovel pede e o portatil descarrega o instalador mais recente do GitHub
+# (so do repositorio fixo abaixo) e corre-o em silencio, com as mesmas respostas da ultima instalacao.
+# ----------------------------------------------------------------------
+_REPO_INSTALADOR = "ramarozte-sketch/ChatBot"
+_ATU_LOG = Path(tempfile.gettempdir()) / "ia-local-atualizacao.txt"
+_atu_cache: dict = {"t": 0.0, "v": ""}
+
+
+def _versao_instalada() -> str:
+    try:
+        return (Path.home() / "IA-Local-versao.txt").read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ""
+
+
+def _versao_nova(forcar: bool = False) -> str:
+    if not forcar and _atu_cache["v"] and time.time() - _atu_cache["t"] < 600:
+        return _atu_cache["v"]
+    import re as _re
+    r = httpx.get(f"https://api.github.com/repos/{_REPO_INSTALADOR}/releases/tags/instalador",
+                  headers={"Accept": "application/vnd.github+json"}, timeout=15)
+    r.raise_for_status()
+    m = _re.search(r"Vers[aã]o\s+(\d+\.\d+)", r.json().get("body") or "")
+    v = m.group(1) if m else ""
+    _atu_cache.update(t=time.time(), v=v)
+    return v
+
+
+def _a_atualizar() -> bool:
+    if os.name != "nt":
+        return False
+    out = _cmd_out(["powershell", "-NoProfile", "-Command",
+                    "(Get-CimInstance Win32_Process -Filter \"Name='powershell.exe'\" | "
+                    "Where-Object { $_.CommandLine -like '*Setup-IA.ps1*' -and $_.CommandLine -like '*-Progresso*' }).Count"], 15)
+    return out.strip() not in ("", "0")
+
+
+def _cmp(a: str, b: str) -> int:
+    def t(x: str):
+        return tuple(int(p) for p in x.split(".") if p.isdigit())
+    return (t(a) > t(b)) - (t(a) < t(b))
+
+
+def atualizacao_estado(forcar: bool = False) -> dict:
+    info: dict[str, Any] = {"instalada": _versao_instalada(), "nova": "", "disponivel": False, "a_correr": False,
+                            "linhas": [], "erro": ""}
+    try:
+        info["nova"] = _versao_nova(forcar)
+    except Exception as e:
+        info["erro"] = f"Nao consegui ver a versao no GitHub: {e}"
+    info["disponivel"] = bool(info["nova"]) and (not info["instalada"] or _cmp(info["nova"], info["instalada"]) > 0)
+    info["a_correr"] = _a_atualizar()
+    try:
+        linhas = _ATU_LOG.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+        info["linhas"] = [l for l in linhas if l.split("|", 1)[0] in ("ETAPA", "OK", "AVISO", "FALHA", "INFO")][-12:]
+    except OSError:
+        pass
+    return info
+
+
+def _lancar_separado(cmd: list) -> None:
+    """Arranca um processo que sobrevive ao fim deste servidor (o instalador pára os conectores)."""
+    if os.name == "nt":
+        flags = 0x00000008 | 0x00000200  # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        try:
+            subprocess.Popen(cmd, creationflags=flags | 0x01000000, close_fds=True)  # + CREATE_BREAKAWAY_FROM_JOB
+        except OSError:
+            subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+    else:
+        subprocess.Popen(cmd, start_new_session=True)
+
+
+def atualizar_portatil() -> str:
+    if os.name != "nt":
+        raise RuntimeError("A atualizacao remota so funciona no Windows")
+    if _a_atualizar():
+        return "Ja ha uma instalacao a decorrer no portatil."
+    info = atualizacao_estado(True)
+    if not info["nova"]:
+        raise RuntimeError(info["erro"] or "Nao encontrei a versao nova no GitHub")
+    if not info["disponivel"]:
+        return f"Ja tens a versao mais recente ({info['instalada']})."
+    url = f"https://github.com/{_REPO_INSTALADOR}/releases/download/instalador/IA-Local-Setup.exe"
+    exe = Path(tempfile.gettempdir()) / "IA-Local-Setup-atualizacao.exe"
+    _ATU_LOG.write_text("INFO|A descarregar o instalador novo\n", encoding="utf-8")
+    with httpx.stream("GET", url, follow_redirects=True, timeout=httpx.Timeout(300, connect=15)) as r:
+        r.raise_for_status()
+        with open(exe, "wb") as f:
+            for bloco in r.iter_bytes(1 << 20):
+                f.write(bloco)
+    if exe.stat().st_size < 100_000:
+        raise RuntimeError("O ficheiro descarregado e demasiado pequeno; nao o executei")
+    with open(_ATU_LOG, "a", encoding="utf-8") as f:
+        f.write("INFO|Instalador descarregado; a atualizar o portatil\n")
+    # /VERYSILENT: sem janelas. O instalador extrai os ficheiros e corre o Setup com as respostas guardadas.
+    _lancar_separado([str(exe), "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/SP-", "/ATUALIZAR"])
+    return f"Atualizacao {info['instalada'] or '?'} -> {info['nova']} iniciada. Demora alguns minutos e os servicos reiniciam."
+
+
+
 def estado_portatil() -> dict:
     info: dict[str, Any] = {"servicos": {}}
     for k, v in _servicos().items():
@@ -1391,6 +1492,10 @@ class ChaveDeAcesso:
         if token and headers.get("authorization", "") != f"Bearer {token}" and chave_q != token:
             await self._resp(send, 401, b'{"error":"chave invalida"}')
             return
+        if path.rstrip("/").endswith("/estado/atualizacao") and scope.get("method") == "GET":
+            info = await asyncio.to_thread(atualizacao_estado, (query.get("f") or [""])[0] == "1")
+            await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
+            return
         if path.rstrip("/").endswith("/estado/json"):
             info = await asyncio.to_thread(estado_portatil)
             await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
@@ -1424,6 +1529,8 @@ class ChaveDeAcesso:
                     res = await asyncio.to_thread(libertar_gpu)
                 elif a == "dormir":
                     res = dormir()
+                elif a == "atualizar":
+                    res = await asyncio.to_thread(atualizar_portatil)
                 else:
                     res = "Acao desconhecida"
                 await self._resp(send, 200, json.dumps({"resultado": res}, ensure_ascii=False).encode())

@@ -1193,6 +1193,11 @@ class ChatViewModel(private val app: Application) {
         laptop.action(base, key, action, service)
     }
 
+    suspend fun laptopUpdateInfo(force: Boolean = false): Result<JSONObject> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.update(base, key, force)
+    }
+
     /** Registos do portatil: nome vazio = lista; senao, as ultimas linhas. */
     suspend fun laptopLogs(name: String = "", lines: Int = 300): Result<JSONObject> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")

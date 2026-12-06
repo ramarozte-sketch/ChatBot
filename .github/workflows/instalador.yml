@@ -14,6 +14,9 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Numero da versao
+        shell: pwsh
+        run: Set-Content -Path portatil\versao.txt -Value "1.${{ github.run_number }}" -NoNewline
       - name: Inno Setup
         shell: pwsh
         run: |
@@ -31,6 +34,6 @@ jobs:
         with:
           tag_name: instalador
           name: Instalador Windows da IA Local
-          body: "Instalador do portátil (IA Local). Descarrega o IA-Local-Setup.exe e abre-o. Se o Windows avisar, carrega em «Mais informações» › «Executar mesmo assim»."
+          body: "Versão 1.${{ github.run_number }}. Instalador do portátil (IA Local). Descarrega o IA-Local-Setup.exe e abre-o. Se o Windows avisar, carrega em «Mais informações» › «Executar mesmo assim»."
           make_latest: false
           files: saida/IA-Local-Setup.exe

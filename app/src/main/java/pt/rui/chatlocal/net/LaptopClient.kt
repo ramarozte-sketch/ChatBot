@@ -28,6 +28,16 @@ class LaptopClient {
         }
     }
 
+    /** Versao instalada, versao nova no GitHub e progresso de uma atualizacao em curso. */
+    suspend fun update(base: String, key: String, force: Boolean): JSONObject = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$base/estado/atualizacao?f=${if (force) 1 else 0}").header("Authorization", "Bearer $key").get().build()
+        http.newCall(req).execute().use { r ->
+            if (r.code == 404) throw IOException("O servidor de conectores ainda não sabe atualizar: corre o instalador novo uma vez no portátil")
+            if (!r.isSuccessful) throw IOException("O portátil respondeu ${r.code}")
+            JSONObject(r.body?.string().orEmpty())
+        }
+    }
+
     suspend fun logs(base: String, key: String, name: String, lines: Int = 300): JSONObject = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/estado/registos?f=$name&n=$lines").header("Authorization", "Bearer $key").get().build()
         http.newCall(req).execute().use { r ->
@@ -63,7 +73,8 @@ class LaptopClient {
     suspend fun action(base: String, key: String, action: String, service: String = ""): String = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/estado/acao?a=$action&s=$service")
             .header("Authorization", "Bearer $key").post(ByteArray(0).toRequestBody()).build()
-        http.newCall(req).execute().use { r ->
+        val cli = if (action == "atualizar") http.newBuilder().readTimeout(120, TimeUnit.SECONDS).build() else http
+        cli.newCall(req).execute().use { r ->
             val o = runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrElse { JSONObject() }
             if (!r.isSuccessful) throw IOException(o.optString("error").ifBlank { "O portátil respondeu ${r.code}" })
             o.optString("resultado", "Feito.")

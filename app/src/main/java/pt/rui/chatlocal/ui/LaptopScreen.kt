@@ -43,6 +43,10 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var confirmSleep by remember { mutableStateOf(false) }
     var showLogs by remember { mutableStateOf(false) }
     var tick by remember { mutableStateOf(0) }
+    var upd by remember { mutableStateOf<JSONObject?>(null) }
+    var updError by remember { mutableStateOf<String?>(null) }
+    var confirmUpdate by remember { mutableStateOf(false) }
+    var updTick by remember { mutableStateOf(0) }
 
     suspend fun load() {
         loading = true
@@ -55,6 +59,19 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         while (true) {
             load()
             delay(15_000)
+        }
+    }
+    // Versao do instalador: verifica ao abrir e, enquanto uma atualizacao corre, de 5 em 5 segundos
+    // (o servidor reinicia durante a atualizacao, por isso as falhas passageiras sao normais)
+    LaunchedEffect(updTick) {
+        var primeira = true
+        while (true) {
+            vm.laptopUpdateInfo(force = primeira).onSuccess { upd = it; updError = null }.onFailure {
+                if (it !is kotlinx.coroutines.CancellationException) updError = it.message ?: it.toString()
+            }
+            primeira = false
+            val ativa = upd?.optBoolean("a_correr") == true || (upd?.optBoolean("disponivel") == true && (upd?.optJSONArray("linhas")?.length() ?: 0) > 0)
+            delay(if (ativa) 5_000 else 60_000)
         }
     }
     fun act(a: String, s: String = "") {
@@ -157,6 +174,8 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 }
             }
 
+            UpdateCard(upd, updError, onInstall = { confirmUpdate = true })
+
             Text("Ações", style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilledTonalButton(onClick = {
@@ -198,6 +217,30 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     }
 
     if (showLogs) LogsDialog(vm, onClose = { showLogs = false })
+    if (confirmUpdate) {
+        AlertDialog(
+            onDismissRequest = { confirmUpdate = false },
+            title = { Text("Instalar a versão nova no portátil?") },
+            text = {
+                Text(
+                    "O portátil descarrega o instalador mais recente e atualiza-se sozinho, sem janelas. Demora alguns minutos (mais se houver " +
+                        "modelos novos para descarregar) e durante esse tempo o chat, as imagens e os conectores reiniciam e podem não responder. " +
+                        "Os teus dados e modelos ficam. Se o Windows pedir permissão de administrador no portátil, a atualização espera até alguém aceitar.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmUpdate = false
+                    msg = "A pedir ao portátil…"
+                    scope.launch {
+                        msg = vm.laptopAction("atualizar").fold({ it }, { "Falhou: ${it.message}" })
+                        updTick++
+                    }
+                }) { Text("Instalar") }
+            },
+            dismissButton = { TextButton(onClick = { confirmUpdate = false }) { Text("Cancelar") } },
+        )
+    }
     if (confirmSleep) {
         AlertDialog(
             onDismissRequest = { confirmSleep = false },
@@ -279,6 +322,46 @@ private fun LogsDialog(vm: ChatViewModel, onClose: () -> Unit) {
                         modifier = Modifier.fillMaxSize().verticalScroll(vs).horizontalScroll(rememberScrollState()),
                         softWrap = false,
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UpdateCard(upd: JSONObject?, error: String?, onInstall: () -> Unit) {
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Text("Atualização do portátil", style = MaterialTheme.typography.titleMedium)
+            when {
+                upd == null -> Text(error ?: "A verificar…", style = MaterialTheme.typography.bodySmall)
+                else -> {
+                    val inst = upd.optString("instalada").ifBlank { "desconhecida" }
+                    val nova = upd.optString("nova")
+                    val running = upd.optBoolean("a_correr")
+                    val disp = upd.optBoolean("disponivel")
+                    Text("Instalada: $inst" + if (nova.isNotBlank()) " · Mais recente: $nova" else "", style = MaterialTheme.typography.bodyMedium)
+                    upd.optString("erro").takeIf { it.isNotBlank() }?.let {
+                        Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                    }
+                    val lines = upd.optJSONArray("linhas")
+                    if (running || (disp && lines != null && lines.length() > 0)) {
+                        if (running) LinearProgressIndicator(Modifier.fillMaxWidth())
+                        if (lines != null) for (i in maxOf(0, lines.length() - 5) until lines.length()) {
+                            val l = lines.optString(i)
+                            val tipo = l.substringBefore('|')
+                            Text(
+                                l.substringAfter('|'),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (tipo == "FALHA") MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                    when {
+                        running -> Text("A instalar no portátil… podes fechar a app.", style = MaterialTheme.typography.bodySmall)
+                        disp -> FilledTonalButton(onClick = onInstall) { Text("Instalar versão $nova") }
+                        nova.isNotBlank() -> Text("Está atualizado.", style = MaterialTheme.typography.bodySmall)
+                    }
                 }
             }
         }

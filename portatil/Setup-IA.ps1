@@ -1519,6 +1519,13 @@ else { Aviso "Ha $problemas problema(s). Espera 1-2 minutos (o arranque e lento 
 # ---------------------------------------------------------------
 Titulo "Concluido"
 try { $sn = Get-Content $snapArq -Raw -Encoding UTF8 | ConvertFrom-Json; $sn.concluido = $true; Escrever-Utf8 $snapArq ($sn | ConvertTo-Json -Depth 6) } catch { }
+# Guarda as respostas e a versao para a atualizacao remota (a partir da app do telemovel)
+try {
+  $respGuardadas = Join-Path $HOME 'IA-Local-respostas.json'
+  if ($Respostas -and (Test-Path -LiteralPath $Respostas) -and ((Resolve-Path -LiteralPath $Respostas).Path -ne $respGuardadas)) { Copy-Item -LiteralPath $Respostas $respGuardadas -Force }
+  $verArq = Join-Path $aqui 'versao.txt'
+  if (Test-Path -LiteralPath $verArq) { Copy-Item -LiteralPath $verArq (Join-Path $HOME 'IA-Local-versao.txt') -Force }
+} catch { }
 & $ollama list | Out-Host
 Write-Host ""
 Write-Host "  1. No telemovel: instala a app Chat Local e o Tailscale (mesma conta)." -ForegroundColor White
