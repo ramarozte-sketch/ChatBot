@@ -946,10 +946,20 @@ private fun AssistantMessage(
                 Icon(Icons.Outlined.Lightbulb, null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 Spacer(Modifier.width(6.dp))
                 val words = remember(thinking) { thinking.split(Regex("\\s+")).count { it.isNotBlank() } }
+                val live = streaming && answer.isBlank()
+                val resumo = remember(thinking, live) { thinkingSummary(thinking, live) }
                 Text(
-                    if (streaming && answer.isBlank()) "A raciocinar… $words palavras" else "Raciocínio · $words palavras",
+                    when {
+                        resumo.isNotBlank() && live -> "A raciocinar · $resumo"
+                        resumo.isNotBlank() -> "Raciocínio · $resumo"
+                        live -> "A raciocinar… $words palavras"
+                        else -> "Raciocínio · $words palavras"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 Icon(
                     if (showThink) Icons.Filled.KeyboardArrowDown else Icons.AutoMirrored.Filled.KeyboardArrowRight,
@@ -964,7 +974,7 @@ private fun AssistantMessage(
             }
             AnimatedVisibility(showThink) {
                 Text(
-                    thinking,
+                    "(${thinking.split(Regex("\\s+")).count { it.isNotBlank() }} palavras)\n" + thinking,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(start = 18.dp, top = 4.dp, bottom = 8.dp),
@@ -1700,4 +1710,19 @@ private fun ProjectDialog(
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
     )
+}
+
+
+/** Resumo curto do raciocinio para o cabecalho: enquanto pensa, a ideia mais recente; no fim, a primeira ideia. */
+private fun thinkingSummary(raw: String, live: Boolean): String {
+    val limpo = raw.replace(Regex("[*#`>_]+"), " ")
+    val partes = limpo.split(Regex("(?<=[.!?:])\\s+|\\n+"))
+        .map { it.trim() }
+        .filter { it.length >= 12 }
+    if (partes.isEmpty()) return ""
+    var frase = if (live) partes.last() else partes.first()
+    frase = frase.replace(Regex("^(?i)(ok(ay)?|hmm+|bem|certo|vamos ver|let me|well)[,.!]?\\s+"), "").trim()
+    frase = frase.replace(Regex("\\s+"), " ").trimEnd('.', ':', ',', ' ')
+    if (frase.length < 8) return ""
+    return if (frase.length > 90) frase.take(90).trimEnd() + "…" else frase
 }
