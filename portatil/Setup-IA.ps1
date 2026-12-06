@@ -625,6 +625,13 @@ $okImagens = $false
 if ($SemImagens) {
   Aviso "Ignorado (-SemImagens)"
 } else {
+  # Se um passo anterior deixou o ComfyUI dentro de uma subpasta (ComfyUI-master), sobe-o um nivel
+  $subMaster = Join-Path $comfyDir 'ComfyUI-master'
+  if (-not (Test-Path (Join-Path $comfyDir 'main.py')) -and (Test-Path (Join-Path $subMaster 'main.py'))) {
+    Get-ChildItem -LiteralPath $subMaster -Force | Move-Item -Destination $comfyDir -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $subMaster -Recurse -Force -ErrorAction SilentlyContinue
+    Ok "ComfyUI arrumado na pasta certa"
+  }
   if (-not (Test-Path (Join-Path $comfyDir 'main.py'))) {
     Write-Host "  A descarregar o ComfyUI..."
     $zip = Join-Path $env:TEMP 'comfyui.zip'
@@ -633,10 +640,13 @@ if ($SemImagens) {
       Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
       Expand-Archive $zip -DestinationPath $tmp -Force
       $src = Get-ChildItem $tmp -Directory | Select-Object -First 1
-      Move-Item $src.FullName $comfyDir
+      # A pasta do ComfyUI pode ja existir (pasta central / ligacao): move o CONTEUDO, nao a pasta
+      New-Item -ItemType Directory -Force $comfyDir | Out-Null
+      Get-ChildItem -LiteralPath $src.FullName -Force | Move-Item -Destination $comfyDir -Force
       Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
     } else { Aviso "Nao foi possivel descarregar o ComfyUI." }
   }
+  if (-not (Test-Path (Join-Path $comfyDir 'main.py'))) { Aviso "O ComfyUI nao ficou instalado em $comfyDir (falta o main.py). As imagens e os videos nao vao funcionar; corre 'Reparar IA Local'." }
   if (Test-Path (Join-Path $comfyDir 'main.py')) {
     $pyComfy = Join-Path $comfyDir 'venv\Scripts\python.exe'
     if (-not (Test-Path $pyComfy)) { & $base -m venv (Join-Path $comfyDir 'venv') | Out-Host }
@@ -1144,6 +1154,13 @@ $funcMediaLocal = Join-Path $aqui 'ia_local_media.py'
 if (Descarregar "$repoRaw/ia_local_media.py" "$funcMedia.novo") { Move-Item "$funcMedia.novo" $funcMedia -Force }
 elseif (Test-Path $funcMediaLocal) { Remove-Item "$funcMedia.novo" -ErrorAction SilentlyContinue; Copy-Item $funcMediaLocal $funcMedia -Force }
 
+# Funcao do Open WebUI: modelo "Automatico" (escolhe entre o rapido e o grande conforme a pergunta)
+$funcAuto = Join-Path $webDir 'ia_local_auto.py'
+$funcAutoLocal = Join-Path $aqui 'ia_local_auto.py'
+if (Descarregar "$repoRaw/ia_local_auto.py" "$funcAuto.novo") { Move-Item "$funcAuto.novo" $funcAuto -Force }
+elseif (Test-Path $funcAutoLocal) { Remove-Item "$funcAuto.novo" -ErrorAction SilentlyContinue; Copy-Item $funcAutoLocal $funcAuto -Force }
+try { Escrever-Utf8 (Join-Path $webDir 'auto-modelos.json') ((@{ rapido = $escolha.rapido; grande = $modeloPrincipal }) | ConvertTo-Json) } catch { }
+
 # Como reiniciar cada servico (painel de estado da app e ferramenta pc_reiniciar_servico)
 if ($okConectores) {
   try {
@@ -1314,6 +1331,27 @@ if (-not $owOk) {
         Ok "No chat do PC ja tens os modelos 'Imagem (ComfyUI)' e 'Video (Wan 2.2)' no seletor de modelos"
       } catch {
         Aviso "Nao consegui adicionar os modelos de imagem e video ao Open WebUI: $($_.Exception.Message)"
+      }
+    }
+
+    # Modelo "Automatico" no seletor do chat
+    if (Test-Path $funcAuto) {
+      try {
+        $codigoA = [IO.File]::ReadAllText($funcAuto, [Text.Encoding]::UTF8)
+        $fbA = @{ id = 'ia_local_auto'; name = 'IA Local: Automatico'; content = $codigoA
+                  meta = @{ description = 'Escolhe sozinho entre o modelo rapido e o grande' } } | ConvertTo-Json -Depth 5
+        $existeA = $true
+        try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_auto' -Headers $h | Out-Null } catch { $existeA = $false }
+        if ($existeA) {
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_auto/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($fbA)) | Out-Null
+        } else {
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/create' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($fbA)) | Out-Null
+        }
+        $fA = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_auto' -Headers $h
+        if (-not $fA.is_active) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_auto/toggle' -Method Post -Headers $h | Out-Null }
+        Ok "No chat do PC tens o modelo 'Automatico' no seletor (escolhe sozinho entre $($escolha.rapido) e $modeloPrincipal)"
+      } catch {
+        Aviso "Nao consegui adicionar o modelo Automatico ao Open WebUI: $($_.Exception.Message)"
       }
     }
   }

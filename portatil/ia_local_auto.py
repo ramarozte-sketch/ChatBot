@@ -1,0 +1,144 @@
+"""
+title: IA Local - Automatico
+author: IA Local
+description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
+version: 1.0
+"""
+import json
+import re
+from pathlib import Path
+
+import httpx
+from pydantic import BaseModel
+
+OLLAMA = "http://127.0.0.1:11434"
+
+# Mesmas pistas que a app do telemovel usa para escolher o modelo grande
+CODE_HINT = re.compile(
+    r"(c[oó]digo|kotlin|java|javascript|\bjs\b|html|css|python|script|fun[cç][aã]o|classe|compil|gradle|erro|exception|bug|"
+    r"app\b|apk|cockpit|github|commit|refator|implement|analisa|explica(-me)? (em detalhe|porqu)|compara|plano|"
+    r"resum[eo] (este|o) (documento|ficheiro)|```)",
+    re.IGNORECASE,
+)
+
+
+def _texto(msg) -> str:
+    c = msg.get("content", "")
+    if isinstance(c, list):
+        c = " ".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
+    return str(c).strip()
+
+
+def _tem_imagem(msg) -> bool:
+    c = msg.get("content", "")
+    return isinstance(c, list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in c)
+
+
+def _config() -> dict:
+    """Modelos escolhidos no instalador (open-webui/auto-modelos.json)."""
+    try:
+        return json.loads((Path.home() / "open-webui" / "auto-modelos.json").read_text(encoding="utf-8-sig"))
+    except Exception:
+        return {}
+
+
+def _modelos_instalados() -> list:
+    r = httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", [])
+    return [m for m in r if "embed" not in m["name"].lower()]
+
+
+def _escolher_modelos(instalados: list) -> tuple:
+    """(rapido, grande): do ficheiro de configuracao se existirem no Ollama; senao pelo tamanho."""
+    nomes = {m["name"] for m in instalados}
+    cfg = _config()
+    rapido = cfg.get("rapido") if cfg.get("rapido") in nomes else None
+    grande = cfg.get("grande") if cfg.get("grande") in nomes else None
+    por_tamanho = sorted(instalados, key=lambda m: m.get("size", 0))
+    if not rapido and por_tamanho:
+        rapido = por_tamanho[0]["name"]
+    if not grande and por_tamanho:
+        grande = por_tamanho[-1]["name"]
+    return rapido, grande
+
+
+class Pipe:
+    class Valves(BaseModel):
+        preferir: str = "auto"        # "auto", "rapido" ou "grande"
+        mostrar_modelo: bool = True   # escreve no inicio da resposta qual o modelo usado
+
+    def __init__(self):
+        self.id = "ia_local_auto"
+        self.name = "IA Local: "
+        self.valves = self.Valves()
+
+    def pipes(self):
+        return [{"id": "auto", "name": "✦ Automatico (escolhe o modelo sozinho)"}]
+
+    def pipe(self, body: dict):
+        msgs = body.get("messages", [])
+        ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
+        if ultima is None:
+            return "Escreve uma pergunta."
+        try:
+            instalados = _modelos_instalados()
+        except Exception as e:
+            return f"Nao consegui falar com o Ollama: {e}"
+        rapido, grande = _escolher_modelos(instalados)
+        if not rapido and not grande:
+            return "Nao ha modelos de texto instalados no Ollama."
+        rapido = rapido or grande
+        grande = grande or rapido
+
+        texto = _texto(ultima)
+        pref = str(getattr(self.valves, "preferir", "auto")).lower()
+        if pref == "grande":
+            escolhido, motivo = grande, "grande"
+        elif pref == "rapido":
+            escolhido, motivo = rapido, "rapido"
+        elif _tem_imagem(ultima):
+            escolhido, motivo = rapido, "rapido (ve imagens)"
+        elif len(texto) > 350 or CODE_HINT.search(texto):
+            escolhido, motivo = grande, "grande"
+        else:
+            escolhido, motivo = rapido, "rapido"
+        return self._responder(body, escolhido, motivo)
+
+    def _responder(self, body: dict, modelo: str, motivo: str):
+        if getattr(self.valves, "mostrar_modelo", True):
+            yield f"*✦ Automatico → {modelo} ({motivo})*\n\n"
+        pedido = {"model": modelo, "messages": body.get("messages", []), "stream": True}
+        for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty"):
+            if body.get(k) is not None:
+                pedido[k] = body[k]
+        pensando = False
+        try:
+            with httpx.stream("POST", f"{OLLAMA}/v1/chat/completions", json=pedido, timeout=httpx.Timeout(600, connect=10)) as r:
+                if r.status_code != 200:
+                    yield f"O Ollama respondeu {r.status_code}: {r.read().decode('utf-8', 'ignore')[:300]}"
+                    return
+                for linha in r.iter_lines():
+                    if not linha or not linha.startswith("data:"):
+                        continue
+                    dados = linha[5:].strip()
+                    if dados == "[DONE]":
+                        break
+                    try:
+                        delta = json.loads(dados)["choices"][0].get("delta", {})
+                    except Exception:
+                        continue
+                    raciocinio = delta.get("reasoning") or delta.get("reasoning_content")
+                    if raciocinio:
+                        if not pensando:
+                            pensando = True
+                            yield "<think>\n"
+                        yield raciocinio
+                    conteudo = delta.get("content")
+                    if conteudo:
+                        if pensando:
+                            pensando = False
+                            yield "\n</think>\n\n"
+                        yield conteudo
+            if pensando:
+                yield "\n</think>\n"
+        except Exception as e:
+            yield f"\n\nNao consegui obter resposta de {modelo}: {e}"
