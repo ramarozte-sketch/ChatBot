@@ -358,6 +358,7 @@ $func = [ordered]@{
   whisper  = @{ t = 'Ditado pelo portátil (Whisper)'; d = 'Transcrição de voz mais precisa em português de Portugal (~0,5 GB).'; v = $true }
   repos    = @{ t = 'Copiar os teus projetos do GitHub'; d = 'A IA passa a conhecer o código das tuas apps (precisa do token do GitHub).'; v = $true }
   executar = @{ t = 'Deixar a IA executar comandos no portátil'; d = 'Compilar, correr scripts, git… Pede sempre a tua confirmação no telemóvel.'; v = $true }
+  acoesauto = @{ t = 'Aceitar ações automaticamente no chat do PC'; d = 'Desligado (manual): no chat web a IA pede a tua autorização antes de trancar o carro, ligar a TV ou escrever ficheiros. Ligado (automático): faz sem perguntar. Na app do telemóvel escolhes nas Definições.'; v = $false }
   tailscale= @{ t = 'Acesso fora de casa (Tailscale)'; d = 'Liga o telemóvel ao portátil em qualquer lado, de forma segura.'; v = $true }
   funnel   = @{ t = 'Endereço público (Funnel)'; d = 'Para o Cockpit no Tesla e a app sem Tailscale no telemóvel.'; v = $true }
   arranque = @{ t = 'Arrancar com o Windows'; d = 'A IA fica pronta sempre que ligas o portátil.'; v = $true }
@@ -423,11 +424,12 @@ function Atualizar-Func {
   elseif (-not $semGpu) { $cbFunc.imagens.IsEnabled = $true }
   if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.flux.IsChecked = $false; $cbFunc.video.IsChecked = $false }
   $con = [bool]$cbFunc.conect.IsChecked
-  foreach ($k in 'whisper', 'repos', 'executar') { $cbFunc[$k].IsEnabled = $con }
+  foreach ($k in 'whisper', 'repos', 'executar', 'acoesauto') { $cbFunc[$k].IsEnabled = $con }
   $cbFunc.funnel.IsEnabled = [bool]$cbFunc.tailscale.IsChecked
 }
 foreach ($k in 'imagens', 'conect', 'tailscale', 'video') { $cbFunc[$k].Add_Click({ Atualizar-Func }) }
 if ($conCfg -and $conCfg.PSObject.Properties['permitir_executar']) { $cbFunc.executar.IsChecked = [bool]$conCfg.permitir_executar }
+if ($conCfg -and $conCfg.PSObject.Properties['aceitar_acoes_web']) { $cbFunc.acoesauto.IsChecked = ([string]$conCfg.aceitar_acoes_web -eq 'auto') }
 Atualizar-Func
 
 # ---------------------------------------------------------------- Pagina 2: modelos
@@ -631,6 +633,7 @@ function Comecar {
     semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; flux = [bool]$cbFunc.flux.IsChecked; video = [bool]$cbFunc.video.IsChecked
     semConectores = -not [bool]$cbFunc.conect.IsChecked; whisper = [bool]$cbFunc.whisper.IsChecked; repos = [bool]$cbFunc.repos.IsChecked
     permitirExecutar = [bool]$cbFunc.executar.IsChecked
+    acoesWebAuto = [bool]$cbFunc.acoesauto.IsChecked
     semTailscale = -not [bool]$cbFunc.tailscale.IsChecked; funnel = [bool]$cbFunc.funnel.IsChecked -and [bool]$cbFunc.tailscale.IsChecked
     semArranque = -not [bool]$cbFunc.arranque.IsChecked; acordado = [bool]$cbFunc.acordado.IsChecked; tampa = [bool]$cbFunc.tampa.IsChecked
     modeloGrande = $g; modeloRapido = $r; modelosExtra = $ex

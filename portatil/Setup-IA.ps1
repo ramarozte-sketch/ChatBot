@@ -852,6 +852,7 @@ if ($SemConectores) {
       soundbar_device_id = ''
       github_token = [string]$resp.github_token
       permitir_executar = $permitirExecutar
+      aceitar_acoes_web = $(if ([bool](Resp 'acoesWebAuto' $false)) { 'auto' } else { 'manual' })
     }
     Escrever-Utf8 $cfgPath ($cfg | ConvertTo-Json -Depth 4)
     Ok "config.json criado com as tuas respostas"
@@ -861,6 +862,12 @@ if ($SemConectores) {
     $tokenConectores = $cfgObj.token
     if ($cfgObj.PSObject.Properties['permitir_executar']) { $cfgObj.permitir_executar = $permitirExecutar }
     else { $cfgObj | Add-Member -NotePropertyName permitir_executar -NotePropertyValue $permitirExecutar }
+    $respAuto = Resp 'acoesWebAuto' $null
+    if ($null -ne $respAuto) {
+      $modoWeb = if ([bool]$respAuto) { 'auto' } else { 'manual' }
+      if ($cfgObj.PSObject.Properties['aceitar_acoes_web']) { $cfgObj.aceitar_acoes_web = $modoWeb }
+      else { $cfgObj | Add-Member -NotePropertyName aceitar_acoes_web -NotePropertyValue $modoWeb }
+    } elseif (-not $cfgObj.PSObject.Properties['aceitar_acoes_web']) { $cfgObj | Add-Member -NotePropertyName aceitar_acoes_web -NotePropertyValue 'manual' }
     Escrever-Utf8 $cfgPath ($cfgObj | ConvertTo-Json -Depth 4)
   } catch { }
   if (Test-Path $srvDest) { $okConectores = $true }
@@ -1300,7 +1307,7 @@ if (-not $owOk) {
         $lista = @()
         if ($atual.TOOL_SERVER_CONNECTIONS) { $lista = @($atual.TOOL_SERVER_CONNECTIONS | Where-Object { $_.info.id -ne 'conectores_rui' }) }
         $lista += [ordered]@{
-          type = 'mcp'; url = 'http://localhost:8765/mcp'; path = ''
+          type = 'mcp'; url = 'http://localhost:8765/mcp?cliente=web'; path = ''
           auth_type = 'bearer'; key = $tokenConectores
           config = @{ enable = $true }
           info = @{ id = 'conectores_rui'; name = 'Conectores do Rui'; description = 'Tesla, casa, GitHub e ficheiros do PC' }

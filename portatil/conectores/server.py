@@ -72,6 +72,67 @@ mcp = FastMCP(
     **_SEGURANCA,
 )
 
+# ----------------------------------------------------------------------
+# Modo automatico / manual das ACOES para o chat web (Open WebUI do PC).
+# O Open WebUI executa as ferramentas sem perguntar. No modo "manual" (por defeito) a primeira chamada de uma acao
+# devolve um pedido de autorizacao; so se o utilizador disser que sim e o modelo repetir a MESMA chamada
+# (passados uns segundos, dentro de 5 minutos) e que a acao e executada. A app do telemovel tem a sua propria
+# confirmacao e nao e afetada. Muda em config.json: "aceitar_acoes_web": "manual" ou "auto".
+# ----------------------------------------------------------------------
+import functools
+
+_pendentes: dict = {}
+_ESPERA_MIN_S = 6      # uma repeticao imediata do modelo nao conta como autorizacao do utilizador
+_VALIDADE_S = 300
+
+
+def _cliente_web() -> bool:
+    try:
+        req = mcp.get_context().request_context.request
+        return req is not None and req.query_params.get("cliente") == "web"
+    except Exception:
+        return False
+
+
+def _guarda_web(nome: str, args: tuple, kwargs: dict):
+    if str(cfg().get("aceitar_acoes_web", "manual")).strip().lower() == "auto" or not _cliente_web():
+        return None
+    agora = time.time()
+    for k in [k for k, v in _pendentes.items() if v[1] < agora]:
+        del _pendentes[k]
+    chave = nome + json.dumps([list(args), kwargs], sort_keys=True, default=str)
+    pend = _pendentes.get(chave)
+    if pend and agora - pend[0] >= _ESPERA_MIN_S:
+        del _pendentes[chave]
+        return None
+    if not pend:
+        _pendentes[chave] = (agora, agora + _VALIDADE_S)
+    pedido = ", ".join(f"{k}={v!r}" for k, v in kwargs.items())
+    return (f"AUTORIZACAO NECESSARIA (modo manual). A acao '{nome}' ({pedido}) ainda NAO foi executada. "
+            "Explica ao utilizador o que vais fazer e pergunta se autoriza. So se ele disser que sim, chama outra vez "
+            "esta mesma ferramenta com exatamente os mesmos argumentos (a autorizacao vale 5 minutos). "
+            "Nao a repitas sem ele responder.")
+
+
+_tool_original = mcp.tool
+
+
+def _tool_com_guarda(*a, **kw):
+    dec = _tool_original(*a, **kw)
+    if kw.get("annotations") is not ACT:
+        return dec
+
+    def aplicar(fn):
+        @functools.wraps(fn)
+        def envolvido(*args, **kwargs):
+            r = _guarda_web(fn.__name__, args, kwargs)
+            return r if r is not None else fn(*args, **kwargs)
+        return dec(envolvido)
+    return aplicar
+
+
+mcp.tool = _tool_com_guarda
+
 # ======================================================================
 # Tesla (Tessie)
 # ======================================================================

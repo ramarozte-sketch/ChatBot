@@ -524,7 +524,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             Section("Conectores (MCP)")
             Hint("Servidores MCP que dão ferramentas ao modelo. O \"Conectores do Rui\" corre no portátil (Tesla, solar, TV, soundbar, GitHub, ficheiros); podes juntar outros pelo URL.")
             SwitchRow("Usar conectores", "Também podes ligar e desligar no botão de opções do chat.", s.connectorsEnabled) { s = s.copy(connectorsEnabled = it) }
-            SwitchRow("Pedir confirmação para ações", "Antes de ferramentas que mudam coisas (trancar o carro, ligar a TV, escrever ficheiros…).", s.confirmActions) { s = s.copy(confirmActions = it) }
+            SwitchRow("Pedir confirmação para ações (modo manual)", "Ligado = Manual: cada ação que muda coisas (trancar o carro, ligar a TV, escrever ficheiros…) pede o teu OK. Desligado = Automático: as ações são aceites sem perguntar. Também podes mudar no botão de opções do chat.", s.confirmActions) { s = s.copy(confirmActions = it) }
             SwitchRow(
                 "Comandos rápidos",
                 "Frases simples vão direto ao conector, sem esperar pelo modelo: «tranca o carro», «liga o ar a 21 graus», «estado do carro», «onde está o carro», «liga a TV», «volume da TV a 20», «produção solar», «acorda o portátil», «põe o portátil a dormir».",

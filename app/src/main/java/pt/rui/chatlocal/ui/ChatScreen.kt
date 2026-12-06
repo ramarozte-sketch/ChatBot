@@ -1321,6 +1321,7 @@ private fun Composer(
                     if (s.style != ResponseStyle.NORMAL) add("style")
                     if (!s.thinking) add("think")
                     if (s.connectorsEnabled) add("tools")
+                    if (s.connectorsEnabled && !s.confirmActions) add("auto")
                 }
                 if (chips.isNotEmpty()) {
                     Row(
@@ -1333,6 +1334,7 @@ private fun Composer(
                                 "style" -> OptionChip(s.style.label, Icons.Outlined.Style) { vm.updateSettings { it.copy(style = ResponseStyle.NORMAL) } }
                                 "think" -> OptionChip("Rápido", Icons.Outlined.Bolt) { vm.updateSettings { it.copy(thinking = true) } }
                                 "tools" -> OptionChip("Conectores", Icons.Outlined.Extension) { vm.updateSettings { it.copy(connectorsEnabled = false) } }
+                                "auto" -> OptionChip("Ações automáticas", Icons.Outlined.Bolt) { vm.updateSettings { it.copy(confirmActions = true) } }
                             }
                         }
                     }
@@ -1439,6 +1441,14 @@ private fun Composer(
                                         onClick = { vm.toggleConnector(c.id) },
                                     )
                                 }
+                            }
+                            if (s.connectorsEnabled) {
+                                DropdownMenuItem(
+                                    text = { Text("Aceitar ações automaticamente") },
+                                    leadingIcon = { Icon(Icons.Outlined.Bolt, null) },
+                                    trailingIcon = { Switch(checked = !s.confirmActions, onCheckedChange = null) },
+                                    onClick = { vm.updateSettings { it.copy(confirmActions = !it.confirmActions) } },
+                                )
                             }
                             DropdownMenuItem(
                                 text = { Text("Raciocínio alargado") },
