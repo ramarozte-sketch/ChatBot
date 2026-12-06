@@ -441,6 +441,33 @@ $modeloPrincipal = if ($okGrande) { $escolha.grande } else { $escolha.rapido }
 Ok "Modelo principal: $modeloPrincipal"
 
 # ---------------------------------------------------------------
+Titulo "Pastas de trabalho"
+# Em alguns Windows 11 recentes, uma pasta que seja uma juncao/ligacao (ponto de reanalise) devolve
+# "o caminho contem um ponto de montagem nao fidedigno" e nada la dentro pode ser escrito.
+foreach ($nomePasta in 'open-webui', 'conectores', 'IA-Local-registos', 'ComfyUI') {
+  $pp = Join-Path $HOME $nomePasta
+  if (Test-Path -LiteralPath $pp) {
+    $item = Get-Item -LiteralPath $pp -Force -ErrorAction SilentlyContinue
+    $ehLink = $false
+    if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $ehLink = $true }
+    $escreve = $true
+    try { $sonda = Join-Path $pp '.sonda.tmp'; [IO.File]::WriteAllText($sonda, 'x'); Remove-Item -LiteralPath $sonda -Force -ErrorAction SilentlyContinue } catch { $escreve = $false }
+    if ($ehLink -or -not $escreve) {
+      $alvo = ''
+      try { $alvo = "$($item.LinkType) -> $($item.Target)" } catch { }
+      Aviso "A pasta $pp nao e utilizavel ($alvo). Vou renomea-la e criar uma nova."
+      # rmdir remove so a ligacao, nunca o conteudo para onde aponta
+      if ($ehLink) { & cmd.exe /c rmdir "`"$pp`"" 2>$null }
+      if (Test-Path -LiteralPath $pp) {
+        try { Rename-Item -LiteralPath $pp -NewName ("$nomePasta-antiga-" + (Get-Date -Format 'yyyyMMddHHmmss')) -ErrorAction Stop } catch { Aviso "Nao consegui renomear ${pp}: $($_.Exception.Message)" }
+      }
+      New-Item -ItemType Directory -Force $pp | Out-Null
+      try { [IO.File]::WriteAllText((Join-Path $pp '.sonda.tmp'), 'x'); Remove-Item -LiteralPath (Join-Path $pp '.sonda.tmp') -Force -ErrorAction SilentlyContinue; Ok "Pasta $nomePasta recriada" }
+      catch { Falha "Nao consigo escrever em $pp ($($_.Exception.Message)). Apaga ou renomeia essa pasta no Explorador e volta a correr." }
+    }
+  }
+}
+
 Titulo "4/9  Python e Open WebUI"
 Instalar-Winget 'Python.Python.3.11' 'Python 3.11' | Out-Null
 Atualizar-Path
