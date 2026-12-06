@@ -530,7 +530,15 @@ if (-not (Test-Path $pyWeb)) {
 Write-Host "  A instalar/atualizar o Open WebUI (5 a 10 minutos)..."
 & $pyWeb -m pip install --upgrade pip | Out-Host
 $pipLog = Join-Path $env:TEMP 'pip-open-webui.log'
-& $pyWeb -m pip install --upgrade open-webui 2>&1 | Tee-Object -FilePath $pipLog | Out-Host
+# Repeticoes rapidas: se o Open WebUI ja esta instalado, nao volta a verificar tudo (a atualizacao faz-se em "Atualizar tudo")
+$jaInstalado = $false
+try { & $pyWeb -m pip show open-webui *> $null; $jaInstalado = ($LASTEXITCODE -eq 0) } catch { $jaInstalado = $false }
+if ($jaInstalado) {
+  Ok "Open WebUI ja instalado (para atualizar usa 'Atualizar tudo' na bandeja)"
+  $global:LASTEXITCODE = 0
+} else {
+  & $pyWeb -m pip install --upgrade open-webui 2>&1 | Tee-Object -FilePath $pipLog | Out-Host
+}
 if ($LASTEXITCODE -ne 0) {
   $fimPip = ''
   try { $fimPip = (Get-Content $pipLog -Tail 12 -ErrorAction Stop | ForEach-Object { "    $_" }) -join [Environment]::NewLine } catch { }
