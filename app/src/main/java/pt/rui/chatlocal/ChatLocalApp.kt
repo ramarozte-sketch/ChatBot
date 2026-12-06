@@ -50,6 +50,8 @@ class ChatLocalApp : Application() {
         /** Verdadeiro quando a app esta visivel no ecra. */
         @Volatile
         var inForeground: Boolean = false
+        /** Ja se decidiu bloquear neste processo? Rodar o ecra recria a Activity e nao deve voltar a pedir a impressao digital. */
+        @Volatile var lockDecided = false
 
         fun openAppIntent(ctx: Context): PendingIntent {
             val i = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)

@@ -32,7 +32,9 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
-        if (vm.ui.value.settings.lockApp) vm.setLocked(true)
+        // So bloqueia ao abrir a app (arranque novo ou processo novo); rodar o ecra recria a Activity e nao volta a bloquear
+        if (vm.ui.value.settings.lockApp && (savedInstanceState == null || !ChatLocalApp.lockDecided)) vm.setLocked(true)
+        ChatLocalApp.lockDecided = true
         var shared: String? = null
         if (savedInstanceState == null) shared = handleIntent(intent)
 
