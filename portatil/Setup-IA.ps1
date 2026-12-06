@@ -169,6 +169,56 @@ function Pasta-Escreve($pasta) {
 $pastaCentral = [string](Resp 'pasta' '')
 $pastaCentral = $pastaCentral.Trim()
 if (-not $pastaCentral) { try { $pastaCentral = ([IO.File]::ReadAllText((Join-Path $HOME 'IA-Local-pasta.txt'))).Trim() } catch { } }
+# ---------------------------------------------------------------
+# Estado ANTES de mexer em nada (usado por "Cancelar e reverter" no instalador grafico).
+# Se uma tentativa anterior nao chegou ao fim, mantem-se o retrato mais antigo (o estado original).
+$snapArq = Join-Path $HOME 'IA-Local-antes.json'
+$snapAnterior = $null
+if (Test-Path $snapArq) { try { $snapAnterior = Get-Content $snapArq -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $snapAnterior = $null } }
+if (-not $snapAnterior -or $snapAnterior.concluido) {
+  try {
+    $ollamaExeAntes = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
+    $modelosAntes = @(); $modelosConhecidos = $true
+    if (Test-Path $ollamaExeAntes) {
+      $api = $false
+      try { Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 3 | Out-Null; $api = $true } catch { }
+      if (-not $api) {
+        Start-Process $ollamaExeAntes -ArgumentList 'serve' -WindowStyle Hidden
+        for ($i = 0; $i -lt 20 -and -not $api; $i++) { Start-Sleep -Seconds 1; try { Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 2 | Out-Null; $api = $true } catch { } }
+      }
+      if ($api) { try { $modelosAntes = @((Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 10).models | ForEach-Object { $_.name }) } catch { $modelosConhecidos = $false } }
+      else { $modelosConhecidos = $false }
+    }
+    $nomesPastas = 'open-webui', 'ComfyUI', 'conectores', 'IA-Local-registos'
+    $dirsAntes = [ordered]@{}; $centralAntes = [ordered]@{}
+    foreach ($n in $nomesPastas) {
+      $dirsAntes[$n] = [bool](Test-Path -LiteralPath (Join-Path $HOME $n))
+      if ($pastaCentral) { $centralAntes[$n] = [bool](Test-Path -LiteralPath (Join-Path $pastaCentral $n)) }
+    }
+    $envAntes = [ordered]@{}
+    foreach ($v in 'OLLAMA_MODELS', 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_FLASH_ATTENTION', 'OLLAMA_KV_CACHE_TYPE', 'OLLAMA_KEEP_ALIVE') { $envAntes[$v] = [Environment]::GetEnvironmentVariable($v, 'User') }
+    $deskAntes = [Environment]::GetFolderPath('Desktop')
+    $snap = [ordered]@{
+      data = (Get-Date).ToString('s'); concluido = $false
+      pastaCentral = $pastaCentral
+      pastaCentralExistia = [bool]($pastaCentral -and (Test-Path -LiteralPath $pastaCentral))
+      pastaPaiExistia = [bool]($pastaCentral -and (Test-Path -LiteralPath (Split-Path $pastaCentral -Parent)))
+      ficheiroPastaExistia = [bool](Test-Path -LiteralPath (Join-Path $HOME 'IA-Local-pasta.txt'))
+      ollamaPresente = [bool](Test-Path $ollamaExeAntes)
+      pythonPresente = [bool](Test-Path (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'))
+      tailscalePresente = [bool](Test-Path (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'))
+      modelosConhecidos = $modelosConhecidos; modelos = $modelosAntes
+      dirs = $dirsAntes; central = $centralAntes; env = $envAntes
+      pastaAtalhosExistia = [bool](Test-Path -LiteralPath (Join-Path $deskAntes 'IA Local'))
+      arranqueExistia = [bool](Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Startup')) 'IA Local (arranque).lnk'))
+      tarefaExistia = [bool](Get-ScheduledTask -TaskName 'IA Local - copia semanal' -ErrorAction SilentlyContinue)
+      firewallExistia = [bool](Get-NetFirewallRule -DisplayName 'IA Local*' -ErrorAction SilentlyContinue)
+      copiasExistia = [bool](Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'IA-Local-copias'))
+    }
+    Escrever-Utf8 $snapArq ($snap | ConvertTo-Json -Depth 6)
+  } catch { Write-Host "  (nao consegui guardar o estado anterior: $($_.Exception.Message))" -ForegroundColor DarkGray }
+}
+
 if ($pastaCentral) {
   New-Item -ItemType Directory -Force $pastaCentral | Out-Null
   Escrever-Utf8 (Join-Path $HOME 'IA-Local-pasta.txt') $pastaCentral
@@ -1423,6 +1473,7 @@ else { Aviso "Ha $problemas problema(s). Espera 1-2 minutos (o arranque e lento 
 
 # ---------------------------------------------------------------
 Titulo "Concluido"
+try { $sn = Get-Content $snapArq -Raw -Encoding UTF8 | ConvertFrom-Json; $sn.concluido = $true; Escrever-Utf8 $snapArq ($sn | ConvertTo-Json -Depth 6) } catch { }
 & $ollama list | Out-Host
 Write-Host ""
 Write-Host "  1. No telemovel: instala a app Chat Local e o Tailscale (mesma conta)." -ForegroundColor White

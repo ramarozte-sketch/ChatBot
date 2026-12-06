@@ -11,6 +11,7 @@ trap {
 }
 $aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $setup = Join-Path $aqui 'Setup-IA.ps1'
+$reverter = Join-Path $aqui 'Reverter-IA.ps1'
 
 # ---------------------------------------------------------------- Maquina
 $ramDet = 16; $vramDet = 0; $gpuNome = 'Sem placa NVIDIA'
@@ -266,6 +267,7 @@ try { $dados = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -R
 
       <Grid Grid.Row="2" Margin="0,16,0,0">
         <Button x:Name="bVoltar" Content="Voltar" Style="{StaticResource Second}" HorizontalAlignment="Left"/>
+        <Button x:Name="bCancelar" Content="Cancelar e reverter" Style="{StaticResource Second}" HorizontalAlignment="Left" Visibility="Hidden"/>
         <Button x:Name="bSeguinte" Content="Seguinte" Style="{StaticResource Primary}" HorizontalAlignment="Right" MinWidth="150"/>
       </Grid>
     </Grid>
@@ -314,6 +316,7 @@ function Ir($i) {
   }
   (E 'titulo').Text = $titulos[$i][0]; (E 'subtitulo').Text = $titulos[$i][1]
   (E 'bVoltar').Visibility = if ($i -ge 1 -and $i -le 3) { 'Visible' } else { 'Hidden' }
+  (E 'bCancelar').Visibility = if ($i -eq 4) { 'Visible' } else { 'Hidden' }
   (E 'bSeguinte').Content = switch ($i) { 3 { 'Instalar' } 4 { 'A instalar…' } 5 { 'Fechar' } default { 'Seguinte' } }
   (E 'bSeguinte').IsEnabled = ($i -ne 4)
   if ($i -eq 2) { Atualizar-Modelos }
@@ -587,12 +590,22 @@ function Passo-Timer {
   Ler-Progresso
   $el = (Get-Date) - $script:inicio
   (E 'tempo').Text = "{0:00}:{1:00}:{2:00}" -f [int]$el.TotalHours, $el.Minutes, $el.Seconds
+  if ($script:revertendo -and $script:proc -and $script:proc.HasExited) {
+    $timer.Stop(); Ler-Progresso
+    (E 'etapaAtual').Text = 'Instalação revertida'
+    (E 'pbEtapa').IsIndeterminate = $false; (E 'pbEtapa').Value = 100
+    (E 'bCancelar').Visibility = 'Hidden'
+    (E 'bSeguinte').Content = 'Fechar'; (E 'bSeguinte').IsEnabled = $true; $script:pagina = 5
+    Log ''; Log 'Pronto: o que a instalação criou foi removido. Podes fechar e voltar a instalar quando quiseres.'
+    return
+  }
   if ($script:proc -and $script:proc.HasExited) {
     $timer.Stop(); Ler-Progresso
     if ($script:proc.ExitCode -eq 0) { Fim } else {
       (E 'etapaAtual').Text = 'A instalação parou com um erro'
       (E 'pbEtapa').IsIndeterminate = $false
       (E 'bSeguinte').Content = 'Fechar'; (E 'bSeguinte').IsEnabled = $true; $script:pagina = 5
+      (E 'bCancelar').Content = 'Reverter o que foi feito'
       Log ''; Log "Corre «Diagnostico IA Local» no ambiente de trabalho e envia o zip ao Claude."
     }
   }
@@ -664,6 +677,34 @@ function Fim {
 (E 'bChat').Add_Click({ Start-Process 'http://localhost:8080' })
 (E 'bPainel').Add_Click({ $p = Join-Path $HOME 'open-webui\Painel-IA.ps1'; if (Test-Path $p) { Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-STA', '-File', "`"$p`"" } })
 (E 'bLog').Add_Click({ Start-Process notepad.exe (Join-Path $HOME 'setup-ia.log') })
+
+# ---------------------------------------------------------------- Cancelar e reverter
+function Cancelar-Reverter {
+  $timer.Stop()
+  if ($script:proc -and -not $script:proc.HasExited) { try { & taskkill.exe /T /F /PID $script:proc.Id 2>&1 | Out-Null } catch { } }
+  if (-not (Test-Path $reverter)) { Log 'Falta o ficheiro Reverter-IA.ps1.'; return }
+  (E 'bCancelar').IsEnabled = $false; (E 'bSeguinte').IsEnabled = $false
+  (E 'etapaAtual').Text = 'A reverter o que foi instalado…'
+  (E 'etapaTexto').Text = ''
+  (E 'pbEtapa').IsIndeterminate = $true
+  Log ''; Log '▶ A reverter o que foi instalado (pode pedir permissão de administrador)'
+  $script:prog = Join-Path $env:TEMP ('ia-local-reverter-' + (Get-Date -Format 'yyyyMMddHHmmss') + '.txt')
+  [IO.File]::WriteAllText($script:prog, '')
+  $script:lidos = 0; $script:revertendo = $true; $script:inicio = Get-Date
+  $psi = New-Object Diagnostics.ProcessStartInfo
+  $ps64 = Join-Path $env:windir 'sysnative\WindowsPowerShell\v1.0\powershell.exe'
+  $psi.FileName = if (Test-Path $ps64) { $ps64 } else { Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\powershell.exe' }
+  $psi.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$reverter`" -Progresso `"$($script:prog)`""
+  $psi.UseShellExecute = $true
+  $psi.WindowStyle = 'Hidden'
+  $psi.WorkingDirectory = $aqui
+  $script:proc = [Diagnostics.Process]::Start($psi)
+  $timer.Start()
+}
+(E 'bCancelar').Add_Click({
+  $r = [Windows.MessageBox]::Show("Cancelar a instalação e reverter o que foi feito?`n`nVai parar a instalação e remover o que ela instalou (programas, modelos, pastas, atalhos e regras). O que já tinhas antes de instalar fica como estava.`n`nNão pode ser desfeito.", 'IA Local', 'YesNo', 'Warning')
+  if ($r -eq 'Yes') { Cancelar-Reverter }
+})
 
 # ---------------------------------------------------------------- Navegacao
 (E 'bVoltar').Add_Click({ if ($script:pagina -gt 0) { Ir ($script:pagina - 1) } })
