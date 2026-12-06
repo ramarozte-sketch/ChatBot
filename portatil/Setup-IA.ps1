@@ -150,16 +150,43 @@ function Descarregar($url, $destino) {
 # ---------------------------------------------------------------
 # Pasta central: o Open WebUI, o ComfyUI, os conectores e os registos ficam numa pasta escolhida.
 # Em %USERPROFILE% ficam so ligacoes (junções), por isso os programas funcionam como antes.
+# Juncoes criadas SEM elevacao ficam "nao fidedignas" em versoes recentes do Windows 11
+# (erro: o caminho contem um ponto de montagem nao fidedigno). Por isso sao criadas com elevacao.
+function Juncoes-Elevadas($pares) {
+  $cmds = @()
+  foreach ($par in $pares) {
+    $l = $par[0] -replace "'", "''"; $d = $par[1] -replace "'", "''"
+    $cmds += "New-Item -ItemType Directory -Force '$d' | Out-Null; if (Test-Path -LiteralPath '$l') { try { [IO.Directory]::Delete('$l') } catch { } }; if (-not (Test-Path -LiteralPath '$l')) { New-Item -ItemType Junction -Path '$l' -Target '$d' | Out-Null }"
+  }
+  try {
+    $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ($cmds -join '; ')
+    return ($p.ExitCode -eq 0)
+  } catch { return $false }
+}
+function Pasta-Escreve($pasta) {
+  try { $s = Join-Path $pasta '.sonda.tmp'; [IO.File]::WriteAllText($s, 'x'); Remove-Item -LiteralPath $s -Force -ErrorAction SilentlyContinue; return $true } catch { return $false }
+}
 $pastaCentral = [string](Resp 'pasta' '')
 $pastaCentral = $pastaCentral.Trim()
+if (-not $pastaCentral) { try { $pastaCentral = ([IO.File]::ReadAllText((Join-Path $HOME 'IA-Local-pasta.txt'))).Trim() } catch { } }
 if ($pastaCentral) {
   New-Item -ItemType Directory -Force $pastaCentral | Out-Null
   Escrever-Utf8 (Join-Path $HOME 'IA-Local-pasta.txt') $pastaCentral
+  $pares = @()
   foreach ($n in 'open-webui', 'ComfyUI', 'conectores', 'IA-Local-registos') {
     $dst = Join-Path $pastaCentral $n
     $lig = Join-Path $HOME $n
     New-Item -ItemType Directory -Force $dst | Out-Null
-    if (-not (Test-Path $lig)) { cmd /c "mklink /J `"$lig`" `"$dst`"" | Out-Null }
+    if (-not (Test-Path -LiteralPath $lig)) { $pares += ,@($lig, $dst) }
+    elseif (-not (Pasta-Escreve $lig)) { $pares += ,@($lig, $dst) }
+  }
+  if ($pares.Count -gt 0) {
+    Write-Host "  A ligar as pastas a $pastaCentral (o Windows vai pedir permissao de administrador)..."
+    [void](Juncoes-Elevadas $pares)
+    foreach ($par in $pares) {
+      if (Pasta-Escreve $par[0]) { Ok "Ligacao $($par[0]) -> $($par[1])" }
+      else { Falha "Nao consegui ligar $($par[0]) a $($par[1]). Aceita o pedido de administrador do Windows e volta a correr, ou escolhe 'Por defeito' na pasta central." }
+    }
   }
   $modelosOllama = Join-Path $pastaCentral 'ollama-modelos'
   New-Item -ItemType Directory -Force $modelosOllama | Out-Null
@@ -452,7 +479,13 @@ foreach ($nomePasta in 'open-webui', 'conectores', 'IA-Local-registos', 'ComfyUI
     if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $ehLink = $true }
     $escreve = $true
     try { $sonda = Join-Path $pp '.sonda.tmp'; [IO.File]::WriteAllText($sonda, 'x'); Remove-Item -LiteralPath $sonda -Force -ErrorAction SilentlyContinue } catch { $escreve = $false }
-    if ($ehLink -or -not $escreve) {
+    if (($ehLink -or -not $escreve) -and $pastaCentral) {
+      # O utilizador escolheu uma pasta central: nunca a abandonamos; religa-se com elevacao
+      [void](Juncoes-Elevadas @(,@($pp, (Join-Path $pastaCentral $nomePasta))))
+      if (Pasta-Escreve $pp) { Ok "Ligacao $nomePasta reposta para $pastaCentral" }
+      else { Falha "A pasta $pp (ligada a $pastaCentral) continua sem aceitar escrita. Aceita o pedido de administrador do Windows e volta a correr." }
+    }
+    elseif ($ehLink -or -not $escreve) {
       $alvo = ''
       try { $alvo = "$($item.LinkType) -> $($item.Target)" } catch { }
       Aviso "A pasta $pp nao e utilizavel ($alvo). Vou renomea-la e criar uma nova."
