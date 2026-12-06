@@ -452,7 +452,21 @@ if (-not $base -or -not (Test-Path $base)) { Falha "Python 3.11 nao encontrado d
 
 $webDir = Join-Path $HOME 'open-webui'
 $pyWeb = Join-Path $webDir 'Scripts\python.exe'
-if (-not (Test-Path $pyWeb)) { & $base -m venv $webDir | Out-Host }
+if (-not (Test-Path $pyWeb)) {
+  # venv partido de uma tentativa anterior: recomeca do zero
+  if (Test-Path $webDir) { try { Remove-Item $webDir -Recurse -Force -ErrorAction Stop } catch { } }
+  $saidaVenv = (& $base -m venv $webDir 2>&1 | Out-String)
+  Write-Host $saidaVenv
+  if (-not (Test-Path $pyWeb)) {
+    # Segunda tentativa com o lancador py
+    try { $saidaVenv += (& py -3.11 -m venv $webDir 2>&1 | Out-String) } catch { $saidaVenv += $_.Exception.Message }
+  }
+  if (-not (Test-Path $pyWeb)) {
+    $verBase = ''
+    try { $verBase = (& $base --version 2>&1 | Out-String).Trim() } catch { $verBase = $_.Exception.Message }
+    Falha ("Nao foi possivel criar o ambiente Python do Open WebUI." + [Environment]::NewLine + "    Python usado: $base ($verBase)" + [Environment]::NewLine + "    Pasta: $webDir" + [Environment]::NewLine + "    " + ($saidaVenv.Trim() -replace "`r?`n", ([Environment]::NewLine + "    ")))
+  }
+}
 Write-Host "  A instalar/atualizar o Open WebUI (5 a 10 minutos)..."
 & $pyWeb -m pip install --upgrade pip | Out-Host
 $pipLog = Join-Path $env:TEMP 'pip-open-webui.log'
