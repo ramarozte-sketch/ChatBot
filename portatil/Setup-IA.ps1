@@ -455,8 +455,15 @@ $pyWeb = Join-Path $webDir 'Scripts\python.exe'
 if (-not (Test-Path $pyWeb)) { & $base -m venv $webDir | Out-Host }
 Write-Host "  A instalar/atualizar o Open WebUI (5 a 10 minutos)..."
 & $pyWeb -m pip install --upgrade pip | Out-Host
-& $pyWeb -m pip install --upgrade open-webui | Out-Host
-if ($LASTEXITCODE -ne 0) { Falha "Falhou a instalacao do Open WebUI. Ve o registo em $log" }
+$pipLog = Join-Path $env:TEMP 'pip-open-webui.log'
+& $pyWeb -m pip install --upgrade open-webui 2>&1 | Tee-Object -FilePath $pipLog | Out-Host
+if ($LASTEXITCODE -ne 0) {
+  $fimPip = ''
+  try { $fimPip = (Get-Content $pipLog -Tail 12 -ErrorAction Stop | ForEach-Object { "    $_" }) -join [Environment]::NewLine } catch { }
+  $pyVer = ''
+  try { $pyVer = (& $pyWeb --version 2>&1 | Out-String).Trim() } catch { }
+  Falha ("Falhou a instalacao do Open WebUI ($pyVer). Ultimas linhas do pip:" + [Environment]::NewLine + $fimPip + [Environment]::NewLine + "Registo completo em $log")
+}
 New-Item -ItemType Directory -Force (Join-Path $webDir 'data') | Out-Null
 Ok "Open WebUI instalado"
 
