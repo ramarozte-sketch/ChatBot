@@ -1892,12 +1892,13 @@ class ChatViewModel(private val app: Application) {
 
     private suspend fun localCheckpoint(comfy: String): String {
         val s = _ui.value.settings
-        if (s.imageCheckpoint.isNotBlank()) return s.imageCheckpoint
         val list = try {
             imageApi.checkpoints(comfy)
         } catch (e: IOException) {
             throw IOException("Não consegui ligar ao ComfyUI em $comfy. Confirma que o \"IA Local\" está a correr no portátil.")
         }
+        // O modelo guardado nas definições só vale se este portátil o tiver (senão o ComfyUI recusa com 400)
+        list.firstOrNull { it.equals(s.imageCheckpoint.trim(), true) }?.let { return it }
         return list.firstOrNull { it.contains("dreamshaper", true) } ?: list.firstOrNull()
             ?: throw IOException("O ComfyUI não tem nenhum modelo de imagem instalado")
     }
