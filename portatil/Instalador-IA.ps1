@@ -379,6 +379,15 @@ foreach ($k in $func.Keys) {
 }
 # Pasta central (opcional): Open WebUI, ComfyUI, conectores e registos ficam todos nesta pasta
 $script:pastaCentral = ''
+# Reinstalacao/atualizacao: propoe a pasta central que ja esta em uso (IA-Local-pasta.txt, ou para onde aponta a ligacao open-webui)
+try {
+  $pf = Join-Path $HOME 'IA-Local-pasta.txt'
+  if (Test-Path -LiteralPath $pf) { $script:pastaCentral = ([IO.File]::ReadAllText($pf)).Trim() }
+  if (-not $script:pastaCentral) {
+    $it = Get-Item -LiteralPath (Join-Path $HOME 'open-webui') -Force -ErrorAction SilentlyContinue
+    if ($it -and ($it.Attributes -band [IO.FileAttributes]::ReparsePoint) -and $it.Target) { $script:pastaCentral = Split-Path -Parent ([string]($it.Target | Select-Object -First 1)) }
+  }
+} catch { }
 $bPasta = New-Object System.Windows.Controls.Border
 $bPasta.Style = $win.FindResource('Card')
 $spPasta = New-Object System.Windows.Controls.StackPanel
@@ -390,7 +399,7 @@ $tbPastaInfo.Text = 'Por defeito tudo fica na tua pasta de utilizador. Escolhe u
 $tbPastaInfo.Style = $win.FindResource('Mut')
 $tbPastaInfo.TextWrapping = 'Wrap'
 $tbPastaAtual = New-Object System.Windows.Controls.TextBlock
-$tbPastaAtual.Text = 'Por defeito (pasta do utilizador)'
+$tbPastaAtual.Text = if ($script:pastaCentral) { $script:pastaCentral } else { 'Por defeito (pasta do utilizador)' }
 $tbPastaAtual.Margin = '0,6,0,6'
 $spBotoes = New-Object System.Windows.Controls.StackPanel
 $spBotoes.Orientation = 'Horizontal'
