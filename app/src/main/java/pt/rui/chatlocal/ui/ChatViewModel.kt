@@ -422,7 +422,15 @@ class ChatViewModel(private val app: Application) {
 
     private suspend fun callConnectorTool(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
         val c = _ui.value.connectors.firstOrNull { it.id == tool.connectorId } ?: return "Conector removido" to false
-        val url = connectorUrl(c) ?: return "Sem endereço para ${c.name}" to false
+        var url = connectorUrl(c) ?: return "Sem endereço para ${c.name}" to false
+        if (c.builtIn) {
+            // O portatil guarda os ficheiros criados pela IA numa pasta por conversa
+            val st = _ui.value
+            val conv = st.current?.takeIf { it.id == st.genConvId } ?: st.bg
+            if (conv != null) {
+                url += (if ('?' in url) "&" else "?") + "conversa=${conv.id}&titulo=" + java.net.URLEncoder.encode(conv.title.take(60), "UTF-8")
+            }
+        }
         return mcpFor(url).callTool(url, authFor(c), tool.callName, args)
     }
 
@@ -1234,6 +1242,23 @@ class ChatViewModel(private val app: Application) {
     suspend fun laptopAction(action: String, service: String = ""): Result<String> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.action(base, key, action, service)
+    }
+
+    suspend fun laptopFiles(): Result<org.json.JSONArray> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.files(base, key)
+    }
+
+    suspend fun laptopFileText(folder: String, name: String): Result<String> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.fileText(base, key, folder, name)
+    }
+
+    /** Endereco para abrir o ficheiro no navegador (as paginas HTML correm isoladas). */
+    suspend fun laptopFileUrl(folder: String, name: String, download: Boolean): String? {
+        val (base, key) = laptopTarget() ?: return null
+        val enc = { t: String -> java.net.URLEncoder.encode(t, "UTF-8") }
+        return "$base/estado/ficheiro?k=${enc(key)}&c=${enc(folder)}&n=${enc(name)}" + if (download) "&dl=1" else ""
     }
 
     suspend fun laptopModels(): Result<JSONObject> = safely {

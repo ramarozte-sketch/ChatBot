@@ -137,6 +137,8 @@ private fun ChatScreen(
     val snack = remember { SnackbarHostState() }
     var input by rememberSaveable { mutableStateOf(sharedText.orEmpty()) }
 
+    var filesDialog by remember { mutableStateOf(false) }
+    if (filesDialog) st.current?.let { FilesDialog(vm, it.id) { filesDialog = false } }
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
     var projectEdit by remember { mutableStateOf<Project?>(null) }
@@ -230,6 +232,7 @@ private fun ChatScreen(
                         },
                         onRename = { st.current?.let { c -> renameTarget = c } },
                         onDelete = { st.current?.let { deleteTarget = it } },
+                        onFiles = { filesDialog = true },
                     )
                 },
                 bottomBar = {
@@ -356,6 +359,7 @@ private fun TopBar(
     onExport: () -> Unit,
     onRename: () -> Unit,
     onDelete: () -> Unit,
+    onFiles: () -> Unit,
 ) {
     var modelsOpen by remember { mutableStateOf(false) }
     var moreOpen by remember { mutableStateOf(false) }
@@ -435,6 +439,8 @@ private fun TopBar(
                     DropdownMenu(expanded = moreOpen, onDismissRequest = { moreOpen = false }) {
                         DropdownMenuItem(text = { Text("Partilhar conversa") }, leadingIcon = { Icon(Icons.Outlined.Share, null) },
                             onClick = { moreOpen = false; onShare() })
+                        DropdownMenuItem(text = { Text("Ficheiros da conversa") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
+                            onClick = { moreOpen = false; onFiles() })
                         DropdownMenuItem(text = { Text("Exportar (.md)") }, leadingIcon = { Icon(Icons.Outlined.FileDownload, null) },
                             onClick = { moreOpen = false; onExport() })
                         if (st.current?.temporary != true) {

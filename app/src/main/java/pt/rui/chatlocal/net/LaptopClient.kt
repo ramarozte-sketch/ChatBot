@@ -3,6 +3,7 @@ package pt.rui.chatlocal.net
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
@@ -56,6 +57,26 @@ class LaptopClient {
             val t = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException(runCatching { JSONObject(t).optString("error") }.getOrNull().orEmpty().ifBlank { "O portátil respondeu ${r.code}" })
             JSONObject(t).optString("resultado")
+        }
+    }
+
+    /** Ficheiros que a IA criou no portatil, agrupados por conversa. */
+    suspend fun files(base: String, key: String): org.json.JSONArray = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$base/estado/ficheiros").header("Authorization", "Bearer $key").get().build()
+        http.newCall(req).execute().use { r ->
+            if (r.code == 404) throw IOException("O servidor de conectores ainda não tem os ficheiros: corre o instalador novo uma vez no portátil")
+            if (!r.isSuccessful) throw IOException("O portátil respondeu ${r.code}")
+            org.json.JSONArray(r.body?.string().orEmpty())
+        }
+    }
+
+    suspend fun fileText(base: String, key: String, folder: String, name: String): String = withContext(Dispatchers.IO) {
+        val u = "$base/estado/ficheiro".toHttpUrl().newBuilder().addQueryParameter("c", folder).addQueryParameter("n", name).build()
+        val req = Request.Builder().url(u).header("Authorization", "Bearer $key").get().build()
+        http.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("O portátil respondeu ${r.code}")
+            val b = r.body?.bytes() ?: ByteArray(0)
+            if (b.size > 400_000) "(ficheiro grande: abre-o no navegador)" else String(b, Charsets.UTF_8)
         }
     }
 

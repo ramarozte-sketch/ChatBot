@@ -49,6 +49,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var updTick by remember { mutableStateOf(0) }
     var modelsInfo by remember { mutableStateOf<JSONObject?>(null) }
     var showModels by remember { mutableStateOf(false) }
+    var showFiles by remember { mutableStateOf(false) }
 
     suspend fun load() {
         loading = true
@@ -177,6 +178,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             }
 
             UpdateCard(upd, updError, onInstall = { confirmUpdate = true })
+            OutlinedButton(onClick = { showFiles = true }, modifier = Modifier.fillMaxWidth()) { Text("Ficheiros criados pela IA (por conversa)") }
             OutlinedButton(
                 onClick = {
                     msg = "A ler os modelos do portátil…"
@@ -229,6 +231,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     }
 
     if (showLogs) LogsDialog(vm, onClose = { showLogs = false })
+    if (showFiles) FilesDialog(vm, null) { showFiles = false }
     if (showModels) modelsInfo?.let { info ->
         ModelsDialog(
             info,

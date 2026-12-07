@@ -1014,6 +1014,8 @@ set USER_PERMISSIONS_FEATURES_API_KEYS=True
 set CORS_ALLOW_ORIGIN=*
 set DATA_DIR=%USERPROFILE%\open-webui\data
 set DEFAULT_MODELS=$modeloPrincipal
+rem Envia o id da conversa aos conectores (ficheiros criados pela IA ficam numa pasta por conversa)
+set ENABLE_FORWARD_USER_INFO_HEADERS=True
 "@
 $launcherWeb = Novo-ServicoCmd 'openwebui' 'Open WebUI (chat)' '%USERPROFILE%\open-webui' '"%USERPROFILE%\open-webui\Scripts\open-webui.exe" serve --host 0.0.0.0 --port 8080' $ambWeb
 $launcherComfy = $null; $launcherCon = $null

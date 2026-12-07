@@ -81,6 +81,7 @@ mcp = FastMCP(
 # confirmacao e nao e afetada. Muda em config.json: "aceitar_acoes_web": "manual" ou "auto".
 # ----------------------------------------------------------------------
 import functools
+import re as _re
 
 _pendentes: dict = {}
 _ESPERA_MIN_S = 6      # uma repeticao imediata do modelo nao conta como autorizacao do utilizador
@@ -644,6 +645,101 @@ def pc_escrever(caminho: str, conteudo: str) -> str:
 
 
 # ======================================================================
+# Ficheiros criados pela IA: ficam no portatil, numa pasta por conversa (IA-Local-ficheiros), e vem-se
+# na aba "Ficheiros" da app e do painel do portatil. So escreve aqui dentro; nunca fora desta pasta.
+# ======================================================================
+FICHEIROS_DIR = Path.home() / "IA-Local-ficheiros"
+_EXT_PROIBIDAS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".scr", ".msi", ".com", ".lnk", ".reg", ".jar", ".sh"}
+_FICH_MAX = 5_000_000
+
+
+def _slug(t: str, n: int = 40) -> str:
+    return (_re.sub(r"[^A-Za-z0-9._-]+", "-", t).strip("-._") or "x")[:n]
+
+
+def _contexto_conversa() -> tuple[str, str, str]:
+    """(pasta, titulo, origem) da conversa que chamou a ferramenta (a app manda ?conversa=&titulo=; o Open WebUI manda um cabecalho)."""
+    try:
+        req = mcp.get_context().request_context.request
+        q = req.query_params if req is not None else {}
+        h = req.headers if req is not None else {}
+    except Exception:
+        q, h = {}, {}
+    cid = q.get("conversa") or ""
+    if cid:
+        return "telemovel-" + _slug(cid), (q.get("titulo") or "")[:80], "telemovel"
+    web = h.get("x-openwebui-chat-id") or ""
+    if web:
+        return "web-" + _slug(web), "", "web"
+    return "geral-" + time.strftime("%Y-%m-%d"), "Sem conversa identificada", "geral"
+
+
+def _nome_ficheiro(nome: str) -> str:
+    n = _slug(Path(str(nome).replace("\\", "/")).name, 120)
+    if "." not in n:
+        n += ".txt"
+    if Path(n).suffix.lower() in _EXT_PROIBIDAS:
+        raise RuntimeError(f"Nao crio ficheiros {Path(n).suffix} (executaveis); usa .txt, .html, .py, .md, .json, .csv, etc.")
+    return n
+
+
+@mcp.tool(title="Ficheiros: criar", annotations=READ)  # so escreve na pasta IA-Local-ficheiros (nao destrutivo), por isso nao pede confirmacao
+def ficheiros_criar(nome: str, conteudo: str) -> str:
+    """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
+    n = _nome_ficheiro(nome)
+    b = conteudo.encode("utf-8")
+    if len(b) > _FICH_MAX:
+        raise RuntimeError("Ficheiro demasiado grande (mais de 5 MB)")
+    pasta, titulo, origem = _contexto_conversa()
+    d = FICHEIROS_DIR / pasta
+    d.mkdir(parents=True, exist_ok=True)
+    meta = d / "_conversa.json"
+    if titulo or not meta.exists():
+        meta.write_text(json.dumps({"titulo": titulo, "origem": origem}, ensure_ascii=False), encoding="utf-8")
+    f = d / n
+    if f.exists():
+        f.with_name(f.name + ".anterior").write_bytes(f.read_bytes())
+    f.write_bytes(b)
+    return f"Ficheiro criado: {n} ({len(b)} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}."
+
+
+@mcp.tool(title="Ficheiros: listar", annotations=READ)
+def ficheiros_listar() -> str:
+    """Lista os ficheiros que ja foram criados nesta conversa."""
+    pasta, _t, _o = _contexto_conversa()
+    d = FICHEIROS_DIR / pasta
+    fs = [f for f in sorted(d.iterdir()) if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")] if d.is_dir() else []
+    return "\n".join(f"{f.name} ({f.stat().st_size} bytes)" for f in fs) or "Ainda nao ha ficheiros nesta conversa."
+
+
+def ficheiros_agrupados() -> list:
+    grupos = []
+    if not FICHEIROS_DIR.is_dir():
+        return grupos
+    for d in sorted(FICHEIROS_DIR.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True):
+        if not d.is_dir():
+            continue
+        try:
+            meta = json.loads((d / "_conversa.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            meta = {}
+        fs = [{"nome": f.name, "tamanho": f.stat().st_size, "mtime": int(f.stat().st_mtime)}
+              for f in sorted(d.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
+              if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")]
+        if fs:
+            grupos.append({"pasta": d.name, "titulo": meta.get("titulo") or d.name, "origem": meta.get("origem", ""), "ficheiros": fs})
+    return grupos
+
+
+def ficheiro_caminho(pasta: str, nome: str) -> Path:
+    p = (FICHEIROS_DIR / pasta / nome).resolve()
+    if FICHEIROS_DIR.resolve() not in p.parents or not p.is_file() or p.name.startswith("_"):
+        raise FileNotFoundError("Ficheiro nao encontrado")
+    return p
+
+
+
+# ======================================================================
 # Executar codigo no portatil (com confirmacao na app)
 # ======================================================================
 def _run(cmd: list, cwd: Path, timeout: int) -> str:
@@ -876,8 +972,7 @@ def _versao_instalada() -> str:
 def _versao_nova(forcar: bool = False) -> str:
     if not forcar and _atu_cache["v"] and time.time() - _atu_cache["t"] < 600:
         return _atu_cache["v"]
-    import re as _re
-    r = httpx.get(f"https://api.github.com/repos/{_REPO_INSTALADOR}/releases/tags/instalador",
+        r = httpx.get(f"https://api.github.com/repos/{_REPO_INSTALADOR}/releases/tags/instalador",
                   headers={"Accept": "application/vnd.github+json"}, timeout=15)
     r.raise_for_status()
     m = _re.search(r"Vers[aã]o\s+(\d+\.\d+)", r.json().get("body") or "")
@@ -1228,6 +1323,7 @@ h1{font-size:22px}.c{background:var(--card);border-radius:14px;padding:14px 16px
 .d{width:10px;height:10px;border-radius:50%}.m{color:var(--mut);font-size:14px}button{font:inherit;border:0;border-radius:10px;padding:8px 12px;background:var(--acc);color:#fff;cursor:pointer}
 button.s{background:transparent;color:var(--acc);border:1px solid var(--acc);padding:4px 10px;font-size:14px;margin-left:auto}#msg{min-height:20px}
 </style></head><body><main><h1>Estado do portátil</h1><div id="msg" class="m"></div><div id="e" class="c">A carregar…</div>
+<h2 style="font-size:18px">Ficheiros por conversa</h2><div id="f" class="c m">A carregar…</div>
 <div class="c r"><button onclick="act('gpu')">Libertar a placa gráfica</button><button onclick="if(confirm('Pôr o portátil a dormir?'))act('dormir')">Pôr a dormir</button></div></main>
 <script>
 const k=new URLSearchParams(location.search).get('k')||'';const base=location.pathname.replace(/\/$/,'');
@@ -1238,7 +1334,11 @@ h+=`<div class="m">Modelos carregados: ${(j.modelos_carregados||[]).join(', ')||
 if(j['cpu_%']!=null)h+=`<div class="m">CPU ${j['cpu_%']}% · RAM ${j.ram_gb}/${j.ram_total_gb} GB${j['bateria_%']!=null?` · bateria ${j['bateria_%']}%${j.a_corrente?' (à corrente)':''}`:''} · ligado há ${j.ligado_ha_h} h</div>`;
 h+=`<div class="m">Endereço público (Funnel): ${j.funnel?'ativo':'desligado'}</div>`;document.getElementById('e').innerHTML=h}catch(e){document.getElementById('e').textContent='Sem ligação ('+e.message+')'}}
 async function act(a,s){document.getElementById('msg').textContent='…';try{const r=await fetch(base+'/acao?k='+encodeURIComponent(k)+'&a='+a+'&s='+(s||''),{method:'POST'});const j=await r.json();document.getElementById('msg').textContent=j.resultado||j.error}catch(e){document.getElementById('msg').textContent=e.message}setTimeout(load,4000)}
-load();setInterval(load,15000);
+async function ficheiros(){try{const r=await fetch(base+'/ficheiros?k='+encodeURIComponent(k));const g=await r.json();const e=document.getElementById('f');
+if(!g.length){e.textContent='Ainda não há ficheiros. Pede à IA para criar um (ex.: "cria o ficheiro snake.html").';return}
+e.innerHTML=g.map(x=>`<div style="margin:8px 0"><b>${esc(x.titulo)}</b> <span class="m">(${x.origem||'—'})</span>`+x.ficheiros.map(f=>{const u=base+'/ficheiro?k='+encodeURIComponent(k)+'&c='+encodeURIComponent(x.pasta)+'&n='+encodeURIComponent(f.nome);return `<div class="r"><a href="${u}" target="_blank" rel="noopener">${esc(f.nome)}</a><span class="m">${(f.tamanho/1024).toFixed(1)} KB</span><a class="m" style="margin-left:auto" href="${u}&dl=1">Descarregar</a></div>`}).join('')+'</div>').join('')}catch(e){document.getElementById('f').textContent='Sem ligação'}}
+function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
+load();ficheiros();setInterval(load,15000);setInterval(ficheiros,20000);
 </script></body></html>"""
 
 
@@ -1604,6 +1704,27 @@ class ChaveDeAcesso:
                 await self._resp(send, 200, json.dumps({"resultado": res}, ensure_ascii=False).encode())
             except Exception as e:
                 await self._resp(send, 500, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/ficheiros") and scope.get("method") == "GET":
+            await self._resp(send, 200, json.dumps(await asyncio.to_thread(ficheiros_agrupados), ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/ficheiro") and scope.get("method") == "GET":
+            try:
+                f = ficheiro_caminho((query.get("c") or [""])[0], (query.get("n") or [""])[0])
+            except Exception:
+                await self._resp(send, 404, b'{"error":"nao encontrado"}')
+                return
+            import mimetypes
+            tipo = (mimetypes.guess_type(f.name)[0] or "text/plain")
+            if tipo.startswith("text/") or tipo in ("application/json", "application/javascript", "application/xml"):
+                tipo += "; charset=utf-8"
+            cab = [(b"content-type", tipo.encode()), (b"x-content-type-options", b"nosniff"),
+                   # paginas HTML correm isoladas (sem acesso a chave, cookies ou ao portatil)
+                   (b"content-security-policy", b"sandbox allow-scripts allow-pointer-lock allow-modals")] + CORS
+            if (query.get("dl") or [""])[0] == "1":
+                cab.append((b"content-disposition", f'attachment; filename="{f.name}"'.encode()))
+            await send({"type": "http.response.start", "status": 200, "headers": cab})
+            await send({"type": "http.response.body", "body": f.read_bytes()})
             return
         if path.rstrip("/").endswith("/estado/json"):
             info = await asyncio.to_thread(estado_portatil)
