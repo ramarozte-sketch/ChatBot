@@ -457,7 +457,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             SwitchRow("Notificação quando acabar", "Avisa quando uma resposta ou imagem fica pronta com a app em segundo plano.", s.notifications) { s = s.copy(notifications = it) }
             SwitchRow(
                 "Sincronizar com o portátil",
-                "As conversas do telemóvel também aparecem no Open WebUI do portátil. No menu lateral podes abrir as do portátil.",
+                "As conversas do telemóvel aparecem no chat web do portátil (na mesma conta do Open WebUI) e as de lá podem ser abertas no menu lateral. As antigas são enviadas quando houver ligação.",
                 s.syncOpenWebUI,
             ) { s = s.copy(syncOpenWebUI = it) }
 

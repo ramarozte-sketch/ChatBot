@@ -20,6 +20,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -160,6 +161,7 @@ class ChatViewModel(private val app: Application) {
     init {
         val s = store.loadSettings()
         speaker.rate = s.speechRate
+        viewModelScope.launch { delay(4000); syncPending() }
         _ui.value = UiState(
             settings = s,
             conversations = store.loadConversations(),
@@ -278,6 +280,7 @@ class ChatViewModel(private val app: Application) {
         runCatching { api.listModels(Endpoint.cloud(s)) }
 
     fun saveSettings(s: Settings) {
+        if (s.syncOpenWebUI && !_ui.value.settings.syncOpenWebUI) viewModelScope.launch { delay(500); syncPending() }
         if (s.serviceAlerts != _ui.value.settings.serviceAlerts) runCatching { pt.rui.chatlocal.ServiceAlertWorker.schedule(app, s.serviceAlerts) }
         store.saveSettings(s)
         speaker.rate = s.speechRate
@@ -776,6 +779,29 @@ class ChatViewModel(private val app: Application) {
             .put("history", JSONObject().put("messages", hist).put("currentId", parent ?: JSONObject.NULL))
             .put("tags", JSONArray())
             .put("timestamp", c.updatedAt)
+    }
+
+    /** Envia para o portatil as conversas que ainda la nao estao (feitas antes de ligar a sincronizacao ou sem rede). */
+    fun syncPending() {
+        val s = _ui.value.settings
+        if (!s.syncOpenWebUI || !canSync()) return
+        val pend = _ui.value.conversations.filter { it.remoteId == null && !it.temporary && it.messages.isNotEmpty() }
+        if (pend.isEmpty()) return
+        viewModelScope.launch {
+            try {
+                if (activeBase.isBlank()) resolveLocal()
+                for (c in pend) {
+                    val id = api.saveRemoteChat(localEndpoint(), null, toOpenWebUI(c))
+                    val latest = store.loadConversations().firstOrNull { it.id == c.id } ?: c
+                    store.saveConversation(latest.copy(remoteId = id))
+                }
+                _ui.update { it.copy(conversations = store.loadConversations()) }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // sem rede: tenta outra vez na proxima abertura da app
+            }
+        }
     }
 
     private fun pushRemote(c: Conversation) {

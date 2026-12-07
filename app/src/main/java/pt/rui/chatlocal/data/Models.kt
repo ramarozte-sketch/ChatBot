@@ -214,7 +214,7 @@ data class Settings(
     val autoTitles: Boolean = true,
     val followups: Boolean = true,
     val notifications: Boolean = true,
-    val syncOpenWebUI: Boolean = false,
+    val syncOpenWebUI: Boolean = true,
     // Modelo de reforco na nuvem (API compativel com OpenAI)
     val cloudUrl: String = "",
     val cloudKey: String = "",

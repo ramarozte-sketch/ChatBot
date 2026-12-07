@@ -34,7 +34,8 @@ class Store(context: Context) {
         autoTitles = prefs.getBoolean("autoTitles", true),
         followups = prefs.getBoolean("followups", true),
         notifications = prefs.getBoolean("notifications", true),
-        syncOpenWebUI = prefs.getBoolean("syncOpenWebUI", false),
+        // Passou a vir ligada por defeito: quem a tinha desligada sem nunca a ter escolhido passa a ter ligada (uma vez)
+        syncOpenWebUI = if (!prefs.getBoolean("syncPadrao2", false)) { prefs.edit().putBoolean("syncPadrao2", true).putBoolean("syncOpenWebUI", true).apply(); true } else prefs.getBoolean("syncOpenWebUI", true),
         cloudUrl = str("cloudUrl"),
         cloudKey = str("cloudKey"),
         cloudModel = str("cloudModel"),
