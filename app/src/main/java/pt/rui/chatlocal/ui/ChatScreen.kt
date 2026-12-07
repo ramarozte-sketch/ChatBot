@@ -233,6 +233,16 @@ private fun ChatScreen(
                     )
                 },
                 bottomBar = {
+                  Column(Modifier.navigationBarsPadding().imePadding()) {
+                    if (st.streamingElsewhere) {
+                        Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+                            Row(Modifier.padding(horizontal = 16.dp, vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text("A gerar resposta noutra conversa…", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                TextButton(onClick = { st.genConvId?.let(vm::openChat) }) { Text("Ver") }
+                                TextButton(onClick = vm::stop) { Text("Parar") }
+                            }
+                        }
+                    }
                     Composer(
                         vm = vm,
                         st = st,
@@ -242,10 +252,9 @@ private fun ChatScreen(
                         onVoiceMode = { startVoiceMode() },
                         onGitHub = { githubDialog = true },
                         onImage = { vm.setImagePrompt(input); openImages() },
-                        modifier = Modifier
-                            .navigationBarsPadding()
-                            .imePadding(),
+                        modifier = Modifier,
                     )
+                  }
                 },
             ) { pad ->
                 Box(Modifier.padding(pad).fillMaxSize()) {
@@ -782,7 +791,7 @@ private fun MessageList(
 ) {
     val list = rememberLazyListState()
     val scope = rememberCoroutineScope()
-    val streaming = st.streaming
+    val streaming = st.streamingHere
     val last = conv.messages.lastOrNull()
     val lastLen = (last?.content?.length ?: 0) + (last?.thinking?.length ?: 0)
 

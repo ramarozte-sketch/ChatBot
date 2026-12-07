@@ -96,6 +96,10 @@ data class UiState(
     val selectedModel: String = "",
     val settings: Settings = Settings(),
     val streaming: Boolean = false,
+    /** Conversa a que pertence a resposta em curso (pode nao ser a que esta no ecra). */
+    val genConvId: String? = null,
+    /** Copia da conversa em geracao enquanto o utilizador esta noutra conversa. */
+    val bg: Conversation? = null,
     val status: String? = null,
     val attachments: List<Attachment> = emptyList(),
     val addingAttachment: Boolean = false,
@@ -127,6 +131,10 @@ data class UiState(
 ) {
     val activeProject: Project?
         get() = (current?.projectId ?: pendingProjectId)?.let { id -> projects.firstOrNull { it.id == id } }
+    /** A resposta em curso e da conversa que esta no ecra. */
+    val streamingHere: Boolean get() = streaming && current != null && current.id == genConvId
+    /** A gerar noutra conversa (nao a do ecra). */
+    val streamingElsewhere: Boolean get() = streaming && !streamingHere
 }
 
 /**
@@ -582,9 +590,12 @@ class ChatViewModel(private val app: Application) {
     }
 
     // ---------------- Conversas ----------------
+    /** Ao sair de uma conversa que esta a gerar, guarda-a em memoria: a resposta continua em segundo plano. */
+    private fun stash(st: UiState): Conversation? =
+        if (st.streaming && st.current != null && st.current.id == st.genConvId) st.current else st.bg
+
     fun newChat(projectId: String? = null) {
-        if (_ui.value.streaming) stop()
-        _ui.update { it.copy(current = null, pendingProjectId = projectId, attachments = emptyList(), temporary = false) }
+        _ui.update { it.copy(bg = stash(it), current = null, pendingProjectId = projectId, attachments = emptyList(), temporary = false) }
     }
 
     fun toggleTemporary() {
@@ -593,10 +604,11 @@ class ChatViewModel(private val app: Application) {
     }
 
     fun openChat(id: String) {
-        if (_ui.value.streaming) stop()
-        val c = _ui.value.conversations.firstOrNull { it.id == id } ?: return
         _ui.update { st ->
+            val c = (if (st.streaming && id == st.genConvId) (st.current?.takeIf { it.id == id } ?: st.bg) else null)
+                ?: st.conversations.firstOrNull { it.id == id } ?: return@update st
             st.copy(
+                bg = if (c.id == st.genConvId) null else stash(st),
                 current = c,
                 pendingProjectId = null,
                 attachments = emptyList(),
@@ -608,6 +620,7 @@ class ChatViewModel(private val app: Application) {
     }
 
     fun deleteChat(id: String) {
+        if (_ui.value.streaming && _ui.value.genConvId == id) stop()
         store.deleteConversation(id)
         _ui.update { st ->
             st.copy(
@@ -713,7 +726,7 @@ class ChatViewModel(private val app: Application) {
                     )
                 store.saveConversation(conv)
                 _ui.update { st ->
-                    st.copy(conversations = store.loadConversations(), current = conv, pendingProjectId = null, temporary = false)
+                    st.copy(conversations = store.loadConversations(), bg = stash(st), current = conv, pendingProjectId = null, temporary = false)
                 }
             } catch (e: Exception) {
                 toast("Não foi possível abrir a conversa: ${e.message}")
@@ -1114,7 +1127,10 @@ class ChatViewModel(private val app: Application) {
     // ---------------- Enviar / receber ----------------
     fun send(text: String): Boolean {
         val st = _ui.value
-        if (st.streaming) return false
+        if (st.streaming) {
+            if (st.streamingElsewhere) toast("Ainda há uma resposta a ser gerada noutra conversa. Espera que acabe ou pára-a.")
+            return false
+        }
         if (text.isBlank() && st.attachments.isEmpty()) return false
         if (!st.settings.isConfigured && !st.settings.hasCloud) {
             toast("Configura o endereço do servidor nas Definições"); return false
@@ -1154,7 +1170,7 @@ class ChatViewModel(private val app: Application) {
     // ---------------- Comandos rapidos (sem modelo) ----------------
     private fun runQuick(conv: Conversation, action: QuickAction) {
         val assistant = Message(role = "assistant", content = "", model = "Comando rápido")
-        _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, status = "A executar…") }
+        _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, genConvId = conv.id, bg = null, status = "A executar…") }
         job = viewModelScope.launch {
             var text: String
             var ok = true
@@ -1186,8 +1202,9 @@ class ChatViewModel(private val app: Application) {
                 text = "Não consegui: ${e.message ?: e}"
             }
             updateAssistant(assistant.id) { it.copy(content = text, toolUses = uses, error = false) }
-            _ui.update { it.copy(streaming = false, status = null) }
-            _ui.value.current?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
+            val quickDone = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
+            _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null) }
+            quickDone?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
             if (_ui.value.voice == VoiceState.THINKING) speakForVoice(text)
         }
     }
@@ -1424,7 +1441,7 @@ class ChatViewModel(private val app: Application) {
 
     private fun runAssistant(conv: Conversation, model: String, versions: List<Alt> = emptyList()) {
         val assistant = Message(role = "assistant", content = "", model = model, versions = versions)
-        _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, status = null) }
+        _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, genConvId = conv.id, bg = null, status = null) }
         GenerationService.start(app, "A gerar resposta…")
 
         job = viewModelScope.launch {
@@ -1638,8 +1655,8 @@ class ChatViewModel(private val app: Application) {
                     )
                 }
                 if (err != null && !failed) toast("Resposta interrompida: $err")
-                _ui.update { it.copy(streaming = false, status = null) }
-                val done = _ui.value.current
+                val done = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
+                _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null) }
                 done?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
                 call = null
                 GenerationService.stop(app)
@@ -1651,7 +1668,7 @@ class ChatViewModel(private val app: Application) {
                     speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)
                 }
                 if (!failed && finalText.isNotBlank() && done != null) {
-                    pushRemote(_ui.value.current ?: done)
+                    pushRemote(_ui.value.current?.takeIf { it.id == done.id } ?: done)
                     postProcess(done.id, model)
                 }
             }
@@ -1782,8 +1799,16 @@ class ChatViewModel(private val app: Application) {
 
     private fun updateAssistant(id: String, f: (Message) -> Message) {
         _ui.update { st ->
-            val cur = st.current ?: return@update st
-            st.copy(current = cur.copy(messages = cur.messages.map { if (it.id == id) f(it) else it }))
+            val cur = st.current
+            val bgc = st.bg
+            when {
+                cur != null && cur.messages.any { it.id == id } ->
+                    st.copy(current = cur.copy(messages = cur.messages.map { if (it.id == id) f(it) else it }))
+                // o utilizador esta noutra conversa: a resposta vai sendo escrita em segundo plano
+                bgc != null && bgc.messages.any { it.id == id } ->
+                    st.copy(bg = bgc.copy(messages = bgc.messages.map { if (it.id == id) f(it) else it }))
+                else -> st
+            }
         }
     }
 
