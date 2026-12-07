@@ -14,6 +14,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -957,6 +958,97 @@ def atualizar_portatil() -> str:
 
 
 
+# ----------------------------------------------------------------------
+# Escolha de modelos a partir da app: o telemovel manda as escolhas e o portatil volta a correr o Setup
+# com elas (so modelos do catalogo do instalador; nada de nomes livres).
+# ----------------------------------------------------------------------
+_CATALOGO = [
+    ('qwen3.6:35b-a3b', 24.0, 'Qwen 3.6 35B (MoE) — o melhor equilíbrio: forte em código e rápido'),
+    ('qwen3.6:27b', 18.0, 'Qwen 3.6 27B (denso) — o mais forte em código; ideal com placa de 24 GB'),
+    ('qwen3.8:27b', 18.0, 'Qwen 3.8 27B (denso) — o mais inteligente em ferramentas e código; mais lento que o 35B MoE numa placa de 8 GB'),
+    ('qwen4:35b-a3b', 36.0, 'Qwen 4 35B (MoE, 4 bits) — EXPERIMENTAL, lançado a 4/12/2026; precisa do Ollama 0.40.21 ou mais recente; muito grande para 8 GB de placa + 32 GB de RAM, será lento'),
+    ('qwen3.6:27b-coding-mxfp8', 31.0, 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar'),
+    ('qwen3.6:35b-a3b-coding-mxfp8', 38.0, 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar'),
+    ('qwen3.5:9b', 6.6, 'Qwen 3.5 9B — rápido, vê imagens; ótimo como modelo rápido'),
+    ('qwen3.5:4b', 3.4, 'Qwen 3.5 4B — leve, para máquinas modestas'),
+    ('qwen3.5:2b', 2.0, 'Qwen 3.5 2B — muito leve'),
+    ('qwen3.5:0.8b', 1.0, 'Qwen 3.5 0.8B — mínimo, só tarefas simples'),
+]
+_RESP_ARQ = Path.home() / "IA-Local-respostas.json"
+
+
+def _ler_json(p: Path) -> dict:
+    try:
+        return json.loads(p.read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return {}
+
+
+def modelos_info() -> dict:
+    inst: list[str] = []
+    try:
+        inst = [m["name"] for m in httpx.get("http://127.0.0.1:11434/api/tags", timeout=5).json().get("models", [])]
+    except Exception:
+        pass
+    resp = _ler_json(_RESP_ARQ)
+    auto = _ler_json(Path.home() / "open-webui" / "auto-modelos.json")
+    grande = resp.get("modeloGrande") or auto.get("grande") or ""
+    if grande.endswith("-rapido"):  # variante afinada criada pelo Setup (ex.: qwen4-rapido)
+        grande = resp.get("modeloGrande") or ""
+    try:
+        livre = shutil.disk_usage(str(Path.home())).free / 1e9
+    except OSError:
+        livre = 0.0
+    return {
+        "catalogo": [{"tag": t, "gb": g, "desc": d} for t, g, d in _CATALOGO],
+        "instalados": inst,
+        "grande": grande,
+        "rapido": resp.get("modeloRapido") or auto.get("rapido") or "",
+        "extras": resp.get("modelosExtra") or [],
+        "disco_livre_gb": round(livre, 1),
+        "tem_respostas": _RESP_ARQ.exists(),
+    }
+
+
+def instalar_modelos(pedido: dict) -> str:
+    if os.name != "nt":
+        raise RuntimeError("So funciona no Windows")
+    validos = {t for t, _g, _d in _CATALOGO}
+    grande = str(pedido.get("grande") or "")
+    rapido = str(pedido.get("rapido") or "")
+    extras = [str(x) for x in (pedido.get("extras") or [])]
+    remover = [str(x) for x in (pedido.get("remover") or [])]
+    for t in [grande, rapido, *extras, *remover]:
+        if t and t not in validos:
+            raise RuntimeError(f"Modelo fora do catalogo: {t}")
+    if not grande or not rapido:
+        raise RuntimeError("Escolhe o modelo principal e o rapido")
+    if _a_atualizar():
+        return "Ja ha uma instalacao a decorrer no portatil."
+    setup_dir = Path.home() / "IA-Local-instalador"
+    if not (setup_dir / "Atualizar-IA.ps1").exists():
+        raise RuntimeError("Nao encontrei o instalador no portatil; corre o instalador uma vez")
+    resp = _ler_json(_RESP_ARQ)
+    resp.update({"modeloGrande": grande, "modeloRapido": rapido, "modelosExtra": [x for x in extras if x not in (grande, rapido)]})
+    _RESP_ARQ.write_text(json.dumps(resp, ensure_ascii=False), encoding="utf-8")
+    _ATU_LOG.write_text("INFO|A preparar a instalacao dos modelos escolhidos\n", encoding="utf-8")
+    manter = {grande, rapido, *extras}
+    for t in remover:
+        if t in manter:
+            continue
+        try:
+            httpx.request("DELETE", "http://127.0.0.1:11434/api/delete", json={"model": t}, timeout=60)
+            with open(_ATU_LOG, "a", encoding="utf-8") as f:
+                f.write(f"OK|Modelo removido: {t}\n")
+        except Exception as e:
+            with open(_ATU_LOG, "a", encoding="utf-8") as f:
+                f.write(f"AVISO|Nao consegui remover {t}: {e}\n")
+    _lancar_separado(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden",
+                      "-File", str(setup_dir / "Atualizar-IA.ps1")])
+    return "Instalacao iniciada com os modelos escolhidos. Demora conforme o tamanho dos downloads."
+
+
+
 def estado_portatil() -> dict:
     info: dict[str, Any] = {"servicos": {}}
     for k, v in _servicos().items():
@@ -1495,6 +1587,23 @@ class ChaveDeAcesso:
         if path.rstrip("/").endswith("/estado/atualizacao") and scope.get("method") == "GET":
             info = await asyncio.to_thread(atualizacao_estado, (query.get("f") or [""])[0] == "1")
             await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/modelos") and scope.get("method") == "GET":
+            info = await asyncio.to_thread(modelos_info)
+            await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/instalar-modelos") and scope.get("method") == "POST":
+            body = b""
+            while True:
+                msg = await receive()
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            try:
+                res = await asyncio.to_thread(instalar_modelos, json.loads(body or b"{}"))
+                await self._resp(send, 200, json.dumps({"resultado": res}, ensure_ascii=False).encode())
+            except Exception as e:
+                await self._resp(send, 500, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
             return
         if path.rstrip("/").endswith("/estado/json"):
             info = await asyncio.to_thread(estado_portatil)

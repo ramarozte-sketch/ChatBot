@@ -1236,6 +1236,16 @@ class ChatViewModel(private val app: Application) {
         laptop.action(base, key, action, service)
     }
 
+    suspend fun laptopModels(): Result<JSONObject> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.models(base, key)
+    }
+
+    suspend fun laptopInstallModels(choice: JSONObject): Result<String> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        laptop.installModels(base, key, choice)
+    }
+
     suspend fun laptopUpdateInfo(force: Boolean = false): Result<JSONObject> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.update(base, key, force)

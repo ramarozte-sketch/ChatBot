@@ -38,6 +38,27 @@ class LaptopClient {
         }
     }
 
+    /** Catalogo de modelos, os instalados no portatil e as escolhas da ultima instalacao. */
+    suspend fun models(base: String, key: String): JSONObject = withContext(Dispatchers.IO) {
+        val req = Request.Builder().url("$base/estado/modelos").header("Authorization", "Bearer $key").get().build()
+        http.newCall(req).execute().use { r ->
+            if (r.code == 404) throw IOException("O servidor de conectores ainda não sabe isto: corre o instalador novo uma vez no portátil")
+            if (!r.isSuccessful) throw IOException("O portátil respondeu ${r.code}")
+            JSONObject(r.body?.string().orEmpty())
+        }
+    }
+
+    /** Pede ao portatil para voltar a correr a instalacao com estes modelos. */
+    suspend fun installModels(base: String, key: String, choice: JSONObject): String = withContext(Dispatchers.IO) {
+        val body = choice.toString().toRequestBody("application/json".toMediaType())
+        val req = Request.Builder().url("$base/estado/instalar-modelos").header("Authorization", "Bearer $key").post(body).build()
+        http.newCall(req).execute().use { r ->
+            val t = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException(runCatching { JSONObject(t).optString("error") }.getOrNull().orEmpty().ifBlank { "O portátil respondeu ${r.code}" })
+            JSONObject(t).optString("resultado")
+        }
+    }
+
     suspend fun logs(base: String, key: String, name: String, lines: Int = 300): JSONObject = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/estado/registos?f=$name&n=$lines").header("Authorization", "Bearer $key").get().build()
         http.newCall(req).execute().use { r ->

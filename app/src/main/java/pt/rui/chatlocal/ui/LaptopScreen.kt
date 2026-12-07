@@ -47,6 +47,8 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var updError by remember { mutableStateOf<String?>(null) }
     var confirmUpdate by remember { mutableStateOf(false) }
     var updTick by remember { mutableStateOf(0) }
+    var modelsInfo by remember { mutableStateOf<JSONObject?>(null) }
+    var showModels by remember { mutableStateOf(false) }
 
     suspend fun load() {
         loading = true
@@ -175,6 +177,16 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             }
 
             UpdateCard(upd, updError, onInstall = { confirmUpdate = true })
+            OutlinedButton(
+                onClick = {
+                    msg = "A ler os modelos do portátil…"
+                    scope.launch {
+                        vm.laptopModels().onSuccess { modelsInfo = it; showModels = true; msg = null }
+                            .onFailure { msg = "Falhou: ${it.message}" }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Escolher modelos a instalar no portátil") }
 
             Text("Ações", style = MaterialTheme.typography.titleMedium)
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -217,6 +229,20 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     }
 
     if (showLogs) LogsDialog(vm, onClose = { showLogs = false })
+    if (showModels) modelsInfo?.let { info ->
+        ModelsDialog(
+            info,
+            onClose = { showModels = false },
+            onInstall = { choice ->
+                showModels = false
+                msg = "A pedir ao portátil…"
+                scope.launch {
+                    msg = vm.laptopInstallModels(choice).fold({ it }, { "Falhou: ${it.message}" })
+                    updTick++
+                }
+            },
+        )
+    }
     if (confirmUpdate) {
         AlertDialog(
             onDismissRequest = { confirmUpdate = false },
@@ -366,4 +392,79 @@ private fun UpdateCard(upd: JSONObject?, error: String?, onInstall: () -> Unit) 
             }
         }
     }
+}
+
+@Composable
+private fun ModelsDialog(info: JSONObject, onClose: () -> Unit, onInstall: (JSONObject) -> Unit) {
+    val cat = info.optJSONArray("catalogo") ?: org.json.JSONArray()
+    val items = (0 until cat.length()).map { cat.getJSONObject(it) }
+    val installed = (info.optJSONArray("instalados") ?: org.json.JSONArray()).let { a -> (0 until a.length()).map { a.optString(it) } }.toSet()
+    fun has(tag: String) = tag in installed || installed.any { it.removeSuffix(":latest") == tag }
+    var grande by remember { mutableStateOf(info.optString("grande").ifBlank { items.firstOrNull { has(it.optString("tag")) }?.optString("tag").orEmpty() }) }
+    var rapido by remember { mutableStateOf(info.optString("rapido").ifBlank { items.lastOrNull { has(it.optString("tag")) }?.optString("tag").orEmpty() }) }
+    val wanted = remember {
+        mutableStateListOf<String>().apply {
+            addAll(items.map { it.optString("tag") }.filter { has(it) })
+            if (grande.isNotBlank() && grande !in this) add(grande)
+            if (rapido.isNotBlank() && rapido !in this) add(rapido)
+        }
+    }
+    val newGb = items.filter { it.optString("tag") in wanted && !has(it.optString("tag")) }.sumOf { it.optDouble("gb") }
+    val free = info.optDouble("disco_livre_gb", 0.0)
+    val toRemove = items.map { it.optString("tag") }.filter { has(it) && it !in wanted }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Modelos do portátil") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Marca os que queres ter. Toca em Principal/Rápido para escolher qual o chat usa.", style = MaterialTheme.typography.bodySmall)
+                items.forEach { m ->
+                    val tag = m.optString("tag")
+                    Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(
+                                checked = tag in wanted,
+                                onCheckedChange = { on ->
+                                    if (on) wanted.add(tag) else { wanted.remove(tag); if (grande == tag) grande = ""; if (rapido == tag) rapido = "" }
+                                },
+                            )
+                            Column(Modifier.weight(1f)) {
+                                Text(tag, style = MaterialTheme.typography.bodyMedium)
+                                Text(
+                                    "${m.optDouble("gb")} GB" + if (has(tag)) " · instalado" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                )
+                            }
+                        }
+                        if (tag in wanted) Row(Modifier.padding(start = 40.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FilterChip(selected = grande == tag, onClick = { grande = tag }, label = { Text("Principal") })
+                            FilterChip(selected = rapido == tag, onClick = { rapido = tag }, label = { Text("Rápido") })
+                        }
+                    }
+                }
+                HorizontalDivider()
+                Text(
+                    "A descarregar: %.1f GB · livre no portátil: %.0f GB".format(newGb, free),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (newGb > free - 5) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                )
+                if (toRemove.isNotEmpty()) Text("Vão ser removidos: ${toRemove.joinToString()}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                if (!info.optBoolean("tem_respostas")) Text("Nunca correste o instalador neste portátil com a janela; as outras opções ficam por defeito.", style = MaterialTheme.typography.bodySmall)
+            }
+        },
+        confirmButton = {
+            TextButton(
+                enabled = grande.isNotBlank() && rapido.isNotBlank() && newGb <= free,
+                onClick = {
+                    onInstall(
+                        JSONObject()
+                            .put("grande", grande).put("rapido", rapido)
+                            .put("extras", org.json.JSONArray(wanted.filter { it != grande && it != rapido }))
+                            .put("remover", org.json.JSONArray(toRemove)),
+                    )
+                },
+            ) { Text("Instalar no portátil") }
+        },
+        dismissButton = { TextButton(onClick = onClose) { Text("Cancelar") } },
+    )
 }
