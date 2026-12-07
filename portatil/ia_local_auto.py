@@ -106,39 +106,50 @@ class Pipe:
     def _responder(self, body: dict, modelo: str, motivo: str):
         if getattr(self.valves, "mostrar_modelo", True):
             yield f"*✦ Automatico → {modelo} ({motivo})*\n\n"
-        pedido = {"model": modelo, "messages": body.get("messages", []), "stream": True}
-        for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty"):
-            if body.get(k) is not None:
-                pedido[k] = body[k]
-        pensando = False
-        try:
-            with httpx.stream("POST", f"{OLLAMA}/v1/chat/completions", json=pedido, timeout=httpx.Timeout(600, connect=10)) as r:
-                if r.status_code != 200:
-                    yield f"O Ollama respondeu {r.status_code}: {r.read().decode('utf-8', 'ignore')[:300]}"
-                    return
-                for linha in r.iter_lines():
-                    if not linha or not linha.startswith("data:"):
-                        continue
-                    dados = linha[5:].strip()
-                    if dados == "[DONE]":
-                        break
-                    try:
-                        delta = json.loads(dados)["choices"][0].get("delta", {})
-                    except Exception:
-                        continue
-                    raciocinio = delta.get("reasoning") or delta.get("reasoning_content")
-                    if raciocinio:
-                        if not pensando:
-                            pensando = True
-                            yield "<think>\n"
-                        yield raciocinio
-                    conteudo = delta.get("content")
-                    if conteudo:
-                        if pensando:
-                            pensando = False
-                            yield "\n</think>\n\n"
-                        yield conteudo
-            if pensando:
-                yield "\n</think>\n"
-        except Exception as e:
-            yield f"\n\nNao consegui obter resposta de {modelo}: {e}"
+        msgs = list(body.get("messages", []))
+        # Modelos que so raciocinam e nao escrevem resposta: repete uma vez sem raciocinio
+        for tentativa in (0, 1):
+            pedido = {"model": modelo, "messages": msgs, "stream": True}
+            for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty"):
+                if body.get(k) is not None:
+                    pedido[k] = body[k]
+            if tentativa == 1:
+                pedido["think"] = False
+                pedido["messages"] = msgs + [{"role": "user", "content": "Responde agora, de forma direta, ao que te pedi."}]
+            escreveu = False
+            pensando = False
+            try:
+                with httpx.stream("POST", f"{OLLAMA}/v1/chat/completions", json=pedido, timeout=httpx.Timeout(600, connect=10)) as r:
+                    if r.status_code != 200:
+                        yield f"O Ollama respondeu {r.status_code}: {r.read().decode('utf-8', 'ignore')[:300]}"
+                        return
+                    for linha in r.iter_lines():
+                        if not linha or not linha.startswith("data:"):
+                            continue
+                        dados = linha[5:].strip()
+                        if dados == "[DONE]":
+                            break
+                        try:
+                            delta = json.loads(dados)["choices"][0].get("delta", {})
+                        except Exception:
+                            continue
+                        raciocinio = delta.get("reasoning") or delta.get("reasoning_content")
+                        if raciocinio:
+                            if not pensando:
+                                pensando = True
+                                yield "<think>\n"
+                            yield raciocinio
+                        conteudo = delta.get("content")
+                        if conteudo:
+                            if pensando:
+                                pensando = False
+                                yield "\n</think>\n\n"
+                            escreveu = True
+                            yield conteudo
+                if pensando:
+                    yield "\n</think>\n"
+            except Exception as e:
+                yield f"\n\nNao consegui obter resposta de {modelo}: {e}"
+                return
+            if escreveu:
+                return

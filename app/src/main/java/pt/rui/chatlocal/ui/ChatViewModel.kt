@@ -1491,11 +1491,12 @@ class ChatViewModel(private val app: Application) {
                 var viaProxy = true
                 var attempt = 0
                 var round = 0
+                var emptyRetry = false
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
                     val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS
-                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking, if (offerTools) toolsJson else null, viaProxy)
+                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && !emptyRetry, if (offerTools) toolsJson else null, viaProxy)
                     call = c
                     try {
                         api.stream(c) { d ->
@@ -1539,6 +1540,14 @@ class ChatViewModel(private val app: Application) {
                         activeBase = ""
                         ep = resolveLocal()?.first ?: throw e
                         setStatus(null)
+                        continue
+                    }
+                    // O modelo acabou sem escrever resposta (so raciocinou, ou parou depois de uma ferramenta):
+                    // repete uma vez sem raciocinio e com um empurrao, em vez de obrigar a perguntar de novo
+                    if (calls.isEmpty() && roundText.isBlank() && !emptyRetry && !c.isCanceled()) {
+                        emptyRetry = true
+                        payload.put(JSONObject().put("role", "user").put("content", "Responde agora, de forma direta, ao que te pedi."))
+                        setStatus("A pedir a resposta…")
                         continue
                     }
                     if (calls.isEmpty() || !offerTools) break
