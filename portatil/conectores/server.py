@@ -1062,6 +1062,7 @@ _CATALOGO = [
     ('qwen3.6:27b', 18.0, 'Qwen 3.6 27B (denso) — o mais forte em código; ideal com placa de 24 GB'),
     ('qwen3.8:27b', 18.0, 'Qwen 3.8 27B (denso) — o mais inteligente em ferramentas e código; mais lento que o 35B MoE numa placa de 8 GB'),
     ('qwen4:35b-a3b', 36.0, 'Qwen 4 35B (MoE, 4 bits) — EXPERIMENTAL, lançado a 4/12/2026; precisa do Ollama 0.40.21 ou mais recente; muito grande para 8 GB de placa + 32 GB de RAM, será lento'),
+    ('qwen4-gsq:iq3_xxs', 14.0, 'Qwen 4 35B comprimido (ISTA GSQ-RCO, IQ3_XXS, ~14 GB) — EXPERIMENTAL: cabe na tua RAM+placa (bem menos que os 36 GB do oficial); descarrega do Hugging Face e importa no Ollama; ainda nao validado'),
     ('qwen3.6:27b-coding-mxfp8', 31.0, 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar'),
     ('qwen3.6:35b-a3b-coding-mxfp8', 38.0, 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar'),
     ('qwen3.5:9b', 6.6, 'Qwen 3.5 9B — rápido, vê imagens; ótimo como modelo rápido'),

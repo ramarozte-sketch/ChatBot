@@ -458,7 +458,70 @@ Ok "Ollama a correr"
 
 # ---------------------------------------------------------------
 Titulo "3/9  Modelos de texto (download grande)"
+# Qwen4 35B comprimido (ISTA-DASLab, GSQ-RCO, IQ3_XXS ~14 GB): nao esta na biblioteca do Ollama; descarrega-se o GGUF do Hugging Face
+# e importa-se com um Modelfile. EXPERIMENTAL: se o Ollama recusar o ficheiro, avisa e continua com os outros modelos.
+$script:GsqTag = 'qwen4-gsq:iq3_xxs'
+function Baixar-Ficheiro($url, $destino, $rotulo) {
+  try {
+    Add-Type -AssemblyName System.Net.Http
+    $cli = New-Object System.Net.Http.HttpClient
+    $cli.Timeout = [TimeSpan]::FromHours(8)
+    $ja = 0; if (Test-Path -LiteralPath $destino) { $ja = (Get-Item -LiteralPath $destino).Length }
+    $req = New-Object System.Net.Http.HttpRequestMessage 'GET', $url
+    if ($ja -gt 0) { $req.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($ja, $null) }
+    $res = $cli.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
+    if ([int]$res.StatusCode -eq 416) { $cli.Dispose(); return $true }   # ja estava completo
+    if (-not $res.IsSuccessStatusCode) { $cli.Dispose(); return $false }
+    $append = ([int]$res.StatusCode -eq 206)
+    if (-not $append) { $ja = 0 }
+    $total = $ja + [int64]$res.Content.Headers.ContentLength
+    $fs = [IO.File]::Open($destino, $(if ($append) { 'Append' } else { 'Create' }), 'Write')
+    $in = $res.Content.ReadAsStreamAsync().Result
+    $buf = New-Object byte[] (4MB); $feito = $ja; $ult = -1
+    while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+      $fs.Write($buf, 0, $n); $feito += $n
+      $pct = [int](100.0 * $feito / [Math]::Max(1, $total))
+      if ($pct -ne $ult) { $ult = $pct; Progresso $pct ("{0} - {1:N1} de {2:N1} GB" -f $rotulo, ($feito / 1GB), ($total / 1GB)) }
+    }
+    $fs.Close(); $in.Close(); $cli.Dispose()
+    return ($feito -ge $total)
+  } catch { Aviso "Falhou o descarregamento: $($_.Exception.Message)"; return $false }
+}
+function Obter-Gsq {
+  if ((& $ollama list) -match [regex]::Escape($script:GsqTag)) { Ok "$($script:GsqTag) ja instalado"; return $true }
+  try { $v = [version]((Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version -replace '[^0-9.].*$', ''); if ($v -lt [version]'0.40.21') { Aviso "O Qwen4 comprimido precisa do Ollama 0.40.21 ou mais recente. Ignorado."; return $false } } catch { }
+  $repo = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'
+  try {
+    $info = Invoke-RestMethod "https://huggingface.co/api/models/$repo" -TimeoutSec 30
+    $fich = @($info.siblings | ForEach-Object { $_.rfilename } | Where-Object { $_ -match 'IQ3_XXS' -and $_ -match '\.gguf$' -and $_ -notmatch '^ngram/|mmproj|BF16' })
+  } catch { Aviso "Nao consegui ler a lista de ficheiros do Hugging Face: $($_.Exception.Message)"; return $false }
+  if ($fich.Count -eq 0) { Aviso "Nao encontrei o ficheiro IQ3_XXS no repositorio $repo."; return $false }
+  if ($fich.Count -gt 1 -or $fich[0] -match '-of-\d+') { Aviso "O ficheiro IQ3_XXS esta dividido em varias partes ($($fich -join ', ')); o Ollama nao importa partes. Ignorado."; return $false }
+  $drv = Split-Path -Qualifier $HOME
+  try { $livre = (Get-PSDrive ($drv.TrimEnd(':'))).Free / 1GB; if ($livre -lt 32) { Aviso ("Pouco espaco livre ({0:N0} GB); preciso de uns 32 GB durante a importacao." -f $livre) } } catch { }
+  $pastaGguf = Join-Path $HOME 'IA-Local-gguf'
+  New-Item -ItemType Directory -Force -Path $pastaGguf | Out-Null
+  $dest = Join-Path $pastaGguf (Split-Path $fich[0] -Leaf)
+  Write-Host "  A descarregar $($fich[0]) (Hugging Face)..."
+  $url = "https://huggingface.co/$repo/resolve/main/" + (($fich[0] -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
+  if (-not (Baixar-Ficheiro $url $dest 'Qwen4 comprimido (IQ3_XXS)')) { Aviso "Download incompleto do Qwen4 comprimido; volta a correr para continuar de onde parou."; return $false }
+  $mf = Join-Path $env:TEMP 'Modelfile-qwen4-gsq'
+  $tentativas = @(@('PARAMETER num_ctx 16384', 'PARAMETER draft_num_predict 0'), @('PARAMETER num_ctx 16384'))
+  foreach ($params in $tentativas) {
+    Escrever-Utf8 $mf ((@("FROM $dest") + $params) -join "`n")
+    & $ollama create $script:GsqTag -f $mf 2>&1 | Out-Host
+    if ($LASTEXITCODE -eq 0) {
+      Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
+      Ok "Qwen4 comprimido importado: $($script:GsqTag) (contexto 16384)"
+      return $true
+    }
+  }
+  Aviso "O Ollama recusou o ficheiro do Qwen4 comprimido (pode precisar de uma versao mais recente). O ficheiro ficou em $dest; apaga-o se nao o quiseres."
+  return $false
+}
+
 function Puxar-Modelo($m) {
+  if ($m -eq $script:GsqTag) { return (Obter-Gsq) }
   Write-Host "  A descarregar $m..."
   $script:ultimoPct = -1
   # Pela API do Ollama, para mostrar o progresso real do download
