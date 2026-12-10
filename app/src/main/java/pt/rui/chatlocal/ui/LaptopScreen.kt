@@ -412,6 +412,7 @@ private fun ModelsDialog(info: JSONObject, onClose: () -> Unit, onInstall: (JSON
             if (rapido.isNotBlank() && rapido !in this) add(rapido)
         }
     }
+    var ctx by remember { mutableStateOf(info.optInt("contexto", 0)) }
     val newGb = items.filter { it.optString("tag") in wanted && !has(it.optString("tag")) }.sumOf { it.optDouble("gb") }
     val free = info.optDouble("disco_livre_gb", 0.0)
     val toRemove = items.map { it.optString("tag") }.filter { has(it) && it !in wanted }
@@ -446,6 +447,17 @@ private fun ModelsDialog(info: JSONObject, onClose: () -> Unit, onInstall: (JSON
                     }
                 }
                 HorizontalDivider()
+                Text("Memória da conversa (contexto)", style = MaterialTheme.typography.titleSmall)
+                Text(
+                    "Um token é um pedaço de texto, cerca de ¾ de uma palavra: 16k tokens são uns 12 mil palavras (≈ 25 páginas). " +
+                        "Mais contexto deixa a IA lembrar-se de conversas e ficheiros maiores, mas usa mais memória e fica mais lenta.",
+                    style = MaterialTheme.typography.bodySmall,
+                )
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(8192, 16384, 32768, 65536, 131072).forEach { v ->
+                        FilterChip(selected = ctx == v, onClick = { ctx = v }, label = { Text("${v / 1024}k") })
+                    }
+                }
                 Text(
                     "A descarregar: %.1f GB · livre no portátil: %.0f GB".format(newGb, free),
                     style = MaterialTheme.typography.bodySmall,
@@ -461,7 +473,7 @@ private fun ModelsDialog(info: JSONObject, onClose: () -> Unit, onInstall: (JSON
                 onClick = {
                     onInstall(
                         JSONObject()
-                            .put("grande", grande).put("rapido", rapido)
+                            .put("grande", grande).put("rapido", rapido).put("contexto", ctx)
                             .put("extras", org.json.JSONArray(wanted.filter { it != grande && it != rapido }))
                             .put("remover", org.json.JSONArray(toRemove)),
                     )

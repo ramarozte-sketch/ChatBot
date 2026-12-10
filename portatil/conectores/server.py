@@ -1103,6 +1103,7 @@ def modelos_info() -> dict:
         "extras": resp.get("modelosExtra") or [],
         "disco_livre_gb": round(livre, 1),
         "tem_respostas": _RESP_ARQ.exists(),
+        "contexto": int(resp.get("contexto") or os.environ.get("OLLAMA_CONTEXT_LENGTH") or 0),
     }
 
 
@@ -1125,6 +1126,11 @@ def instalar_modelos(pedido: dict) -> str:
     if not (setup_dir / "Atualizar-IA.ps1").exists():
         raise RuntimeError("Nao encontrei o instalador no portatil; corre o instalador uma vez")
     resp = _ler_json(_RESP_ARQ)
+    ctx = int(pedido.get("contexto") or 0)
+    if ctx and ctx not in (8192, 16384, 32768, 65536, 131072):
+        raise RuntimeError("Contexto invalido")
+    if ctx:
+        resp.update({"contexto": ctx, "contextoManual": True})
     resp.update({"modeloGrande": grande, "modeloRapido": rapido, "modelosExtra": [x for x in extras if x not in (grande, rapido)]})
     _RESP_ARQ.write_text(json.dumps(resp, ensure_ascii=False), encoding="utf-8")
     _ATU_LOG.write_text("INFO|A preparar a instalacao dos modelos escolhidos\n", encoding="utf-8")

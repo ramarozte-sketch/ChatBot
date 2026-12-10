@@ -332,6 +332,7 @@ if ($R) {
   if (Resp 'modeloRapido' $null) { $escolha.rapido = [string](Resp 'modeloRapido' '') }
   if ($null -ne (Resp 'modelosExtra' $null)) { $escolha.extras = @(Resp 'modelosExtra' @()) }
   if ((Resp 'contexto' 0) -gt 0) { $escolha.contexto = [int](Resp 'contexto' 0) }
+  if (Resp 'contextoManual' $false) { $escolha.contextoManual = $true }
 }
 Ok "Modelos para esta maquina: nivel $($escolha.nivel)"
 if ($vram -lt 6 -and -not $SemImagens) {
@@ -506,13 +507,14 @@ function Obter-Gsq {
   $url = "https://huggingface.co/$repo/resolve/main/" + (($fich[0] -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
   if (-not (Baixar-Ficheiro $url $dest 'Qwen4 comprimido (IQ3_XXS)')) { Aviso "Download incompleto do Qwen4 comprimido; volta a correr para continuar de onde parou."; return $false }
   $mf = Join-Path $env:TEMP 'Modelfile-qwen4-gsq'
-  $tentativas = @(@('PARAMETER num_ctx 16384', 'PARAMETER draft_num_predict 0'), @('PARAMETER num_ctx 16384'))
+  $ctxQ = $(if ($escolha.contextoManual) { [int]$escolha.contexto } else { 16384 })
+  $tentativas = @(@("PARAMETER num_ctx $ctxQ", 'PARAMETER draft_num_predict 0'), @("PARAMETER num_ctx $ctxQ"))
   foreach ($params in $tentativas) {
     Escrever-Utf8 $mf ((@("FROM $dest") + $params) -join "`n")
     & $ollama create $script:GsqTag -f $mf 2>&1 | Out-Host
     if ($LASTEXITCODE -eq 0) {
       Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
-      Ok "Qwen4 comprimido importado: $($script:GsqTag) (contexto 16384)"
+      Ok "Qwen4 comprimido importado: $($script:GsqTag) (contexto $ctxQ)"
       return $true
     }
   }
@@ -583,9 +585,10 @@ $modeloPrincipal = if ($okGrande) { $escolha.grande } else { $escolha.rapido }
 if ($okGrande -and $modeloPrincipal -match '^qwen4') {
   $nomeRapido = 'qwen4-rapido'
   $base = $modeloPrincipal
+  $ctxQ = $(if ($escolha.contextoManual) { [int]$escolha.contexto } else { 16384 })
   $tentativas = @(
-    @('PARAMETER num_ctx 16384', 'PARAMETER draft_num_predict 0'),
-    @('PARAMETER num_ctx 16384')
+    @("PARAMETER num_ctx $ctxQ", 'PARAMETER draft_num_predict 0'),
+    @("PARAMETER num_ctx $ctxQ")
   )
   $criado = $false
   foreach ($params in $tentativas) {
@@ -594,7 +597,7 @@ if ($okGrande -and $modeloPrincipal -match '^qwen4') {
     & $ollama create $nomeRapido -f $mf 2>&1 | Out-Host
     if ($LASTEXITCODE -eq 0) { $criado = $true; break }
   }
-  if ($criado) { $modeloPrincipal = $nomeRapido; Ok "Variante afinada criada: $nomeRapido (contexto 16384, mais rapida na tua placa)" }
+  if ($criado) { $modeloPrincipal = $nomeRapido; Ok "Variante afinada criada: $nomeRapido (contexto $ctxQ)" }
   else { Aviso "Nao consegui criar a variante afinada do Qwen4; fica com as definicoes por defeito." }
 }
 Ok "Modelo principal: $modeloPrincipal"

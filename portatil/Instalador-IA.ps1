@@ -201,9 +201,9 @@ try { $dados = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -R
               <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="220"/></Grid.ColumnDefinitions>
               <StackPanel>
                 <TextBlock Text="Memória da conversa (contexto)" FontSize="14"/>
-                <TextBlock Text="Mais contexto = conversas e ficheiros maiores, mas usa mais memória." Style="{StaticResource Mut}"/>
+                <TextBlock Text="Um token é um pedaço de texto (cerca de ¾ de uma palavra); 16k tokens ≈ 12 mil palavras ≈ 25 páginas. Mais contexto = conversas e ficheiros maiores, mas usa mais memória e fica mais lento." Style="{StaticResource Mut}" TextWrapping="Wrap"/>
               </StackPanel>
-              <ComboBox x:Name="cbCtx" Grid.Column="1" VerticalAlignment="Center"/>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center"><ComboBox x:Name="cbCtx"/><Button x:Name="bCtxRec" Content="Repor o recomendado" Margin="0,6,0,0" Padding="8,4"/></StackPanel>
             </Grid>
           </Border>
           <TextBlock x:Name="totalDl" Style="{StaticResource Mut}" FontSize="13" Margin="4,4,0,0"/>
@@ -450,8 +450,9 @@ foreach ($m in $catalogo.Keys) {
   [void](E 'listaExtras').Children.Add($cb); $cbExtras[$m] = $cb
   $cb.Add_Click({ Atualizar-Total })
 }
-foreach ($c in 8192, 16384, 32768, 65536) { [void](E 'cbCtx').Items.Add("$([int]($c / 1024))k tokens") }
+foreach ($c in 8192, 16384, 32768, 65536, 131072) { [void](E 'cbCtx').Items.Add("$([int]($c / 1024))k tokens") }
 function Nome-Modelo($m) { "$m  ·  $($catalogo[$m].gb) GB" }
+(E 'bCtxRec').Add_Click({ (E 'cbCtx').SelectedItem = "$([int]($script:rec.contexto / 1024))k tokens" })
 function Atualizar-Modelos {
   $ram = RamSel; $vram = VramSel
   if (-not $script:modelosDefinidos) {
@@ -461,6 +462,14 @@ function Atualizar-Modelos {
     (E 'cbRapido').SelectedItem = Nome-Modelo $script:rec.rapido
     foreach ($m in $catalogo.Keys) { $cbExtras[$m].IsChecked = ($script:rec.extras -contains $m) }
     (E 'cbCtx').SelectedItem = "$([int]($script:rec.contexto / 1024))k tokens"
+    # Reinstalacao: propoe o contexto que escolheste da ultima vez (o botao "Repor o recomendado" volta ao calculado para este PC)
+    try {
+      $respAnt = Join-Path $HOME 'IA-Local-respostas.json'
+      if (Test-Path -LiteralPath $respAnt) {
+        $ctxAnt = [int]((Get-Content -LiteralPath $respAnt -Raw -Encoding UTF8 | ConvertFrom-Json).contexto)
+        if ($ctxAnt -gt 0 -and (E 'cbCtx').Items.Contains("$([int]($ctxAnt / 1024))k tokens")) { (E 'cbCtx').SelectedItem = "$([int]($ctxAnt / 1024))k tokens" }
+      }
+    } catch { }
     $script:modelosDefinidos = $true
   }
   foreach ($m in $catalogo.Keys) { $cbExtras[$m].Content = "$m  ·  $($catalogo[$m].gb) GB  ·  $(Adequacao $catalogo[$m].gb $ram $vram)" }
@@ -648,6 +657,7 @@ function Comecar {
     semArranque = -not [bool]$cbFunc.arranque.IsChecked; acordado = [bool]$cbFunc.acordado.IsChecked; tampa = [bool]$cbFunc.tampa.IsChecked
     modeloGrande = $g; modeloRapido = $r; modelosExtra = $ex
     contexto = [int](((E 'cbCtx').SelectedItem -replace '\D', '')) * 1024
+    contextoManual = ([int](((E 'cbCtx').SelectedItem -replace '\D', '')) * 1024) -ne [int]$script:rec.contexto
   }
   foreach ($k in $campos.Keys) {
     $c = $campos[$k]
