@@ -2,12 +2,14 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 1.2
+version: 2.0
 """
 import json
 import re
 import time
 import urllib.request
+
+import httpx
 from pathlib import Path
 
 from pydantic import BaseModel
@@ -21,6 +23,14 @@ BLOCO = re.compile(r"```([a-zA-Z0-9_+-]*)[^\n]*\n(.*?)```", re.DOTALL)
 EXT = {"html": "html", "htm": "html", "python": "py", "py": "py", "javascript": "js", "js": "js", "css": "css", "json": "json",
        "kotlin": "kt", "java": "java", "bash": "sh", "sh": "sh", "powershell": "ps1", "ps1": "ps1", "markdown": "md", "md": "md",
        "csv": "csv", "xml": "xml", "sql": "sql", "txt": "txt", "text": "txt", "c": "c", "cpp": "cpp", "yaml": "yml", "yml": "yml"}
+CRIAR = re.compile(
+    r"\b(cria|criar|faz|fazer|gera|gerar|escreve|escrever|d[aá]-?me|desenvolve|programa)\b.{0,60}\b(jogo|p[aá]gina|html|script|aplica[cç][aã]o|programa|calculadora|quiz|ficheiro|site|app|formul[aá]rio|painel)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+GERAR = (
+    "Escreve APENAS o ficheiro pedido, completo, do principio ao fim, sem explicacoes e sem texto antes ou depois. Se for uma pagina, "
+    "faz um unico ficheiro HTML com CSS e JavaScript. Nao abrevias nem deixas partes por fazer."
+)
 INSTRUCAO = (
     "O utilizador pediu um ficheiro (jogo, pagina, script, aplicacao ou documento). Nao uses ferramentas. Escreve o ficheiro COMPLETO, do "
     "principio ao fim, num UNICO bloco de codigo (HTML com CSS e JavaScript no mesmo ficheiro), sem abreviar nem cortar. Faz isto mesmo que "
@@ -57,7 +67,90 @@ class Filter:
     def __init__(self):
         self.valves = self.Valves()
 
-    def inlet(self, body: dict, __user__: dict | None = None) -> dict:
+    def _anexos(self, body: dict) -> str:
+        """Texto dos ficheiros anexados ao pedido (PDF, etc.), tal como o Open WebUI o extraiu no carregamento."""
+        itens = list(body.get("files") or []) + list((body.get("metadata") or {}).get("files") or [])
+        vistos, partes = set(), []
+        try:
+            from open_webui.models.files import Files
+        except Exception:
+            return ""
+        for it in itens:
+            fid = ((it.get("file") or {}).get("id")) or it.get("id")
+            if not fid or fid in vistos:
+                continue
+            vistos.add(fid)
+            try:
+                f = Files.get_file_by_id(fid)
+                txt = ((f.data or {}).get("content") or "").strip()
+                if txt:
+                    partes.append(f"--- {(f.meta or {}).get('name', 'ficheiro')} ---\n{txt[:14000]}")
+            except Exception:
+                continue
+        return "\n\n".join(partes)[:40000]
+
+    async def _gerar(self, modelo: str, msgs: list, anexos: str = "") -> str:
+        """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
+        pedidas = [m for m in msgs if m.get("role") in ("user", "assistant")][-6:]
+        conv = [{"role": "system", "content": GERAR + (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")}] + [{"role": m["role"], "content": _texto(m)} for m in pedidas]
+        total = ""
+        async with httpx.AsyncClient(timeout=1500) as c:
+            for volta in range(4):
+                if "qwen4-gsq" in modelo:
+                    r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
+                                     json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 16000, "stream": False})
+                    j = r.json()["choices"][0]
+                    parte, fim = j["message"].get("content") or "", j.get("finish_reason")
+                else:
+                    r = await c.post("http://127.0.0.1:11434/api/chat",
+                                     json={"model": modelo, "messages": conv, "stream": False, "think": False,
+                                           "options": {"num_ctx": 32768, "num_predict": 16000}})
+                    j = r.json()
+                    parte, fim = (j.get("message") or {}).get("content") or "", j.get("done_reason")
+                total += parte
+                if fim != "length":
+                    break
+                conv = conv + [{"role": "assistant", "content": parte},
+                               {"role": "user", "content": "Continua o ficheiro exatamente onde parou, sem repetir nada e sem markdown."}]
+        m = BLOCO.search(total)
+        return (m.group(2) if m else total).strip("\n")
+
+    async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
+        try:
+            msgs0 = body.get("messages") or []
+            u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)
+            chat0, tok0, modelo0 = _chat_id(body), _token(), str(body.get("model") or "")
+            tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
+            anexos = self._anexos(body) if tem_anexos else ""
+            if (self.valves.guardar_codigo_longo and u0 and CRIAR.search(_texto(u0)) and chat0 and tok0 and (anexos or not tem_anexos)
+                    and modelo0 and not modelo0.startswith(("IA Local", "ia_local"))):
+                if __event_emitter__:
+                    await __event_emitter__({"type": "status", "data": {"description": "A gerar o ficheiro completo (pode demorar alguns minutos)...", "done": False}})
+                codigo = await self._gerar(modelo0, msgs0, anexos)
+                if codigo.count("\n") + 1 >= 8:
+                    m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE)
+                    base = re.sub(r"[^a-z0-9]+", "-", (m.group(1) if m else "ficheiro").lower()).strip("-") or "ficheiro"
+                    ext = "html" if re.search(r"<html|<!doctype", codigo[:400], re.IGNORECASE) else "txt"
+                    nome = f"{base}.{ext}"
+                    async with httpx.AsyncClient(timeout=30) as c:
+                        r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat0}", json={"nome": nome, "conteudo": codigo},
+                                         headers={"Authorization": f"Bearer {tok0}"})
+                    if r.status_code == 200:
+                        if __event_emitter__:
+                            await __event_emitter__({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
+                        msgs0.insert(0, {"role": "system", "content": (
+                            f"O ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas) ja foi criado e gravado no portatil do utilizador. Responde em UMA ou DUAS "
+                            "frases curtas, em portugues, a dizer o que o ficheiro contem e como se usa. NAO escrevas codigo nem blocos de codigo.")})
+                        body["messages"] = msgs0
+                        body["tool_ids"] = []
+                        body["files"] = []   # o material ja foi usado: evita nova pesquisa nos anexos
+                        if isinstance(body.get("metadata"), dict):
+                            body["metadata"]["files"] = []
+                        return body
+                if __event_emitter__:
+                    await __event_emitter__({"type": "status", "data": {"description": "Nao consegui gravar o ficheiro", "done": True}})
+        except Exception:
+            pass
         try:
             msgs = body.get("messages") or []
             ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
