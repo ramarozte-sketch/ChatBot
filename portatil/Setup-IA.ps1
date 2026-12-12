@@ -1147,6 +1147,10 @@ if ($script:LlamaCfg) {
   # Placa pequena: os especialistas do MoE ficam na RAM (so 3B ativos por token), o resto na placa
   $nMoe = if ($vram -ge 16) { 0 } elseif ($vram -ge 12) { 24 } else { 99 }
   if ($nMoe -gt 0) { if ($ajuda -match '--n-cpu-moe') { $a += @('--n-cpu-moe', "$nMoe") } else { $a += @('-ot', '"\.ffn_.*_exps\.=CPU"') } }
+  # Arranque mais rapido da resposta: um so "slot" (usa o contexto todo), lotes maiores na leitura do pedido (as ferramentas do chat
+  # somam milhares de tokens) e reaproveitamento da parte do pedido que nao muda entre mensagens
+  $a += @('-np', '1', '-b', '2048', '-ub', '2048')
+  if ($ajuda -match '--cache-reuse') { $a += @('--cache-reuse', '256') }
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
   $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
@@ -1468,7 +1472,15 @@ if (-not $owOk) {
         Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
         for ($i = 0; $i -lt 50 -and -not $prontoL; $i++) { Start-Sleep 5; try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { } }
       }
-      if ($prontoL) { Ok 'Qwen4 comprimido a responder na porta 8081' }
+      if ($prontoL) {
+        Ok 'Qwen4 comprimido a responder na porta 8081'
+        # Pedido de aquecimento: a primeira resposta real nao paga o arranque dos kernels e da cache
+        try {
+          $aq = @{ model = 'qwen4-gsq'; messages = @(@{ role = 'user'; content = 'Diz apenas: ok' }); max_tokens = 4; stream = $false } | ConvertTo-Json -Depth 4
+          Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $aq -TimeoutSec 180 | Out-Null
+          Ok 'Qwen4 comprimido aquecido'
+        } catch { }
+      }
       else {
         $logL = Join-Path $regDir 'qwen4-llamacpp.log'
         Aviso "O servidor do Qwen4 comprimido nao arrancou. Ultimas linhas do registo:"
