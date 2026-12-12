@@ -1505,10 +1505,10 @@ if (-not $SemTailscale -and (Test-Path $ts)) {
   $tsIp = (& $ts ip -4 2>$null | Select-Object -First 1)
   if (-not ($tsIp -match '^100\.')) {
     Write-Host "  Vai abrir-se o browser para entrares na tua conta Tailscale (Google, Microsoft, etc.)..."
-    $job = Start-Job -ScriptBlock { param($t) & $t up --timeout=300s 2>&1 } -ArgumentList $ts
+    $job = Start-Job -ScriptBlock { param($t) & $t up --timeout=120s 2>&1 } -ArgumentList $ts
     $aberto = $false
-    for ($i = 0; $i -lt 100; $i++) {
-      Start-Sleep -Seconds 3
+    for ($i = 0; $i -lt 60; $i++) {   # no maximo 2 minutos
+      Start-Sleep -Seconds 2
       $out = (Receive-Job $job -Keep | Out-String)
       if (-not $aberto -and $out -match '(https://login\.tailscale\.com/\S+)') { Start-Process $Matches[1]; $aberto = $true }
       $tsIp = (& $ts ip -4 2>$null | Select-Object -First 1)
@@ -1533,29 +1533,32 @@ $publico = ''
 if ($querFunnel -and $tsIp) {
   Titulo "Endereco publico seguro (Tailscale Funnel)"
   # Cada chamada ao tailscale tem limite de tempo, para a instalacao nunca ficar bloqueada
-  $out = TsRapido @('funnel', '--bg', '8080') 30
+  $out = TsRapido @('funnel', '--bg', '8080') 15
   if ($out -match '(https://login\.tailscale\.com/\S+)') {
     Start-Process $Matches[1]
-    Write-Host "  No browser que abriu, carrega em 'Enable' para ativar o Funnel. Espero no maximo 3 minutos..."
-    for ($i = 0; $i -lt 36; $i++) {
+    Write-Host "  No browser que abriu, carrega em 'Enable' para ativar o Funnel. Espero no maximo 90 segundos..."
+    for ($i = 0; $i -lt 18; $i++) {
       Start-Sleep -Seconds 5
-      $out = TsRapido @('funnel', '--bg', '8080') 20
+      $out = TsRapido @('funnel', '--bg', '8080') 10
       if ($out -notmatch 'login\.tailscale\.com') { break }
     }
     if ($out -match 'login\.tailscale\.com') { Aviso "O Funnel ainda nao foi ativado no browser. Podes ativa-lo depois com o link acima." }
   }
   if ($okConectores -and $out -notmatch 'login\.tailscale\.com') {
-    TsRapido @('funnel', '--bg', '--set-path', '/mcp', 'http://127.0.0.1:8765/mcp') 20 | Out-Null
-    TsRapido @('funnel', '--bg', '--set-path', '/tts', 'http://127.0.0.1:8765/tts') 20 | Out-Null
-    TsRapido @('funnel', '--bg', '--set-path', '/estado', 'http://127.0.0.1:8765/estado') 20 | Out-Null
-    TsRapido @('funnel', '--bg', '--set-path', '/stt', 'http://127.0.0.1:8765/stt') 20 | Out-Null
+    # os 4 caminhos configuram-se ao mesmo tempo (antes eram um a um, ate 20 s cada)
+    $jobsF = foreach ($c in 'mcp', 'tts', 'estado', 'stt') {
+      Start-Job -ScriptBlock { param($exe, $c) & $exe funnel --bg --set-path "/$c" "http://127.0.0.1:8765/$c" 2>&1 | Out-Null } -ArgumentList $ts, $c
+    }
+    Wait-Job $jobsF -Timeout 20 | Out-Null
+    $jobsF | Stop-Job -ErrorAction SilentlyContinue
+    $jobsF | Remove-Job -Force -ErrorAction SilentlyContinue
   }
   try {
-    $dns = ((TsRapido @('status', '--json') 20) | ConvertFrom-Json).Self.DNSName
+    $dns = ((TsRapido @('status', '--json') 10) | ConvertFrom-Json).Self.DNSName
     if ($dns) { $publico = "https://" + $dns.TrimEnd('.') }
   } catch { }
   if ($publico) {
-    try { Invoke-WebRequest "$publico/health" -UseBasicParsing -TimeoutSec 20 | Out-Null; Ok "Endereco publico ativo: $publico" }
+    try { Invoke-WebRequest "$publico/health" -UseBasicParsing -TimeoutSec 8 | Out-Null; Ok "Endereco publico ativo: $publico" }
     catch { Ok "Endereco publico: $publico (pode demorar 1-2 minutos a ficar ativo)" }
   } else { Aviso "Nao consegui ativar o Funnel. Podes usar o Tailscale no telemovel em vez dele." }
 }
