@@ -418,6 +418,33 @@ Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
 Titulo "A preparar a atualizacao"
 # Se a IA ja estiver a correr, para o chat, as imagens e os conectores (os ficheiros ficam bloqueados enquanto correm).
 # No fim do instalador volta tudo a arrancar.
+Titulo "Permissoes de administrador (aceita a janela do Windows que vai aparecer)"
+$portas = @(8080, 8188, 8765)
+$lista = ($portas -join ',')
+$fw = @"
+Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' -and `$_.InterfaceAlias -notmatch 'Tailscale' } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'IA Local (Open WebUI)' -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
+New-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress 100.64.0.0/10 -Action Allow -Profile Any | Out-Null
+# Acordar pela rede (Wake-on-LAN): liga a opcao nas placas de rede, se existir
+Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
+  `$n = `$_.Name
+  Get-NetAdapterAdvancedProperty -Name `$n -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName -match 'Magic|Wake on|WoL|Acordar' } | ForEach-Object {
+    `$v = `$_.ValidDisplayValues | Where-Object { `$_ -match 'Enabl|Ativ|On' } | Select-Object -First 1
+    if (`$v) { Set-NetAdapterAdvancedProperty -Name `$n -DisplayName `$_.DisplayName -DisplayValue `$v -ErrorAction SilentlyContinue }
+  }
+  try { Set-NetAdapterPowerManagement -Name `$n -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue } catch { }
+  powercfg /deviceenablewake "`$(`$_.InterfaceDescription)" 2>`$null | Out-Null
+}
+"@
+try {
+  $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $fw
+  if ($p.ExitCode -eq 0) { Ok "Firewall: portas $lista abertas na rede de casa e no Tailscale (pedido de administrador feito agora, so uma vez)" }
+  else { Aviso "Nao foi possivel configurar a firewall." }
+} catch { Aviso "Permissao de administrador recusada. O telemovel pode nao conseguir ligar." }
+
 # Aviso para a bandeja: enquanto este ficheiro existir (e este processo estiver vivo) nao religa os servicos parados
 $script:bloqueio = Join-Path $HOME 'IA-Local-instalacao.lock'
 try { Set-Content -Path $script:bloqueio -Value $PID -Encoding ASCII } catch { }
@@ -1018,33 +1045,7 @@ else {
 
 # ---------------------------------------------------------------
 Titulo "8/9  Firewall e lancador"
-$portas = @(8080)
-if ($okImagens) { $portas += 8188 }
-if ($okConectores) { $portas += 8765 }
-$lista = ($portas -join ',')
-$fw = @"
-Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' -and `$_.InterfaceAlias -notmatch 'Tailscale' } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
-Remove-NetFirewallRule -DisplayName 'IA Local (Open WebUI)' -ErrorAction SilentlyContinue
-Remove-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -ErrorAction SilentlyContinue
-Remove-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
-New-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress 100.64.0.0/10 -Action Allow -Profile Any | Out-Null
-# Acordar pela rede (Wake-on-LAN): liga a opcao nas placas de rede, se existir
-Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
-  `$n = `$_.Name
-  Get-NetAdapterAdvancedProperty -Name `$n -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName -match 'Magic|Wake on|WoL|Acordar' } | ForEach-Object {
-    `$v = `$_.ValidDisplayValues | Where-Object { `$_ -match 'Enabl|Ativ|On' } | Select-Object -First 1
-    if (`$v) { Set-NetAdapterAdvancedProperty -Name `$n -DisplayName `$_.DisplayName -DisplayValue `$v -ErrorAction SilentlyContinue }
-  }
-  try { Set-NetAdapterPowerManagement -Name `$n -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue } catch { }
-  powercfg /deviceenablewake "`$(`$_.InterfaceDescription)" 2>`$null | Out-Null
-}
-"@
-try {
-  $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $fw
-  if ($p.ExitCode -eq 0) { Ok "Firewall: portas $lista abertas na rede de casa e no Tailscale" }
-  else { Aviso "Nao foi possivel configurar a firewall." }
-} catch { Aviso "Permissao de administrador recusada. O telemovel pode nao conseguir ligar." }
+# (a firewall e a rede foram configuradas no inicio da instalacao, para a janela do Windows aparecer enquanto estas presente)
 
 # Confirma se a placa de rede em uso ficou "armada" para acordar o portatil (Wake-on-LAN)
 try {
