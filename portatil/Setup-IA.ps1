@@ -1453,6 +1453,33 @@ if (-not $owOk) {
       }
     }
 
+    # Qwen4 comprimido (llama.cpp): liga o servidor local ao Open WebUI. As variaveis de ambiente so valem na primeira
+    # execucao do Open WebUI (depois fica a configuracao guardada), por isso cria-se a ligacao pela API.
+    if ($script:LlamaCfg) {
+      try {
+        $cfgO = Invoke-RestMethod 'http://127.0.0.1:8080/openai/config' -Headers $h
+        $urlsO = @($cfgO.OPENAI_API_BASE_URLS | Where-Object { $_ }); $chavesO = @(); $confsO = @{}
+        $alvo = 'http://127.0.0.1:8081/v1'
+        # reconstroi as listas sem entradas vazias e sem duplicar a nossa
+        $i = 0
+        foreach ($u in @($cfgO.OPENAI_API_BASE_URLS)) {
+          if ($u -and $u -ne $alvo -and $u -ne 'http://localhost:8081/v1') {
+            $chavesO += [string]@($cfgO.OPENAI_API_KEYS)[$i]
+            $confsO["$($chavesO.Count - 1)"] = @{ enable = $true }
+          } elseif (-not $u) { } 
+          $i++
+        }
+        $urlsO = @(@($cfgO.OPENAI_API_BASE_URLS) | Where-Object { $_ -and $_ -ne $alvo -and $_ -ne 'http://localhost:8081/v1' })
+        $urlsO += $alvo; $chavesO += 'sem-chave'
+        $confsO["$($urlsO.Count - 1)"] = @{ enable = $true; connection_type = 'local'; prefix_id = ''; tags = @(); model_ids = @(); auth_type = 'bearer' }
+        $corpoO = @{ ENABLE_OPENAI_API = $true; OPENAI_API_BASE_URLS = $urlsO; OPENAI_API_KEYS = $chavesO; OPENAI_API_CONFIGS = $confsO } | ConvertTo-Json -Depth 6
+        Invoke-RestMethod 'http://127.0.0.1:8080/openai/config/update' -Method Post -Headers $h -ContentType 'application/json' -Body $corpoO | Out-Null
+        Ok "Qwen4 comprimido ligado ao Open WebUI (modelo 'qwen4-gsq' no seletor)"
+      } catch {
+        Aviso "Nao consegui ligar o Qwen4 comprimido ao Open WebUI: $($_.Exception.Message). Liga-o em Definicoes > Ligacoes: http://127.0.0.1:8081/v1"
+      }
+    }
+
     # Modelos "Imagem (ComfyUI)" e "Video (Wan 2.2)" no seletor do chat
     if (Test-Path $funcMedia) {
       try {
