@@ -489,6 +489,9 @@ function Baixar-Ficheiro($url, $destino, $rotulo) {
   } catch { Aviso "Falhou o descarregamento: $($_.Exception.Message)"; return $false }
 }
 function Obter-Gsq {
+  # O repositorio ISTA-DASLab so funciona no llama.cpp: o GGUF e 'parte 1 de 2' e a parte 2 e a tabela n-gram (ngram/*.gguf, 22 a 41 GB). O Ollama nao a importa.
+  Aviso 'O Qwen4 comprimido (GSQ-RCO) precisa da tabela n-gram e so corre no llama.cpp; o Ollama nao o importa. Ignorado.'
+  return $false
   if ((& $ollama list) -match [regex]::Escape($script:GsqTag)) { Ok "$($script:GsqTag) ja instalado"; return $true }
   try { $v = [version]((Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version -replace '[^0-9.].*$', ''); if ($v -lt [version]'0.40.21') { Aviso "O Qwen4 comprimido precisa do Ollama 0.40.21 ou mais recente. Ignorado."; return $false } } catch { }
   $repo = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'
