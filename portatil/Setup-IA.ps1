@@ -493,8 +493,17 @@ function Obter-Gsq {
   try { $v = [version]((Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version -replace '[^0-9.].*$', ''); if ($v -lt [version]'0.40.21') { Aviso "O Qwen4 comprimido precisa do Ollama 0.40.21 ou mais recente. Ignorado."; return $false } } catch { }
   $repo = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'
   try {
-    $info = Invoke-RestMethod "https://huggingface.co/api/models/$repo" -TimeoutSec 30
-    $fich = @($info.siblings | ForEach-Object { $_.rfilename } | Where-Object { $_ -match 'IQ3_XXS' -and $_ -match '\.gguf$' -and $_ -notmatch '^ngram/|mmproj|BF16' })
+    $info = Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30
+    $todos = @($info.siblings | Where-Object { $_.rfilename -match '\.gguf$' })
+    Write-Host "  Ficheiros .gguf do repositorio:"
+    foreach ($t in $todos) { Write-Host ("    {0}  ({1:N2} GB)" -f $t.rfilename, ([double]$t.size / 1GB)) }
+    $fich = @($todos | ForEach-Object { $_.rfilename } | Where-Object { $_ -match 'IQ3_XXS' -and $_ -notmatch '^ngram/|mmproj|BF16' })
+    # Se a primeira parte tem o formato ...-00001-of-0000N.gguf, as outras partes sao as que partilham o mesmo prefixo (mesmo noutra pasta ou sem "IQ3_XXS" no nome)
+    $p1 = $fich | Where-Object { $_ -match '-0*1-of-(\d+)\.gguf$' } | Select-Object -First 1
+    if ($p1) {
+      $pref = $p1 -replace '-0*1-of-\d+\.gguf$', ''
+      $fich = @($todos | ForEach-Object { $_.rfilename } | Where-Object { $_.StartsWith($pref) -and $_ -match '-\d+-of-\d+\.gguf$' })
+    }
   } catch { Aviso "Nao consegui ler a lista de ficheiros do Hugging Face: $($_.Exception.Message)"; return $false }
   if ($fich.Count -eq 0) { Aviso "Nao encontrei o ficheiro IQ3_XXS no repositorio $repo."; return $false }
   # O ficheiro pode vir dividido em partes (...-00001-of-00002.gguf): descarregam-se todas e juntam-se com o llama-gguf-split
@@ -502,7 +511,7 @@ function Obter-Gsq {
   $dividido = ($partes[0] -match '-0*1-of-(\d+)\.gguf$')
   if ($dividido) {
     $totalPartes = [int]$Matches[1]
-    if ($partes.Count -ne $totalPartes) { Aviso "Faltam partes do ficheiro IQ3_XXS ($($partes.Count) de $totalPartes). Ignorado."; return $false }
+    if ($partes.Count -ne $totalPartes) { Aviso "Faltam partes do ficheiro IQ3_XXS ($($partes.Count) de $totalPartes). Ficheiros .gguf no repositorio: $((@($todos | ForEach-Object { $_.rfilename })) -join '; '). Ignorado."; return $false }
   } elseif ($partes.Count -gt 1) { Aviso "Encontrei varios ficheiros IQ3_XXS ($($partes -join ', ')) e nao sei qual usar. Ignorado."; return $false }
   $drv = Split-Path -Qualifier $HOME
   $precisa = if ($dividido) { 44 } else { 32 }
