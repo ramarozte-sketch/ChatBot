@@ -31,6 +31,7 @@ $catalogo = [ordered]@{
   'qwen3.6:27b'     = @{ gb = 18; desc = 'Qwen 3.6 27B (denso) — o mais forte em código; ideal com placa de 24 GB' }
   'qwen3.8:27b'     = @{ gb = 18; desc = 'Qwen 3.8 27B (denso) — o mais inteligente em ferramentas e código; mais lento que o 35B MoE numa placa de 8 GB' }
   'qwen4:35b-a3b' = @{ gb = 36; desc = 'Qwen 4 35B (MoE, 4 bits) — EXPERIMENTAL, lançado a 4/12/2026; precisa do Ollama 0.40.21 ou mais recente; muito grande para 8 GB de placa + 32 GB de RAM, será lento' }
+  'llamacpp:qwen4-gsq' = @{ gb = 38; desc = 'Qwen 4 35B comprimido (IQ3_XXS) com llama.cpp — EXPERIMENTAL; 15,5 GB + tabela n-gram (22 a 41 GB); motor próprio (porta 8081) em vez do Ollama; os especialistas ficam na RAM' }
   'qwen3.6:27b-coding-mxfp8'     = @{ gb = 31; desc = 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar' }
   'qwen3.6:35b-a3b-coding-mxfp8' = @{ gb = 38; desc = 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar' }
   'qwen3.5:9b'      = @{ gb = 6.6; desc = 'Qwen 3.5 9B — rápido, vê imagens; ótimo como modelo rápido' }

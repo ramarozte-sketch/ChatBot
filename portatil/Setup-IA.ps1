@@ -461,7 +461,8 @@ Ok "Ollama a correr"
 Titulo "3/9  Modelos de texto (download grande)"
 # Qwen4 35B comprimido (ISTA-DASLab, GSQ-RCO, IQ3_XXS ~14 GB): nao esta na biblioteca do Ollama; descarrega-se o GGUF do Hugging Face
 # e importa-se com um Modelfile. EXPERIMENTAL: se o Ollama recusar o ficheiro, avisa e continua com os outros modelos.
-$script:GsqTag = 'qwen4-gsq:iq3_xxs'
+$script:GsqTag = 'llamacpp:qwen4-gsq'
+$script:LlamaCfg = $null
 function Baixar-Ficheiro($url, $destino, $rotulo) {
   try {
     Add-Type -AssemblyName System.Net.Http
@@ -489,91 +490,64 @@ function Baixar-Ficheiro($url, $destino, $rotulo) {
   } catch { Aviso "Falhou o descarregamento: $($_.Exception.Message)"; return $false }
 }
 function Obter-Gsq {
-  # O repositorio ISTA-DASLab so funciona no llama.cpp: o GGUF e 'parte 1 de 2' e a parte 2 e a tabela n-gram (ngram/*.gguf, 22 a 41 GB). O Ollama nao a importa.
-  Aviso 'O Qwen4 comprimido (GSQ-RCO) precisa da tabela n-gram e so corre no llama.cpp; o Ollama nao o importa. Ignorado.'
-  return $false
-  if ((& $ollama list) -match [regex]::Escape($script:GsqTag)) { Ok "$($script:GsqTag) ja instalado"; return $true }
-  try { $v = [version]((Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version -replace '[^0-9.].*$', ''); if ($v -lt [version]'0.40.21') { Aviso "O Qwen4 comprimido precisa do Ollama 0.40.21 ou mais recente. Ignorado."; return $false } } catch { }
+  # Qwen4 comprimido (ISTA-DASLab GSQ-RCO): nao corre no Ollama; precisa do llama.cpp (PR #33626) e da tabela n-gram (ficheiro "parte 2").
+  # Descarrega o llama.cpp (CUDA), a parte 1 do IQ3_XXS e a tabela n-gram; o servidor e criado mais abaixo (porta 8081) e ligado ao Open WebUI.
+  $pasta = Join-Path $HOME 'IA-Local-llamacpp'
+  $bin = Join-Path $pasta 'bin'
+  $mod = Join-Path $pasta 'modelos'
+  New-Item -ItemType Directory -Force -Path $bin, $mod | Out-Null
   $repo = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'
+  # 1) Lista de ficheiros do repositorio
   try {
     $info = Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30
     $todos = @($info.siblings | Where-Object { $_.rfilename -match '\.gguf$' })
-    Write-Host "  Ficheiros .gguf do repositorio:"
-    foreach ($t in $todos) { Write-Host ("    {0}  ({1:N2} GB)" -f $t.rfilename, ([double]$t.size / 1GB)) }
-    $fich = @($todos | ForEach-Object { $_.rfilename } | Where-Object { $_ -match 'IQ3_XXS' -and $_ -notmatch '^ngram/|mmproj|BF16' })
-    # Se a primeira parte tem o formato ...-00001-of-0000N.gguf, as outras partes sao as que partilham o mesmo prefixo (mesmo noutra pasta ou sem "IQ3_XXS" no nome)
-    $p1 = $fich | Where-Object { $_ -match '-0*1-of-(\d+)\.gguf$' } | Select-Object -First 1
-    if ($p1) {
-      $pref = $p1 -replace '-0*1-of-\d+\.gguf$', ''
-      $fich = @($todos | ForEach-Object { $_.rfilename } | Where-Object { $_.StartsWith($pref) -and $_ -match '-\d+-of-\d+\.gguf$' })
-    }
   } catch { Aviso "Nao consegui ler a lista de ficheiros do Hugging Face: $($_.Exception.Message)"; return $false }
-  if ($fich.Count -eq 0) { Aviso "Nao encontrei o ficheiro IQ3_XXS no repositorio $repo."; return $false }
-  # O ficheiro pode vir dividido em partes (...-00001-of-00002.gguf): descarregam-se todas e juntam-se com o llama-gguf-split
-  $partes = @($fich | Sort-Object)
-  $dividido = ($partes[0] -match '-0*1-of-(\d+)\.gguf$')
-  if ($dividido) {
-    $totalPartes = [int]$Matches[1]
-    if ($partes.Count -ne $totalPartes) { Aviso "Faltam partes do ficheiro IQ3_XXS ($($partes.Count) de $totalPartes). Ficheiros .gguf no repositorio: $((@($todos | ForEach-Object { $_.rfilename })) -join '; '). Ignorado."; return $false }
-  } elseif ($partes.Count -gt 1) { Aviso "Encontrei varios ficheiros IQ3_XXS ($($partes -join ', ')) e nao sei qual usar. Ignorado."; return $false }
-  $drv = Split-Path -Qualifier $HOME
-  $precisa = if ($dividido) { 44 } else { 32 }
-  try { $livre = (Get-PSDrive ($drv.TrimEnd(':'))).Free / 1GB; if ($livre -lt $precisa) { Aviso ("Pouco espaco livre ({0:N0} GB); preciso de uns {1} GB durante a importacao (os ficheiros temporarios sao apagados no fim)." -f $livre, $precisa) } } catch { }
-  $pastaGguf = Join-Path $HOME 'IA-Local-gguf'
-  New-Item -ItemType Directory -Force -Path $pastaGguf | Out-Null
-  $locais = @()
-  $n = 0
-  foreach ($f in $partes) {
-    $n++
-    $dest = Join-Path $pastaGguf (Split-Path $f -Leaf)
-    Write-Host "  A descarregar $f (Hugging Face)..."
-    $url = "https://huggingface.co/$repo/resolve/main/" + (($f -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
-    $rot = "Qwen4 comprimido (IQ3_XXS) parte $n de $($partes.Count)"
-    if (-not (Baixar-Ficheiro $url $dest $rot)) { Aviso "Download incompleto do Qwen4 comprimido; volta a correr para continuar de onde parou."; return $false }
-    $locais += $dest
-  }
-  $dest = $locais[0]
-  if ($dividido) {
-    Write-Host "  A juntar as partes do ficheiro..."
-    if ($Progresso) { Emitir 'INFO' 'Qwen4 comprimido - a juntar as partes' }
-    $split = Get-ChildItem -LiteralPath (Join-Path $pastaGguf 'ferramentas') -Recurse -Filter 'llama-gguf-split.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-    if (-not $split) {
-      try {
-        $rel = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30
-        $asset = $rel.assets | Where-Object { $_.name -match 'bin-win-(cpu|avx2)-x64\.zip$' } | Select-Object -First 1
-        if (-not $asset) { throw 'nao encontrei o pacote do llama.cpp para Windows' }
-        $zip = Join-Path $pastaGguf 'llama-cpp.zip'
-        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
-        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $pastaGguf 'ferramentas') -Force
-        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
-        $split = Get-ChildItem -LiteralPath (Join-Path $pastaGguf 'ferramentas') -Recurse -Filter 'llama-gguf-split.exe' | Select-Object -First 1
-      } catch { Aviso "Nao consegui obter a ferramenta para juntar as partes: $($_.Exception.Message)"; return $false }
+  $parte1 = $todos | Where-Object { $_.rfilename -match 'IQ3_XXS' -and $_.rfilename -match '-0*1-of-\d+\.gguf$' -and $_.rfilename -notmatch '^ngram/|mmproj' } | Select-Object -First 1
+  $bf16 = $todos | Where-Object { $_.rfilename -match '^ngram/.*BF16\.gguf$' } | Select-Object -First 1
+  $q8 = $todos | Where-Object { $_.rfilename -match '^ngram/.*Q8_0\.gguf$' } | Select-Object -First 1
+  if (-not $parte1 -or (-not $bf16 -and -not $q8)) { Aviso "Nao encontrei no repositorio a parte 1 do IQ3_XXS e a tabela n-gram. Ignorado."; return $false }
+  # 2) Espaco: BF16 (41 GB, recomendada) se houver folga, senao Q8_0 (22 GB)
+  $livre = 0
+  try { $livre = (Get-PSDrive ((Split-Path -Qualifier $HOME).TrimEnd(':'))).Free / 1GB } catch { }
+  $ng = $bf16
+  if (-not $ng -or ($q8 -and $livre -gt 0 -and $livre -lt 75)) { $ng = $q8 }
+  $precisa = ([double]$parte1.size + [double]$ng.size) / 1GB + 2
+  if ($livre -gt 0 -and $livre -lt $precisa) { Aviso ("Espaco livre insuficiente ({0:N0} GB; preciso de {1:N0} GB). Ignorado." -f $livre, $precisa); return $false }
+  # 3) llama.cpp para Windows com CUDA (versao mais recente)
+  $tagFich = Join-Path $bin 'versao.txt'
+  try {
+    $rel = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30
+    $tagAtual = if (Test-Path $tagFich) { (Get-Content $tagFich -Raw).Trim() } else { '' }
+    if (-not (Test-Path (Join-Path $bin 'llama-server.exe')) -or $tagAtual -ne $rel.tag_name) {
+      $cands = @($rel.assets | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-[\d.]+-x64\.zip$' })
+      if ($cands.Count -eq 0) { throw 'nao encontrei o pacote CUDA do llama.cpp para Windows' }
+      $zipA = $cands | Sort-Object { [version]([regex]::Match($_.name, 'cuda-([\d.]+)-x64').Groups[1].Value) } -Descending | Select-Object -First 1
+      $ver = [regex]::Match($zipA.name, 'cuda-([\d.]+)-x64').Groups[1].Value
+      $zipR = $rel.assets | Where-Object { $_.name -match "^cudart-llama-bin-win-cuda-$([regex]::Escape($ver))-x64\.zip$" } | Select-Object -First 1
+      foreach ($a in @($zipA, $zipR)) {
+        if (-not $a) { continue }
+        Write-Host "  A descarregar $($a.name)..."
+        $z = Join-Path $pasta $a.name
+        if (-not (Baixar-Ficheiro $a.browser_download_url $z "llama.cpp ($($rel.tag_name))")) { throw "download de $($a.name) falhou" }
+        Expand-Archive -LiteralPath $z -DestinationPath $bin -Force
+        Remove-Item -LiteralPath $z -Force -ErrorAction SilentlyContinue
+      }
+      Set-Content -Path $tagFich -Value $rel.tag_name -Encoding ASCII
     }
-    if (-not $split) { Aviso "Nao encontrei o llama-gguf-split.exe no pacote do llama.cpp."; return $false }
-    $junto = Join-Path $pastaGguf 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf'
-    Remove-Item -LiteralPath $junto -Force -ErrorAction SilentlyContinue
-    Push-Location $split.DirectoryName
-    & $split.FullName --merge $locais[0] $junto 2>&1 | Out-Host
-    $okJunta = ($LASTEXITCODE -eq 0)
-    Pop-Location
-    if (-not $okJunta -or -not (Test-Path -LiteralPath $junto)) { Aviso "Nao consegui juntar as partes do ficheiro (as partes ficam em $pastaGguf)."; return $false }
-    foreach ($l in $locais) { Remove-Item -LiteralPath $l -Force -ErrorAction SilentlyContinue }
-    $dest = $junto
+    $srv = Get-ChildItem -LiteralPath $bin -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
+    if (-not $srv) { throw 'llama-server.exe nao encontrado no pacote' }
+  } catch { Aviso "Nao consegui obter o llama.cpp: $($_.Exception.Message)"; return $false }
+  # 4) Ficheiros do modelo (retomaveis)
+  $dest1 = Join-Path $mod (Split-Path $parte1.rfilename -Leaf)
+  $destN = Join-Path $mod (Split-Path $ng.rfilename -Leaf)
+  foreach ($par in @(@($parte1.rfilename, $dest1, 'Qwen4 comprimido (IQ3_XXS)'), @($ng.rfilename, $destN, 'Qwen4 tabela n-gram'))) {
+    $url = "https://huggingface.co/$repo/resolve/main/" + (($par[0] -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
+    Write-Host "  A descarregar $($par[0]) (Hugging Face)..."
+    if (-not (Baixar-Ficheiro $url $par[1] $par[2])) { Aviso "Download incompleto; volta a correr para continuar de onde parou."; return $false }
   }
-  $mf = Join-Path $env:TEMP 'Modelfile-qwen4-gsq'
-  $ctxQ = $(if ($escolha.contextoManual) { [int]$escolha.contexto } else { 16384 })
-  $tentativas = @(@("PARAMETER num_ctx $ctxQ", 'PARAMETER draft_num_predict 0'), @("PARAMETER num_ctx $ctxQ"))
-  foreach ($params in $tentativas) {
-    Escrever-Utf8 $mf ((@("FROM $dest") + $params) -join "`n")
-    & $ollama create $script:GsqTag -f $mf 2>&1 | Out-Host
-    if ($LASTEXITCODE -eq 0) {
-      Remove-Item -LiteralPath $dest -Force -ErrorAction SilentlyContinue
-      Ok "Qwen4 comprimido importado: $($script:GsqTag) (contexto $ctxQ)"
-      return $true
-    }
-  }
-  Aviso "O Ollama recusou o ficheiro do Qwen4 comprimido (pode precisar de uma versao mais recente). O ficheiro ficou em $dest; apaga-o se nao o quiseres."
-  return $false
+  $script:LlamaCfg = @{ exe = $srv.FullName; modelo = $dest1; ngram = $destN; pasta = $pasta }
+  Ok "Qwen4 comprimido (llama.cpp) descarregado. O servidor arranca na porta 8081."
+  return $true
 }
 
 function Puxar-Modelo($m) {
@@ -624,7 +598,7 @@ if (-not $SemModeloGrande) {
 $okEmbed = Puxar-Modelo 'nomic-embed-text'
 foreach ($x in @($escolha.extras)) {
   if (-not $x -or $SemModeloGrande) { continue }
-  if ($x -match 'Qwen4') {
+  if ($x -match 'Qwen4' -and $x -ne $script:GsqTag) {
     # O Qwen4 precisa do Ollama 0.40.21 ou mais recente
     $verOk = $true
     try { $v = [version]((Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version -replace '[^0-9.].*$', ''); $verOk = ($v -ge [version]'0.40.21') } catch { }
@@ -1098,7 +1072,7 @@ if (-not (Test-Path $tmpDrive)) { New-Item -ItemType Directory -Force $tmpDrive 
 function Novo-ServicoCmd($id, $nome, $pasta, $comando, $ambiente = '') {
   $f = Join-Path $webDir "Iniciar-$id.cmd"
   # Se a porta ja estiver em uso, o servico ja esta a correr: nao arranca outra copia
-  $porta = @{ openwebui = 8080; comfyui = 8188; conectores = 8765 }[$id]
+  $porta = @{ openwebui = 8080; comfyui = 8188; conectores = 8765; 'qwen4-llamacpp' = 8081 }[$id]
   $linhaPorta = ''
   if ($porta) { $linhaPorta = "netstat -ano | findstr /R /C:`":$porta .*LISTENING`" >nul 2>&1 && (echo Ja esta a correr. & exit /b 0)" }
   $txt = @"
@@ -1137,9 +1111,37 @@ set DEFAULT_MODELS=$modeloPrincipal
 rem Envia o id da conversa aos conectores (ficheiros criados pela IA ficam numa pasta por conversa)
 set ENABLE_FORWARD_USER_INFO_HEADERS=True
 "@
+if ($script:LlamaCfg) {
+  # Qwen4 comprimido: servidor llama.cpp local (OpenAI-compativel) ligado ao Open WebUI
+  $ambWeb += "`r`nset ENABLE_OPENAI_API=True`r`nset OPENAI_API_BASE_URL=http://127.0.0.1:8081/v1`r`nset OPENAI_API_KEY=sem-chave"
+}
 $launcherWeb = Novo-ServicoCmd 'openwebui' 'Open WebUI (chat)' '%USERPROFILE%\open-webui' '"%USERPROFILE%\open-webui\Scripts\open-webui.exe" serve --host 0.0.0.0 --port 8080' $ambWeb
 $launcherComfy = $null; $launcherCon = $null
 $linhasExtra = ''
+if ($script:LlamaCfg) {
+  $lc = $script:LlamaCfg
+  $ajuda = ''
+  try { $ajuda = (& $lc.exe --help 2>&1 | Out-String) } catch { }
+  $ctxL = if ($escolha.contextoManual -and [int]$escolha.contexto -gt 0) { [int]$escolha.contexto } else { 16384 }
+  $a = @('-m', "`"$($lc.modelo)`"", '--alias', 'qwen4-gsq', '--host', '127.0.0.1', '--port', '8081', '-c', "$ctxL", '-ngl', '99', '--jinja')
+  if ($ajuda -match '--ple') { $a += @('--ple', "`"$($lc.ngram)`"") }
+  elseif (-not (Test-Path ($lc.modelo -replace '-0*1-of-(\d+)\.gguf$', '-00002-of-$1.gguf'))) {
+    # Sem --ple: a tabela n-gram faz de 2a parte (ligacao fisica, nao ocupa mais espaco)
+    $seg = $lc.modelo -replace '-0*1-of-(\d+)\.gguf$', '-00002-of-$1.gguf'
+    try { New-Item -ItemType HardLink -Path $seg -Target $lc.ngram | Out-Null } catch { Copy-Item -LiteralPath $lc.ngram -Destination $seg }
+  }
+  # Placa pequena: os especialistas do MoE ficam na RAM (so 3B ativos por token), o resto na placa
+  $nMoe = if ($vram -ge 16) { 0 } elseif ($vram -ge 12) { 24 } else { 99 }
+  if ($nMoe -gt 0) { if ($ajuda -match '--n-cpu-moe') { $a += @('--n-cpu-moe', "$nMoe") } else { $a += @('-ot', '"\.ffn_.*_exps\.=CPU"') } }
+  if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
+  $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
+  $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
+  Start-Process -FilePath $launcherLlama -WindowStyle Hidden
+  Write-Host "  A arrancar o Qwen4 comprimido (pode demorar 1-3 minutos a carregar)..."
+  $prontoL = $false
+  for ($i = 0; $i -lt 40 -and -not $prontoL; $i++) { Start-Sleep 6; try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { } }
+  if ($prontoL) { Ok 'Qwen4 comprimido a responder (modelo qwen4-gsq no chat)' } else { Aviso "O servidor do Qwen4 comprimido nao respondeu. Ve IA-Local-registos\qwen4-llamacpp.log: a versao do llama.cpp pode ainda nao suportar o Qwen4 (PR 33626)." }
+}
 if ($okImagens) {
   $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' '"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188'
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherComfy`"`r`n"
