@@ -1292,6 +1292,10 @@ elseif (Test-Path $funcMediaLocal) { Remove-Item "$funcMedia.novo" -ErrorAction 
 # Funcao do Open WebUI: modelo "Automatico" (escolhe entre o rapido e o grande conforme a pergunta)
 $funcAuto = Join-Path $webDir 'ia_local_auto.py'
 $funcAutoLocal = Join-Path $aqui 'ia_local_auto.py'
+$funcFich = Join-Path $webDir 'ia_local_ficheiros.py'
+$funcFichLocal = Join-Path $aqui 'ia_local_ficheiros.py'
+if (Descarregar "$repoRaw/ia_local_ficheiros.py" "$funcFich.novo") { Move-Item "$funcFich.novo" $funcFich -Force }
+elseif (Test-Path $funcFichLocal) { Remove-Item "$funcFich.novo" -ErrorAction SilentlyContinue; Copy-Item $funcFichLocal $funcFich -Force }
 if (Descarregar "$repoRaw/ia_local_auto.py" "$funcAuto.novo") { Move-Item "$funcAuto.novo" $funcAuto -Force }
 elseif (Test-Path $funcAutoLocal) { Remove-Item "$funcAuto.novo" -ErrorAction SilentlyContinue; Copy-Item $funcAutoLocal $funcAuto -Force }
 try { Escrever-Utf8 (Join-Path $webDir 'auto-modelos.json') ((@{ rapido = $escolha.rapido; grande = $modeloPrincipal }) | ConvertTo-Json) } catch { }
@@ -1516,6 +1520,25 @@ if (-not $owOk) {
         Ok "No chat do PC ja tens os modelos 'Imagem (ComfyUI)' e 'Video (Wan 2.2)' no seletor de modelos"
       } catch {
         Aviso "Nao consegui adicionar os modelos de imagem e video ao Open WebUI: $($_.Exception.Message)"
+      }
+    }
+
+    # Filtro "Ficheiros": a IA grava ficheiros no portatil (aba Ficheiros) em vez de despejar o codigo no chat
+    if (Test-Path $funcFich) {
+      try {
+        $codigoF = [IO.File]::ReadAllText($funcFich, [Text.Encoding]::UTF8)
+        $fbF = @{ id = 'ia_local_ficheiros'; name = 'IA Local: Ficheiros'; content = $codigoF
+                  meta = @{ description = 'Grava os ficheiros pedidos no portatil em vez de despejar o codigo no chat' } } | ConvertTo-Json -Depth 5
+        $existeF = $true
+        try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros' -Headers $h | Out-Null } catch { $existeF = $false }
+        $uF = if ($existeF) { 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros/update' } else { 'http://127.0.0.1:8080/api/v1/functions/create' }
+        Invoke-RestMethod $uF -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($fbF)) | Out-Null
+        $fF = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros' -Headers $h
+        if (-not $fF.is_active) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros/toggle' -Method Post -Headers $h | Out-Null }
+        if (-not $fF.is_global) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros/toggle/global' -Method Post -Headers $h | Out-Null }
+        Ok "Ficheiros pedidos a IA passam a ser gravados no portatil (aba Ficheiros), em vez de colar o codigo no chat"
+      } catch {
+        Aviso "Nao consegui ativar o filtro de ficheiros no Open WebUI: $($_.Exception.Message)"
       }
     }
 

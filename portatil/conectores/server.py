@@ -683,14 +683,11 @@ def _nome_ficheiro(nome: str) -> str:
     return n
 
 
-@mcp.tool(title="Ficheiros: criar", annotations=READ)  # so escreve na pasta IA-Local-ficheiros (nao destrutivo), por isso nao pede confirmacao
-def ficheiros_criar(nome: str, conteudo: str) -> str:
-    """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
+def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: str) -> tuple[str, int, Path]:
     n = _nome_ficheiro(nome)
     b = conteudo.encode("utf-8")
     if len(b) > _FICH_MAX:
         raise RuntimeError("Ficheiro demasiado grande (mais de 5 MB)")
-    pasta, titulo, origem = _contexto_conversa()
     d = FICHEIROS_DIR / pasta
     d.mkdir(parents=True, exist_ok=True)
     meta = d / "_conversa.json"
@@ -700,7 +697,15 @@ def ficheiros_criar(nome: str, conteudo: str) -> str:
     if f.exists():
         f.with_name(f.name + ".anterior").write_bytes(f.read_bytes())
     f.write_bytes(b)
-    return f"Ficheiro criado: {n} ({len(b)} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}."
+    return n, len(b), f
+
+
+@mcp.tool(title="Ficheiros: criar", annotations=READ)  # so escreve na pasta IA-Local-ficheiros (nao destrutivo), por isso nao pede confirmacao
+def ficheiros_criar(nome: str, conteudo: str) -> str:
+    """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
+    pasta, titulo, origem = _contexto_conversa()
+    n, tam, f = _gravar_ficheiro(nome, conteudo, pasta, titulo, origem)
+    return f"Ficheiro criado: {n} ({tam} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}."
 
 
 @mcp.tool(title="Ficheiros: listar", annotations=READ)
@@ -1713,6 +1718,24 @@ class ChaveDeAcesso:
                 await self._resp(send, 200, json.dumps({"resultado": res}, ensure_ascii=False).encode())
             except Exception as e:
                 await self._resp(send, 500, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/ficheiro-criar") and scope.get("method") == "POST":
+            body = b""
+            while True:
+                msg = await receive()
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            try:
+                d = json.loads(body or b"{}")
+                chat = (query.get("chat") or [""])[0]
+                if not chat:
+                    raise RuntimeError("falta o id da conversa")
+                n, tam, _f = await asyncio.to_thread(_gravar_ficheiro, str(d.get("nome") or ""), str(d.get("conteudo") or ""),
+                                                     "web-" + _slug(chat), "", "web")
+                await self._resp(send, 200, json.dumps({"nome": n, "bytes": tam}, ensure_ascii=False).encode())
+            except Exception as e:
+                await self._resp(send, 400, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
             return
         if path.rstrip("/").endswith("/estado/ficheiros") and scope.get("method") == "GET":
             await self._resp(send, 200, json.dumps(await asyncio.to_thread(ficheiros_agrupados), ensure_ascii=False).encode())
