@@ -1513,7 +1513,20 @@ if (-not $owOk) {
           try { $visto = (@((Invoke-RestMethod 'http://127.0.0.1:8080/api/models?refresh=true' -Headers $h).data | Where-Object { $_.id -match 'qwen4-gsq' }).Count -gt 0) } catch { }
           if (-not $visto) { Start-Sleep 5 }
         }
-        if ($visto) { Ok "Qwen4 comprimido ligado ao Open WebUI (modelo 'qwen4-gsq' no seletor)" }
+        if ($visto) {
+          Ok "Qwen4 comprimido ligado ao Open WebUI (modelo 'qwen4-gsq' no seletor)"
+          # Sem as ferramentas internas do Open WebUI (skills, memorias, bases de conhecimento...): o modelo perdia tempo a usa-las
+          # e cada uma soma tokens ao pedido. Ficam so as ferramentas dos conectores.
+          try {
+            $semInternas = @{ time = $false; memory = $false; chat = $false; notes = $false; knowledge = $false; channels = $false; web_search = $false; image_generation = $false; code_interpreter = $false; skills = $false; tasks = $false }
+            $mq = @{ id = 'qwen4-gsq'; base_model_id = $null; name = 'qwen4-gsq'; params = @{}; is_active = $true
+                     meta = @{ description = 'Qwen4 comprimido (llama.cpp)'; builtinTools = $semInternas; capabilities = @{ builtin_tools = $false } } } | ConvertTo-Json -Depth 6
+            $corpoQ = [Text.Encoding]::UTF8.GetBytes($mq)
+            try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/create' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $corpoQ | Out-Null }
+            catch { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/model/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $corpoQ | Out-Null }
+            Ok "Qwen4 comprimido: ferramentas internas do Open WebUI desligadas (so os conectores)"
+          } catch { Aviso "Nao consegui desligar as ferramentas internas do Open WebUI no qwen4-gsq: $($_.Exception.Message). Faz em Administracao > Modelos > qwen4-gsq > Ferramentas internas." }
+        }
         else { Aviso "Ligacao criada, mas o Open WebUI ainda nao lista o 'qwen4-gsq' (o servidor pode ainda estar a carregar). Carrega em Ctrl+F5 no chat daqui a 1-2 minutos." }
       } catch {
         Aviso "Nao consegui ligar o Qwen4 comprimido ao Open WebUI: $($_.Exception.Message). Liga-o em Definicoes > Ligacoes: http://127.0.0.1:8081/v1"
