@@ -1135,7 +1135,8 @@ if ($script:LlamaCfg) {
   $lc = $script:LlamaCfg
   $ajuda = ''
   try { $ajuda = (& $lc.exe --help 2>&1 | Out-String) } catch { }
-  $ctxL = if ($escolha.contextoManual -and [int]$escolha.contexto -gt 0) { [int]$escolha.contexto } else { 16384 }
+  # As ferramentas e skills do chat somam facilmente 18 mil tokens por pedido: minimo de 32k (ou o contexto escolhido, se maior)
+  $ctxL = [Math]::Max(32768, [int]$escolha.contexto)
   $a = @('-m', "`"$($lc.modelo)`"", '--alias', 'qwen4-gsq', '--host', '127.0.0.1', '--port', '8081', '-c', "$ctxL", '-ngl', '99', '--jinja')
   if ($ajuda -match '--ple') { $a += @('--ple', "`"$($lc.ngram)`"") }
   elseif (-not (Test-Path ($lc.modelo -replace '-0*1-of-(\d+)\.gguf$', '-00002-of-$1.gguf'))) {
