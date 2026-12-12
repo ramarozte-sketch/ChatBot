@@ -1144,11 +1144,7 @@ if ($script:LlamaCfg) {
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
   $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
-  Start-Process -FilePath $launcherLlama -WindowStyle Hidden
-  Write-Host "  A arrancar o Qwen4 comprimido (pode demorar 1-3 minutos a carregar)..."
-  $prontoL = $false
-  for ($i = 0; $i -lt 40 -and -not $prontoL; $i++) { Start-Sleep 6; try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { } }
-  if ($prontoL) { Ok 'Qwen4 comprimido a responder (modelo qwen4-gsq no chat)' } else { Aviso "O servidor do Qwen4 comprimido nao respondeu. Ve IA-Local-registos\qwen4-llamacpp.log: a versao do llama.cpp pode ainda nao suportar o Qwen4 (PR 33626)." }
+  $script:LlamaLauncher = $launcherLlama
 }
 if ($okImagens) {
   $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' '"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188'
@@ -1453,6 +1449,22 @@ if (-not $owOk) {
       }
     }
 
+    # Qwen4 comprimido (llama.cpp): arranca o servidor (da mesma forma que os outros servicos), espera que carregue o modelo
+    if ($script:LlamaCfg -and $script:LlamaLauncher) {
+      $prontoL = $false
+      try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { }
+      if (-not $prontoL) {
+        Write-Host "  A arrancar o Qwen4 comprimido (pode demorar 1-4 minutos a carregar)..."
+        Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
+        for ($i = 0; $i -lt 50 -and -not $prontoL; $i++) { Start-Sleep 5; try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { } }
+      }
+      if ($prontoL) { Ok 'Qwen4 comprimido a responder na porta 8081' }
+      else {
+        $logL = Join-Path $regDir 'qwen4-llamacpp.log'
+        Aviso "O servidor do Qwen4 comprimido nao arrancou. Ultimas linhas do registo:"
+        if (Test-Path $logL) { Get-Content $logL -Tail 6 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray } }
+      }
+    }
     # Qwen4 comprimido (llama.cpp): liga o servidor local ao Open WebUI. As variaveis de ambiente so valem na primeira
     # execucao do Open WebUI (depois fica a configuracao guardada), por isso cria-se a ligacao pela API.
     if ($script:LlamaCfg) {
@@ -1474,7 +1486,13 @@ if (-not $owOk) {
         $confsO["$($urlsO.Count - 1)"] = @{ enable = $true; connection_type = 'local'; prefix_id = ''; tags = @(); model_ids = @(); auth_type = 'bearer' }
         $corpoO = @{ ENABLE_OPENAI_API = $true; OPENAI_API_BASE_URLS = $urlsO; OPENAI_API_KEYS = $chavesO; OPENAI_API_CONFIGS = $confsO } | ConvertTo-Json -Depth 6
         Invoke-RestMethod 'http://127.0.0.1:8080/openai/config/update' -Method Post -Headers $h -ContentType 'application/json' -Body $corpoO | Out-Null
-        Ok "Qwen4 comprimido ligado ao Open WebUI (modelo 'qwen4-gsq' no seletor)"
+        $visto = $false
+        for ($t = 0; $t -lt 4 -and -not $visto; $t++) {
+          try { $visto = (@((Invoke-RestMethod 'http://127.0.0.1:8080/api/models?refresh=true' -Headers $h).data | Where-Object { $_.id -match 'qwen4-gsq' }).Count -gt 0) } catch { }
+          if (-not $visto) { Start-Sleep 5 }
+        }
+        if ($visto) { Ok "Qwen4 comprimido ligado ao Open WebUI (modelo 'qwen4-gsq' no seletor)" }
+        else { Aviso "Ligacao criada, mas o Open WebUI ainda nao lista o 'qwen4-gsq' (o servidor pode ainda estar a carregar). Carrega em Ctrl+F5 no chat daqui a 1-2 minutos." }
       } catch {
         Aviso "Nao consegui ligar o Qwen4 comprimido ao Open WebUI: $($_.Exception.Message). Liga-o em Definicoes > Ligacoes: http://127.0.0.1:8081/v1"
       }
