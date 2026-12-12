@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 1.1
+version: 1.2
 """
 import json
 import re
@@ -22,10 +22,10 @@ EXT = {"html": "html", "htm": "html", "python": "py", "py": "py", "javascript": 
        "kotlin": "kt", "java": "java", "bash": "sh", "sh": "sh", "powershell": "ps1", "ps1": "ps1", "markdown": "md", "md": "md",
        "csv": "csv", "xml": "xml", "sql": "sql", "txt": "txt", "text": "txt", "c": "c", "cpp": "cpp", "yaml": "yml", "yml": "yml"}
 INSTRUCAO = (
-    "Quando o utilizador pedir um ficheiro, jogo, pagina, script, aplicacao ou documento final, NAO escrevas o codigo na resposta. "
-    "Chama a ferramenta ficheiros_criar com o nome (ex.: snake.html) e o conteudo COMPLETO, sem abreviar nem cortar, e responde so com "
-    "uma frase curta a dizer o nome do ficheiro criado e que o encontra na aba Ficheiros. Se a ferramenta nao estiver disponivel, "
-    "escreve o ficheiro completo num unico bloco de codigo, ate ao fim."
+    "O utilizador pediu um ficheiro (jogo, pagina, script, aplicacao ou documento). Nao uses ferramentas. Escreve o ficheiro COMPLETO, do "
+    "principio ao fim, num UNICO bloco de codigo (HTML com CSS e JavaScript no mesmo ficheiro), sem abreviar nem cortar. Faz isto mesmo que "
+    "ja tenhas respondido antes a um pedido igual: nunca digas que o ficheiro ja foi criado sem escreveres o codigo. Depois do bloco escreve "
+    "so uma frase curta; o sistema grava o ficheiro no portatil e mostra o link."
 )
 
 
@@ -64,10 +64,9 @@ class Filter:
             if ultima and PEDIDO.search(_texto(ultima)):
                 msgs.insert(0, {"role": "system", "content": INSTRUCAO})
                 body["messages"] = msgs
-                ids = list(body.get("tool_ids") or [])
-                if self.valves.ferramenta_id and self.valves.ferramenta_id not in ids:
-                    ids.append(self.valves.ferramenta_id)
-                body["tool_ids"] = ids
+                # Sem ferramentas neste pedido: o modelo escreve o ficheiro e o filtro grava-o (mais fiavel e muito mais rapido,
+                # porque as descricoes das ferramentas somavam milhares de tokens a cada pedido)
+                body["tool_ids"] = []
         except Exception:
             pass
         return body
@@ -87,6 +86,10 @@ class Filter:
             blocos = [b for b in BLOCO.finditer(texto) if b.group(2).count("\n") + 1 >= self.valves.linhas_minimas]
             chat = _chat_id(body)
             token = _token()
+            if not blocos and re.search(r"(j[aá] (foi )?criad|est[aá] criad|aba .?ficheiros)", texto, re.IGNORECASE):
+                msgs[-1]["content"] = texto + "\n\n\u26A0\uFE0F Nao foi gravado nenhum ficheiro (a resposta nao trouxe o codigo). Pede outra vez: \"escreve o ficheiro completo\"."
+                body["messages"] = msgs
+                return body
             if not blocos or not chat or not token:
                 return body
             b = max(blocos, key=lambda x: len(x.group(2)))
