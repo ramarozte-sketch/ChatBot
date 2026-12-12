@@ -497,15 +497,57 @@ function Obter-Gsq {
     $fich = @($info.siblings | ForEach-Object { $_.rfilename } | Where-Object { $_ -match 'IQ3_XXS' -and $_ -match '\.gguf$' -and $_ -notmatch '^ngram/|mmproj|BF16' })
   } catch { Aviso "Nao consegui ler a lista de ficheiros do Hugging Face: $($_.Exception.Message)"; return $false }
   if ($fich.Count -eq 0) { Aviso "Nao encontrei o ficheiro IQ3_XXS no repositorio $repo."; return $false }
-  if ($fich.Count -gt 1 -or $fich[0] -match '-of-\d+') { Aviso "O ficheiro IQ3_XXS esta dividido em varias partes ($($fich -join ', ')); o Ollama nao importa partes. Ignorado."; return $false }
+  # O ficheiro pode vir dividido em partes (...-00001-of-00002.gguf): descarregam-se todas e juntam-se com o llama-gguf-split
+  $partes = @($fich | Sort-Object)
+  $dividido = ($partes[0] -match '-0*1-of-(\d+)\.gguf$')
+  if ($dividido) {
+    $totalPartes = [int]$Matches[1]
+    if ($partes.Count -ne $totalPartes) { Aviso "Faltam partes do ficheiro IQ3_XXS ($($partes.Count) de $totalPartes). Ignorado."; return $false }
+  } elseif ($partes.Count -gt 1) { Aviso "Encontrei varios ficheiros IQ3_XXS ($($partes -join ', ')) e nao sei qual usar. Ignorado."; return $false }
   $drv = Split-Path -Qualifier $HOME
-  try { $livre = (Get-PSDrive ($drv.TrimEnd(':'))).Free / 1GB; if ($livre -lt 32) { Aviso ("Pouco espaco livre ({0:N0} GB); preciso de uns 32 GB durante a importacao." -f $livre) } } catch { }
+  $precisa = if ($dividido) { 44 } else { 32 }
+  try { $livre = (Get-PSDrive ($drv.TrimEnd(':'))).Free / 1GB; if ($livre -lt $precisa) { Aviso ("Pouco espaco livre ({0:N0} GB); preciso de uns {1} GB durante a importacao (os ficheiros temporarios sao apagados no fim)." -f $livre, $precisa) } } catch { }
   $pastaGguf = Join-Path $HOME 'IA-Local-gguf'
   New-Item -ItemType Directory -Force -Path $pastaGguf | Out-Null
-  $dest = Join-Path $pastaGguf (Split-Path $fich[0] -Leaf)
-  Write-Host "  A descarregar $($fich[0]) (Hugging Face)..."
-  $url = "https://huggingface.co/$repo/resolve/main/" + (($fich[0] -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
-  if (-not (Baixar-Ficheiro $url $dest 'Qwen4 comprimido (IQ3_XXS)')) { Aviso "Download incompleto do Qwen4 comprimido; volta a correr para continuar de onde parou."; return $false }
+  $locais = @()
+  $n = 0
+  foreach ($f in $partes) {
+    $n++
+    $dest = Join-Path $pastaGguf (Split-Path $f -Leaf)
+    Write-Host "  A descarregar $f (Hugging Face)..."
+    $url = "https://huggingface.co/$repo/resolve/main/" + (($f -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
+    $rot = "Qwen4 comprimido (IQ3_XXS) parte $n de $($partes.Count)"
+    if (-not (Baixar-Ficheiro $url $dest $rot)) { Aviso "Download incompleto do Qwen4 comprimido; volta a correr para continuar de onde parou."; return $false }
+    $locais += $dest
+  }
+  $dest = $locais[0]
+  if ($dividido) {
+    Write-Host "  A juntar as partes do ficheiro..."
+    if ($Progresso) { Emitir 'INFO' 'Qwen4 comprimido - a juntar as partes' }
+    $split = Get-ChildItem -LiteralPath (Join-Path $pastaGguf 'ferramentas') -Recurse -Filter 'llama-gguf-split.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $split) {
+      try {
+        $rel = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30
+        $asset = $rel.assets | Where-Object { $_.name -match 'bin-win-(cpu|avx2)-x64\.zip$' } | Select-Object -First 1
+        if (-not $asset) { throw 'nao encontrei o pacote do llama.cpp para Windows' }
+        $zip = Join-Path $pastaGguf 'llama-cpp.zip'
+        Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $zip -UseBasicParsing
+        Expand-Archive -LiteralPath $zip -DestinationPath (Join-Path $pastaGguf 'ferramentas') -Force
+        Remove-Item -LiteralPath $zip -Force -ErrorAction SilentlyContinue
+        $split = Get-ChildItem -LiteralPath (Join-Path $pastaGguf 'ferramentas') -Recurse -Filter 'llama-gguf-split.exe' | Select-Object -First 1
+      } catch { Aviso "Nao consegui obter a ferramenta para juntar as partes: $($_.Exception.Message)"; return $false }
+    }
+    if (-not $split) { Aviso "Nao encontrei o llama-gguf-split.exe no pacote do llama.cpp."; return $false }
+    $junto = Join-Path $pastaGguf 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS.gguf'
+    Remove-Item -LiteralPath $junto -Force -ErrorAction SilentlyContinue
+    Push-Location $split.DirectoryName
+    & $split.FullName --merge $locais[0] $junto 2>&1 | Out-Host
+    $okJunta = ($LASTEXITCODE -eq 0)
+    Pop-Location
+    if (-not $okJunta -or -not (Test-Path -LiteralPath $junto)) { Aviso "Nao consegui juntar as partes do ficheiro (as partes ficam em $pastaGguf)."; return $false }
+    foreach ($l in $locais) { Remove-Item -LiteralPath $l -Force -ErrorAction SilentlyContinue }
+    $dest = $junto
+  }
   $mf = Join-Path $env:TEMP 'Modelfile-qwen4-gsq'
   $ctxQ = $(if ($escolha.contextoManual) { [int]$escolha.contexto } else { 16384 })
   $tentativas = @(@("PARAMETER num_ctx $ctxQ", 'PARAMETER draft_num_predict 0'), @("PARAMETER num_ctx $ctxQ"))
