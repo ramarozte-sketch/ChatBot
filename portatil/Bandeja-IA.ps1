@@ -106,7 +106,20 @@ foreach ($k in $servicos.Keys) {
   $icones[$k] = @{ ni = $ni; estado = $estado; cor = $null; visto = $false; falhas = 0; manual = $false; reinicios = @() }
 }
 
+# Instalacao/atualizacao em curso (ficheiro criado pelo Setup, com o PID dele): nao religa nada ate acabar
+function Instalacao-EmCurso {
+  $f = Join-Path $HOME 'IA-Local-instalacao.lock'
+  if (-not (Test-Path $f)) { return $false }
+  try {
+    $id = [int]((Get-Content $f -Raw).Trim())
+    if (Get-Process -Id $id -ErrorAction SilentlyContinue) { return $true }
+  } catch { }
+  Remove-Item $f -Force -ErrorAction SilentlyContinue
+  return $false
+}
+
 function Actualizar {
+  $emInstalacao = Instalacao-EmCurso
   foreach ($k in $servicos.Keys) {
     $s = $servicos[$k]; $i = $icones[$k]
     $ligado = Escuta $s.porta
@@ -123,6 +136,7 @@ function Actualizar {
 
     # Reinicio automatico: so se ja esteve a correr, nao foi desligado por mim e nao ha uma atualizacao em curso
     if ($ligado) { $i.visto = $true; $i.falhas = 0 }
+    elseif ($emInstalacao) { $i.falhas = 0 }
     elseif ($i.visto -and -not $i.manual -and -not $script:atualizando) {
       $i.falhas++
       if ($i.falhas -ge 3) {

@@ -418,8 +418,13 @@ Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
 Titulo "A preparar a atualizacao"
 # Se a IA ja estiver a correr, para o chat, as imagens e os conectores (os ficheiros ficam bloqueados enquanto correm).
 # No fim do instalador volta tudo a arrancar.
+# Aviso para a bandeja: enquanto este ficheiro existir (e este processo estiver vivo) nao religa os servicos parados
+$script:bloqueio = Join-Path $HOME 'IA-Local-instalacao.lock'
+try { Set-Content -Path $script:bloqueio -Value $PID -Encoding ASCII } catch { }
+# Fecha a bandeja (a versao em memoria ainda religava os servicos); volta a abrir no fim
+Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Bandeja-IA.ps1*' } | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
 $parados = 0
-foreach ($porta in 8080, 8188, 8765) {
+foreach ($porta in 8080, 8188, 8765, 8081) {
   Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
     try { Stop-Process -Id $_.OwningProcess -Force -ErrorAction Stop; $parados++ } catch { }
   }
@@ -516,7 +521,10 @@ function Obter-Gsq {
   # 3) llama.cpp para Windows com CUDA (versao mais recente)
   $tagFich = Join-Path $bin 'versao.txt'
   try {
-    $rel = Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases/latest' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30
+    $rels = @(Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30)
+    # a versao mais recente pode ainda nao ter os ficheiros carregados: usa a mais recente que ja os tenha
+    $rel = $rels | Where-Object { @($_.assets | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-[\d.]+-x64\.zip$' }).Count -gt 0 } | Select-Object -First 1
+    if (-not $rel) { throw 'nenhuma das ultimas versoes do llama.cpp tem o pacote CUDA para Windows' }
     $tagAtual = if (Test-Path $tagFich) { (Get-Content $tagFich -Raw).Trim() } else { '' }
     if (-not (Test-Path (Join-Path $bin 'llama-server.exe')) -or $tagAtual -ne $rel.tag_name) {
       $cands = @($rel.assets | Where-Object { $_.name -match '^llama-.*-bin-win-cuda-[\d.]+-x64\.zip$' })
@@ -1369,6 +1377,7 @@ if ($tampaFechada) {
 
 # ---------------------------------------------------------------
 Titulo "Arrancar tudo e configurar o Open WebUI"
+Remove-Item -LiteralPath $script:bloqueio -Force -ErrorAction SilentlyContinue   # fim do bloqueio: a bandeja volta a vigiar os servicos
 $jaCorre = $false
 try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $jaCorre = $true } catch { }
 if (-not $jaCorre) {
