@@ -487,7 +487,7 @@ function Baixar-Ficheiro($url, $destino, $rotulo) {
     $buf = New-Object byte[] (4MB); $feito = $ja; $ult = -1
     while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
       $fs.Write($buf, 0, $n); $feito += $n
-      $pct = [int](100.0 * $feito / [Math]::Max(1, $total))
+      $pct = [int](100.0 * $feito / [Math]::Max([long]1, [long]$total))
       if ($pct -ne $ult) { $ult = $pct; Progresso $pct ("{0} - {1:N1} de {2:N1} GB" -f $rotulo, ($feito / 1GB), ($total / 1GB)) }
     }
     $fs.Close(); $in.Close(); $cli.Dispose()
