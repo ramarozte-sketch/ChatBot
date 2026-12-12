@@ -653,6 +653,9 @@ _EXT_PROIBIDAS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".scr", ".msi"
 _FICH_MAX = 5_000_000
 
 
+from urllib.parse import quote as _quote
+
+
 def _slug(t: str, n: int = 40) -> str:
     return (_re.sub(r"[^A-Za-z0-9._-]+", "-", t).strip("-._") or "x")[:n]
 
@@ -1694,6 +1697,46 @@ class ChaveDeAcesso:
         if "/estado" in path and path.rstrip("/").endswith("/estado") and scope.get("method") == "GET":
             # A pagina em si nao tem dados; os dados pedem a chave (?k=)
             await self._resp(send, 200, PAINEL_HTML.encode(), b"text/html; charset=utf-8")
+            return
+        # Aba "Ficheiros" de uma conversa do chat web: /f/web-<id da conversa>/ (o id e um UUID, por isso o endereco nao se adivinha;
+        # o Funnel so publica /mcp, /tts, /estado e /stt, por isso isto so abre no portatil e na rede de casa)
+        if path.startswith("/f/web-") and scope.get("method") == "GET":
+            from urllib.parse import unquote as _unq
+            import html as _html
+            partes = [x for x in path.split("/") if x]
+            pasta = partes[1] if len(partes) > 1 else ""
+            if not _re.fullmatch(r"web-[A-Za-z0-9._-]{1,60}", pasta) or not (FICHEIROS_DIR / pasta).is_dir():
+                await self._resp(send, 404, b"Sem ficheiros nesta conversa.", b"text/plain; charset=utf-8")
+                return
+            if len(partes) == 2:
+                fs = [f for f in sorted((FICHEIROS_DIR / pasta).iterdir()) if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")]
+                linhas = "".join(
+                    f'<div class="r"><span>{_html.escape(f.name)} <small>{f.stat().st_size // 1024 or 1} KB</small></span>'
+                    f'<a href="/f/{pasta}/{_quote(f.name)}" target="_blank">Abrir</a>'
+                    f'<a href="/f/{pasta}/{_quote(f.name)}?dl=1">Descarregar</a></div>' for f in fs
+                ) or "<p>Ainda nao ha ficheiros nesta conversa.</p>"
+                pag = ('<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+                       '<title>Ficheiros</title><style>:root{color-scheme:light dark}body{font:16px system-ui;margin:0;padding:24px;max-width:640px;margin:auto}'
+                       'h1{font-size:22px}.r{display:flex;gap:14px;align-items:center;padding:12px 0;border-bottom:1px solid #8884}.r span{flex:1}'
+                       'small{opacity:.6}a{color:#d97757;text-decoration:none;font-weight:600}</style></head><body>'
+                       f'<h1>Ficheiros desta conversa</h1>{linhas}</body></html>')
+                await self._resp(send, 200, pag.encode("utf-8"), b"text/html; charset=utf-8")
+                return
+            try:
+                f = ficheiro_caminho(pasta, _unq(partes[2]))
+            except Exception:
+                await self._resp(send, 404, b"Ficheiro nao encontrado.", b"text/plain; charset=utf-8")
+                return
+            import mimetypes
+            tipo = (mimetypes.guess_type(f.name)[0] or "text/plain")
+            if tipo.startswith("text/") or tipo in ("application/json", "application/javascript", "application/xml"):
+                tipo += "; charset=utf-8"
+            cab = [(b"content-type", tipo.encode()), (b"x-content-type-options", b"nosniff"),
+                   (b"content-security-policy", b"sandbox allow-scripts allow-pointer-lock allow-modals")]
+            if (query.get("dl") or [""])[0] == "1":
+                cab.append((b"content-disposition", f'attachment; filename="{f.name}"'.encode()))
+            await send({"type": "http.response.start", "status": 200, "headers": cab})
+            await send({"type": "http.response.body", "body": f.read_bytes()})
             return
         if token and headers.get("authorization", "") != f"Bearer {token}" and chave_q != token:
             await self._resp(send, 401, b'{"error":"chave invalida"}')
