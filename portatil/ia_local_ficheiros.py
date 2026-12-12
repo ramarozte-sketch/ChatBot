@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.1
+version: 2.2
 """
 import json
 import re
@@ -115,8 +115,16 @@ class Filter:
 
     async def _gerar(self, modelo: str, msgs: list, anexos: str = "") -> str:
         """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
-        pedidas = [m for m in msgs if m.get("role") in ("user", "assistant")][-6:]
-        conv = [{"role": "system", "content": GERAR + (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")}] + [{"role": m["role"], "content": _texto(m)} for m in pedidas]
+        # Historico curto: o pedido original, o ultimo pedido e as respostas sem blocos de codigo (senao o contexto enche-se)
+        us = [m for m in msgs if m.get("role") == "user"]
+        escolhidas = []
+        if us:
+            escolhidas.append(us[0])
+            if us[-1] is not us[0]:
+                escolhidas.append(us[-1])
+        conv = [{"role": "system", "content": GERAR + (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")}]
+        for m in escolhidas:
+            conv.append({"role": "user", "content": _texto(m)[:6000]})
         total = ""
         async with httpx.AsyncClient(timeout=1500) as c:
             for volta in range(4):
@@ -174,8 +182,12 @@ class Filter:
                         return body
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": "Nao consegui gravar o ficheiro", "done": True}})
-        except Exception:
-            pass
+        except Exception as e:
+            try:
+                if __event_emitter__:
+                    await __event_emitter__({"type": "status", "data": {"description": f"Nao consegui gerar o ficheiro em segundo plano ({type(e).__name__}: {str(e)[:120]})", "done": True}})
+            except Exception:
+                pass
         try:
             msgs = body.get("messages") or []
             ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
