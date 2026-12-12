@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.0
+version: 2.1
 """
 import json
 import re
@@ -56,6 +56,30 @@ def _texto(m) -> str:
 def _chat_id(body: dict) -> str:
     md = body.get("metadata") or {}
     return str(md.get("chat_id") or body.get("chat_id") or "")
+
+
+def _pasta_chat(chat: str) -> str:
+    return "web-" + (re.sub(r"[^A-Za-z0-9._-]+", "-", chat).strip("-._") or "x")[:40]
+
+
+async def _mostrar_ficheiros(emitter, chat: str) -> None:
+    """Mostra os ficheiros gerados nesta conversa como "fontes" por baixo da resposta (clicaveis, com o link para abrir)."""
+    if not emitter or not chat:
+        return
+    pasta = _pasta_chat(chat)
+    d = Path.home() / "IA-Local-ficheiros" / pasta
+    if not d.is_dir():
+        return
+    from urllib.parse import quote
+    for f in sorted(d.iterdir(), key=lambda x: x.stat().st_mtime):
+        if not f.is_file() or f.name.startswith("_") or f.name.endswith(".anterior"):
+            continue
+        url = f"{CONECTORES.replace('127.0.0.1', 'localhost')}/f/{pasta}/{quote(f.name)}"
+        await emitter({"type": "source", "data": {
+            "source": {"name": f"\U0001F4C1 {f.name}", "url": url},
+            "document": [f"Ficheiro gerado nesta conversa: {f.name} ({max(1, f.stat().st_size // 1024)} KB).\nAbrir: {url}\nTodos os ficheiros: {CONECTORES.replace('127.0.0.1', 'localhost')}/f/{pasta}/"],
+            "metadata": [{"source": url, "name": f.name}],
+        }})
 
 
 class Filter:
@@ -138,9 +162,10 @@ class Filter:
                     if r.status_code == 200:
                         if __event_emitter__:
                             await __event_emitter__({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
+                        await _mostrar_ficheiros(__event_emitter__, chat0)
                         msgs0.insert(0, {"role": "system", "content": (
-                            f"O ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas) ja foi criado e gravado no portatil do utilizador. Responde em UMA ou DUAS "
-                            "frases curtas, em portugues, a dizer o que o ficheiro contem e como se usa. NAO escrevas codigo nem blocos de codigo.")})
+                            "O ficheiro ja foi criado e gravado. Responde SO com esta frase, sem acrescentar nada nem escrever codigo: "
+                            f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta.")})
                         body["messages"] = msgs0
                         body["tool_ids"] = []
                         body["files"] = []   # o material ja foi usado: evita nova pesquisa nos anexos
@@ -209,8 +234,12 @@ class Filter:
             pass
         return body
 
-    def outlet(self, body: dict, __user__: dict | None = None) -> dict:
+    async def outlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
         body = self._guardar_codigo(body)
+        try:
+            await _mostrar_ficheiros(__event_emitter__, _chat_id(body))
+        except Exception:
+            pass
         try:
             # "Aba Ficheiros": se acabou de ser criado um ficheiro nesta conversa, a resposta traz o link da pagina dos ficheiros
             chat = _chat_id(body)
