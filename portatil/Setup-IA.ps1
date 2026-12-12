@@ -547,6 +547,9 @@ function Obter-Gsq {
   if ($livre -gt 0 -and $livre -lt $precisa) { Aviso ("Espaco livre insuficiente ({0:N0} GB; preciso de {1:N0} GB). Ignorado." -f $livre, $precisa); return $false }
   # 3) llama.cpp para Windows com CUDA (versao mais recente)
   $tagFich = Join-Path $bin 'versao.txt'
+  # Se o llama.cpp ja esta instalado, nao se descarrega de novo (nem se consulta o GitHub)
+  $srv = Get-ChildItem -LiteralPath $bin -Recurse -Filter 'llama-server.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($srv) { Ok "llama.cpp ja instalado (nao descarrego de novo)" } else {
   try {
     $rels = @(Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30)
     # a versao mais recente pode ainda nao ter os ficheiros carregados: usa a mais recente que ja os tenha
@@ -572,6 +575,7 @@ function Obter-Gsq {
     $srv = Get-ChildItem -LiteralPath $bin -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
     if (-not $srv) { throw 'llama-server.exe nao encontrado no pacote' }
   } catch { Aviso "Nao consegui obter o llama.cpp: $($_.Exception.Message)"; return $false }
+  }
   # 4) Ficheiros do modelo (retomaveis)
   $dest1 = Join-Path $mod (Split-Path $parte1.rfilename -Leaf)
   $destN = Join-Path $mod (Split-Path $ng.rfilename -Leaf)
