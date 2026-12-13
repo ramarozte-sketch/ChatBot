@@ -407,6 +407,7 @@ if (-not $SemTailscale) {
 }
 $querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segundo modelo de imagens, fotorrealista (RealVisXL, ~7 GB)?" $true))
 $querFlux = [bool](Resp 'flux' (PerguntarSimNao "Instalar tambem o Flux.1 schnell (imagens de muito melhor qualidade e que percebem melhor o pedido, ~12 GB; mais lento)?" $false))
+$querQwenEdit = [bool](Resp 'qwenedit' (PerguntarSimNao "Instalar tambem o editor de imagens Qwen-Image-Edit 2511 (equivalente aberto ao Nano Banana: edita fotos por instrucoes, ~24 GB; 1-3 min por imagem)?" $false))
 $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de videos Wan 2.2 TI2V-5B (~18 GB; lento numa placa de 8 GB)?" $false))
 $acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
 $tampaFechada = [bool](Resp 'tampa' (PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false))
@@ -877,6 +878,52 @@ if ($querFlux -and $okImagens) {
     [IO.File]::WriteAllText((Join-Path $wfPastaF 'flux-schnell-gguf.json'), $wfFlux, (New-Object Text.UTF8Encoding($false)))
     Ok "Flux.1 schnell pronto: escolhe 'Imagem Flux' no seletor de modelos do chat (reinicia o ComfyUI uma vez)"
   } else { Aviso "Falhou algum ficheiro do Flux. Volta a correr o instalador para retomar." }
+}
+
+# Qwen-Image-Edit 2511 (GGUF Q4_K_S + Lightning 4 passos) no ComfyUI: editar fotos a partir de instrucoes (equivalente aberto ao Nano Banana)
+if ($querQwenEdit -and $okImagens) {
+  Write-Host "  A instalar o editor de imagens Qwen-Image-Edit 2511 (~24 GB)..."
+  $qeOk = $true
+  $gguDirQ = Join-Path $comfyDir 'custom_nodes\ComfyUI-GGUF'
+  if (-not (Test-Path (Join-Path $gguDirQ 'nodes.py'))) {
+    $zipQ = Join-Path $env:TEMP 'comfyui-gguf.zip'
+    if (Descarregar 'https://github.com/city96/ComfyUI-GGUF/archive/refs/heads/main.zip' $zipQ) {
+      $tmpQ = Join-Path $env:TEMP 'comfyui-gguf-extr'
+      Remove-Item $tmpQ -Recurse -Force -ErrorAction SilentlyContinue
+      Expand-Archive $zipQ -DestinationPath $tmpQ -Force
+      New-Item -ItemType Directory -Force (Join-Path $comfyDir 'custom_nodes') | Out-Null
+      Move-Item (Get-ChildItem $tmpQ -Directory | Select-Object -First 1).FullName $gguDirQ
+      Remove-Item $zipQ, $tmpQ -Recurse -Force -ErrorAction SilentlyContinue
+    } else { $qeOk = $false }
+  }
+  if ($qeOk) { & $pyComfy -m pip install --upgrade gguf | Out-Host }
+  # nome exacto do ficheiro Q4_K_S (pergunta ao Hugging Face; se falhar usa o nome habitual)
+  $qeGguf = 'qwen-image-edit-2511-Q4_K_S.gguf'
+  try {
+    $qeInfo = Invoke-RestMethod 'https://huggingface.co/api/models/unsloth/Qwen-Image-Edit-2511-GGUF' -TimeoutSec 30
+    $qeN = @($qeInfo.siblings | ForEach-Object { $_.rfilename } | Where-Object { $_ -match 'Q4_K_S\.gguf$' -and $_ -notmatch 'mmproj' })
+    if ($qeN.Count -ge 1) { $qeGguf = $qeN[0] }
+  } catch { }
+  $qeFicheiros = @(
+    @{ url = "https://huggingface.co/unsloth/Qwen-Image-Edit-2511-GGUF/resolve/main/$qeGguf"; pasta = 'models\unet'; nome = $qeGguf },
+    @{ url = 'https://huggingface.co/Comfy-Org/HunyuanVideo_1.5_repackaged/resolve/main/split_files/text_encoders/qwen_2.5_vl_7b_fp8_scaled.safetensors'; pasta = 'models\text_encoders'; nome = 'qwen_2.5_vl_7b_fp8_scaled.safetensors' },
+    @{ url = 'https://huggingface.co/Comfy-Org/Qwen-Image_ComfyUI/resolve/main/split_files/vae/qwen_image_vae.safetensors'; pasta = 'models\vae'; nome = 'qwen_image_vae.safetensors' },
+    @{ url = 'https://huggingface.co/lightx2v/Qwen-Image-Edit-2511-Lightning/resolve/main/Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors'; pasta = 'models\loras'; nome = 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors' }
+  )
+  foreach ($f in $qeFicheiros) {
+    $dirQ = Join-Path $comfyDir $f.pasta
+    New-Item -ItemType Directory -Force $dirQ | Out-Null
+    $destQ = Join-Path $dirQ $f.nome
+    if (-not (Test-Path $destQ)) { if (-not (Descarregar $f.url $destQ)) { $qeOk = $false } }
+  }
+  if ($qeOk) {
+    $wfPastaQ = Join-Path $comfyDir 'workflows-ia'
+    New-Item -ItemType Directory -Force $wfPastaQ | Out-Null
+    # guarda os nomes dos ficheiros; o fluxo e montado pelo modelo "Editar imagem" do chat
+    $cfgQ = @{ unet = $qeGguf; clip = 'qwen_2.5_vl_7b_fp8_scaled.safetensors'; vae = 'qwen_image_vae.safetensors'; lora = 'Qwen-Image-Edit-2511-Lightning-4steps-V1.0-bf16.safetensors' } | ConvertTo-Json
+    [IO.File]::WriteAllText((Join-Path $wfPastaQ 'qwen-edit.json'), $cfgQ, (New-Object Text.UTF8Encoding($false)))
+    Ok "Qwen-Image-Edit pronto: escolhe 'Editar imagem' no seletor de modelos do chat (reinicia o ComfyUI uma vez)"
+  } else { Aviso "Falhou algum ficheiro do Qwen-Image-Edit. Volta a correr o instalador para retomar." }
 }
 
 # Gerador de videos (Wan 2.2 TI2V-5B) no ComfyUI: um so instalador trata de tudo

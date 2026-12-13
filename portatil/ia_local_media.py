@@ -2,10 +2,11 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 1.0
+version: 1.1
 """
 import base64
 import json
+import re
 import secrets
 import time
 from pathlib import Path
@@ -122,6 +123,104 @@ def _executar(wf: dict, tempo_max_s: int, aviso: str):
     yield ("r", resultado)
 
 
+_DATA_URI = re.compile(r"data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+")
+
+
+def _imagens_da_conversa(msgs: list, maximo: int = 3) -> list:
+    """Imagens anexadas na ultima mensagem; se nao houver, a ultima imagem da conversa (anexada ou gerada)."""
+    def da_msg(m):
+        achadas = []
+        c = m.get("content", "")
+        if isinstance(c, list):
+            for p in c:
+                if isinstance(p, dict) and p.get("type") == "image_url":
+                    u = p.get("image_url", {})
+                    u = u.get("url", "") if isinstance(u, dict) else str(u)
+                    achadas.append(u)
+                elif isinstance(p, dict) and p.get("type") == "text":
+                    achadas += _DATA_URI.findall(p.get("text", ""))
+        else:
+            achadas += _DATA_URI.findall(str(c))
+        return [u for u in achadas if u.startswith("data:image")]
+
+    ultimo_user = None
+    for m in reversed(msgs):
+        if m.get("role") == "user":
+            ultimo_user = m
+            break
+    atuais = da_msg(ultimo_user) if ultimo_user else []
+    if not atuais:
+        for m in reversed(msgs):
+            r = da_msg(m)
+            if r:
+                atuais = r[-1:]
+                break
+    saida = []
+    for u in atuais[:maximo]:
+        try:
+            saida.append(base64.b64decode(u.split(",", 1)[1]))
+        except Exception:
+            pass
+    return saida
+
+
+def _carregar_comfy(dados: bytes) -> str:
+    nome = f"ia-local-{secrets.token_hex(6)}.png"
+    r = httpx.post(f"{COMFY}/upload/image", files={"image": (nome, dados, "image/png")}, data={"overwrite": "true"}, timeout=60)
+    r.raise_for_status()
+    return r.json().get("name", nome)
+
+
+def _traduzir_edicao(pedido: str) -> str:
+    """Traduz a instrucao de edicao para ingles, sem a transformar numa descricao (o modelo obedece a instrucoes)."""
+    try:
+        modelos = httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", [])
+        modelos = [m for m in modelos if "embed" not in m["name"].lower()]
+        if not modelos or re.fullmatch(r"[\x00-\x7f]+", pedido):
+            return pedido
+        modelo = min(modelos, key=lambda m: m.get("size", 1 << 60))["name"]
+        sistema = ("Translate the user's image-editing instruction from Portuguese to English. Keep it an instruction (imperative), "
+                   "keep every detail, color and quoted text exactly. Reply with the translation only, one line.")
+        r = httpx.post(f"{OLLAMA}/api/chat", json={"model": modelo, "stream": False, "think": False, "keep_alive": 0,
+                       "options": {"num_predict": 200, "temperature": 0.1},
+                       "messages": [{"role": "system", "content": sistema}, {"role": "user", "content": pedido}]}, timeout=120)
+        txt = r.json().get("message", {}).get("content", "").strip().strip('"').splitlines()[0].strip()
+        return txt if len(txt) > 3 else pedido
+    except Exception:
+        return pedido
+
+
+def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
+    wf = {
+        "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": cfg["unet"]}},
+        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": cfg["lora"], "strength_model": 1.0}},
+        "3": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["2", 0], "shift": 3.0}},
+        "4": {"class_type": "CFGNorm", "inputs": {"model": ["3", 0], "strength": 1.0}},
+        "5": {"class_type": "CLIPLoader", "inputs": {"clip_name": cfg["clip"], "type": "qwen_image", "device": "default"}},
+        "6": {"class_type": "VAELoader", "inputs": {"vae_name": cfg["vae"]}},
+    }
+    pos = {"clip": ["5", 0], "prompt": pedido, "vae": ["6", 0]}
+    neg = {"clip": ["5", 0], "prompt": "", "vae": ["6", 0]}
+    for i, n in enumerate(nomes[:3], start=1):
+        wf[f"1{i}"] = {"class_type": "LoadImage", "inputs": {"image": n}}
+        wf[f"2{i}"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": [f"1{i}", 0], "upscale_method": "lanczos", "megapixels": 1.0}}
+        pos[f"image{i}"] = [f"2{i}", 0]
+        neg[f"image{i}"] = [f"2{i}", 0]
+    wf["7"] = {"class_type": "TextEncodeQwenImageEditPlus", "inputs": pos}
+    wf["8"] = {"class_type": "TextEncodeQwenImageEditPlus", "inputs": neg}
+    if nomes:
+        wf["9"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["21", 0], "vae": ["6", 0]}}
+    else:
+        wf["9"] = {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}}
+    wf["10"] = {"class_type": "KSampler", "inputs": {
+        "model": ["4", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["9", 0],
+        "seed": secrets.randbelow(2**31 - 1) + 1, "steps": 4, "cfg": 1.0,
+        "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}}
+    wf["30"] = {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["6", 0]}}
+    wf["31"] = {"class_type": "SaveImage", "inputs": {"images": ["30", 0], "filename_prefix": "IA-Local-Edit"}}
+    return wf
+
+
 class Pipe:
     def __init__(self):
         self.id = "ia_local_media"
@@ -131,6 +230,7 @@ class Pipe:
         return [
             {"id": "imagem", "name": "Imagem (rapida)"},
             {"id": "imagem_flux", "name": "Imagem Flux (melhor qualidade, ~1 min)"},
+            {"id": "editar", "name": "Editar imagem (Qwen-Image-Edit, estilo Nano Banana)"},
             {"id": "video", "name": "Video (Wan 2.2)"},
         ]
 
@@ -150,6 +250,8 @@ class Pipe:
             return "O ComfyUI nao esta a correr. Liga-o pelo icone 'Imagens' junto ao relogio e tenta outra vez."
         if modelo.endswith("video"):
             return self._video(pedido)
+        if modelo.endswith("editar"):
+            return self._editar(pedido, msgs)
         if modelo.endswith("imagem_flux"):
             return self._imagem_flux(pedido)
         return self._imagem(pedido)
@@ -224,6 +326,39 @@ class Pipe:
             yield "\n![imagem](data:image/png;base64," + base64.b64encode(png).decode() + ")\n"
         except Exception as e:
             yield f"Nao consegui gerar a imagem: {e}. Se for a primeira vez, reinicia o ComfyUI (icone I da bandeja > Desligar e Ligar)."
+        finally:
+            _libertar_comfy()
+
+    def _editar(self, pedido: str, msgs: list):
+        cfg_p = Path.home() / "ComfyUI" / "workflows-ia" / "qwen-edit.json"
+        if not cfg_p.exists():
+            yield "O editor de imagens nao esta instalado. Corre o instalador da IA Local e marca 'Editor de imagens (Qwen-Image-Edit)'."
+            return
+        cfg = json.loads(cfg_p.read_text(encoding="utf-8-sig"))
+        imagens = _imagens_da_conversa(msgs)
+        if imagens:
+            yield f"A editar {len(imagens)} imagem(ns) (1-3 minutos)...\n\n"
+        else:
+            yield "Sem imagem anexada: vou criar uma imagem nova a partir do texto (1-3 minutos)...\n\n"
+        pedido_en = _traduzir_edicao(pedido)
+        yield f"*Instrucao usada: {pedido_en}*\n\n"
+        _libertar_texto()
+        try:
+            nomes = [_carregar_comfy(b) for b in imagens]
+            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes)
+            saida = None
+            for tipo, v in _executar(wf, 1800, "A processar..."):
+                if tipo == "p":
+                    yield v
+                else:
+                    saida = v
+            png = _bytes(saida[0])
+            pasta = Path.home() / "Imagens IA"
+            pasta.mkdir(parents=True, exist_ok=True)
+            (pasta / f"edicao-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)
+            yield "\n![imagem](data:image/png;base64," + base64.b64encode(png).decode() + ")\n"
+        except Exception as e:
+            yield f"\nNao consegui editar a imagem: {e}. Se for a primeira vez, reinicia o ComfyUI (icone I da bandeja > Desligar e Ligar)."
         finally:
             _libertar_comfy()
 
