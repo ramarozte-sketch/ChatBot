@@ -1188,6 +1188,10 @@ set DATA_DIR=%USERPROFILE%\open-webui\data
 set DEFAULT_MODELS=$modeloPrincipal
 rem Envia o id da conversa aos conectores (ficheiros criados pela IA ficam numa pasta por conversa)
 set ENABLE_FORWARD_USER_INFO_HEADERS=True
+rem Anexos: embeddings pelo Ollama (o modelo predefinido descarrega-se da internet e pode bloquear)
+set RAG_EMBEDDING_ENGINE=ollama
+set RAG_EMBEDDING_MODEL=nomic-embed-text
+set RAG_OLLAMA_BASE_URL=http://127.0.0.1:11434
 "@
 if ($script:LlamaCfg) {
   # Qwen4 comprimido: servidor llama.cpp local (OpenAI-compativel) ligado ao Open WebUI
@@ -1526,6 +1530,16 @@ if (-not $owOk) {
       } catch {
         Aviso "Nao consegui ligar os conectores ao Open WebUI do PC automaticamente (a app do telemovel nao precisa disto)."
       }
+    }
+
+    # Anexos (PDF, Word, fotos): o Open WebUI processa-os com um modelo de embeddings. O predefinido descarrega-se da internet e
+    # pode ficar preso ("a carregar" sem fim); usa o nomic-embed-text que ja esta no Ollama.
+    if ($okEmbed) {
+      try {
+        $corpoE = @{ embedding_engine = 'ollama'; embedding_model = 'nomic-embed-text'; ollama_config = @{ key = ''; url = 'http://127.0.0.1:11434' } } | ConvertTo-Json -Depth 4
+        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/retrieval/embedding/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoE)) -TimeoutSec 60 | Out-Null
+        Ok "Anexos: embeddings locais (nomic-embed-text) configurados"
+      } catch { Aviso "Nao consegui configurar os embeddings dos anexos automaticamente." }
     }
 
     # Qwen4 comprimido (llama.cpp): arranca o servidor (da mesma forma que os outros servicos), espera que carregue o modelo
