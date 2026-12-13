@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 1.2
+version: 1.3
 """
 import base64
 import json
@@ -263,7 +263,7 @@ def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
     neg = {"clip": ["5", 0], "prompt": "", "vae": ["6", 0]}
     for i, n in enumerate(nomes[:3], start=1):
         wf[f"1{i}"] = {"class_type": "LoadImage", "inputs": {"image": n}}
-        wf[f"2{i}"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": [f"1{i}", 0], "upscale_method": "lanczos", "megapixels": 1.0}}
+        wf[f"2{i}"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": [f"1{i}", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 1}}
         pos[f"image{i}"] = [f"2{i}", 0]
         neg[f"image{i}"] = [f"2{i}", 0]
     wf["7"] = {"class_type": "TextEncodeQwenImageEditPlus", "inputs": pos}
