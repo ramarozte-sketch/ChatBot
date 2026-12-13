@@ -49,7 +49,12 @@ function Icone($letra, $cor) {
   return $ico
 }
 
+$ficheiroDesligado = Join-Path $HOME 'IA-Local-desligado.txt'
+function Lista-Desligados { if (Test-Path $ficheiroDesligado) { @(Get-Content $ficheiroDesligado -ErrorAction SilentlyContinue | Where-Object { $_ }) } else { @() } }
+function Marcar-Desligado($k) { $l = @(Lista-Desligados) + $k | Select-Object -Unique; Set-Content -Path $ficheiroDesligado -Value $l -Encoding ASCII }
+function Limpar-Desligado($k) { $l = @(Lista-Desligados | Where-Object { $_ -ne $k }); if ($l.Count) { Set-Content -Path $ficheiroDesligado -Value $l -Encoding ASCII } else { Remove-Item $ficheiroDesligado -Force -ErrorAction SilentlyContinue } }
 function Ligar($k) {
+  Limpar-Desligado $k
   if ($k -eq 'ollama') {
     if ((Test-Path $ollamaApp) -and -not (Escuta 11434)) { Start-Process $ollamaApp }
     return
@@ -82,7 +87,7 @@ foreach ($k in $servicos.Keys) {
   $mLigar.Add_Click({ $icones[$this.Tag].manual = $false; Ligar $this.Tag })
   $mDesligar = New-Object System.Windows.Forms.ToolStripMenuItem 'Desligar'
   $mDesligar.Tag = $k
-  $mDesligar.Add_Click({ $icones[$this.Tag].manual = $true; Desligar $this.Tag })
+  $mDesligar.Add_Click({ $icones[$this.Tag].manual = $true; Marcar-Desligado $this.Tag; Desligar $this.Tag })
   [void]$menu.Items.Add($mLigar)
   [void]$menu.Items.Add($mDesligar)
   if ($k -eq 'openwebui') {
@@ -137,6 +142,7 @@ function Actualizar {
     # Reinicio automatico: so se ja esteve a correr, nao foi desligado por mim e nao ha uma atualizacao em curso
     if ($ligado) { $i.visto = $true; $i.falhas = 0 }
     elseif ($emInstalacao) { $i.falhas = 0 }
+    elseif ((Lista-Desligados) -contains $k) { $i.falhas = 0; $i.visto = $false }   # desligado no Painel: nao voltar a ligar
     elseif ($i.visto -and -not $i.manual -and -not $script:atualizando) {
       $i.falhas++
       if ($i.falhas -ge 3) {

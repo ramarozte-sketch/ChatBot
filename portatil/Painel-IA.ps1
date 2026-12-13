@@ -15,6 +15,10 @@ $servicos = [ordered]@{
   conectores = @{ nome = 'Conectores e voz'; sub = 'Tesla, casa, GitHub, ficheiros · porta 8765'; porta = 8765; cmd = (Join-Path $webDir 'Iniciar-conectores.cmd'); log = (Join-Path $regDir 'conectores.log') }
   funnel     = @{ nome = 'Acesso de fora'; sub = 'Tailscale Funnel · Cockpit e telemóvel fora de casa'; porta = 0 }
 }
+$ficheiroDesligado = Join-Path $HOME 'IA-Local-desligado.txt'
+function Lista-Desligados { if (Test-Path $ficheiroDesligado) { @(Get-Content $ficheiroDesligado -ErrorAction SilentlyContinue | Where-Object { $_ }) } else { @() } }
+function Marcar-Desligado($k) { $l = @(Lista-Desligados) + $k | Select-Object -Unique; Set-Content -Path $ficheiroDesligado -Value $l -Encoding ASCII }
+function Limpar-Desligado($k) { $l = @(Lista-Desligados | Where-Object { $_ -ne $k }); if ($l.Count) { Set-Content -Path $ficheiroDesligado -Value $l -Encoding ASCII } else { Remove-Item $ficheiroDesligado -Force -ErrorAction SilentlyContinue } }
 $arranque = @{}   # servico -> hora a que foi ligado (para mostrar "a arrancar")
 
 # ---------------------------------------------------------------- Interface
@@ -225,6 +229,7 @@ function Funnel-Ativo {
 }
 
 function Ligar($k) {
+  Limpar-Desligado $k
   $arranque[$k] = Get-Date
   switch ($k) {
     'ollama' { if (Test-Path $ollamaApp) { Start-Process $ollamaApp } }
@@ -246,6 +251,7 @@ function Ligar($k) {
 }
 
 function Desligar($k) {
+  Marcar-Desligado $k   # a bandeja nao o volta a ligar sozinha
   $arranque.Remove($k)
   switch ($k) {
     'ollama' { Stop-Process -Name 'ollama app' -Force; Stop-Process -Name 'ollama' -Force }
@@ -325,7 +331,7 @@ foreach ($k in $servicos.Keys) {
 (E 'ligarTudo').Add_Click({ foreach ($k in $servicos.Keys) { if (-not (Ativo $k)) { Ligar $k } }; Mensagem 'A ligar tudo… o chat demora 1-2 minutos.'; Atualizar })
 (E 'desligarTudo').Add_Click({
   $r = [Windows.MessageBox]::Show('Desligar o chat, as imagens, os conectores e o acesso de fora?', 'IA Local', 'YesNo', 'Question')
-  if ($r -eq 'Yes') { foreach ($k in @('funnel', 'openwebui', 'comfyui', 'conectores', 'ollama')) { Desligar $k }; Mensagem 'Tudo desligado.'; Atualizar }
+  if ($r -eq 'Yes') { foreach ($k in @('funnel', 'openwebui', 'comfyui', 'conectores', 'ollama')) { Desligar $k }; Parar-Porta 8081; Mensagem 'Tudo desligado.'; Atualizar }
 })
 (E 'libertar').Add_Click({
   try { (Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 2).models | ForEach-Object {
