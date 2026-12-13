@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 1.1
+version: 1.2
 """
 import base64
 import json
@@ -18,11 +18,14 @@ OLLAMA = "http://127.0.0.1:11434"
 FORMATOS = {"quadrado": (1024, 1024), "retrato": (832, 1216), "paisagem": (1216, 832)}
 
 
+_ANEXOS = re.compile(r"<attached_files>.*?</attached_files>", re.S)
+
+
 def _texto(msg) -> str:
     c = msg.get("content", "")
     if isinstance(c, list):
         c = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
-    return str(c).strip()
+    return _ANEXOS.sub("", str(c)).strip()
 
 
 def _melhorar_pedido(pedido: str, tipo: str) -> str:
@@ -69,9 +72,29 @@ def _libertar_comfy() -> None:
         pass
 
 
+def _erro_comfy(r) -> str:
+    """Explica porque o ComfyUI recusou o fluxo (nos em falta, ficheiros em falta...)."""
+    try:
+        j = r.json()
+        partes = []
+        e = j.get("error") or {}
+        if e:
+            partes.append(f"{e.get('type', '')}: {e.get('message', '')} {e.get('details', '')}".strip())
+        for no in (j.get("node_errors") or {}).values():
+            for x in no.get("errors", []):
+                partes.append(f"{no.get('class_type', '?')}: {x.get('message', '')} {x.get('details', '')}".strip())
+        txt = "; ".join(partes)[:600]
+        if "does not exist" in txt or "not in list" in txt or "missing_node_type" in txt:
+            txt += " (ComfyUI desatualizado ou ficheiro do modelo em falta: volta a correr o instalador)"
+        return "o ComfyUI recusou o pedido - " + (txt or r.text[:400])
+    except Exception:
+        return f"o ComfyUI recusou o pedido ({r.status_code}): {r.text[:400]}"
+
+
 def _fila(wf: dict, tempo_max_s: int):
     r = httpx.post(f"{COMFY}/prompt", json={"prompt": wf, "client_id": secrets.token_hex(8)}, timeout=20)
-    r.raise_for_status()
+    if r.status_code >= 400:
+        raise RuntimeError(_erro_comfy(r))
     pid = r.json()["prompt_id"]
     inicio = time.time()
     while time.time() - inicio < tempo_max_s:
@@ -164,6 +187,43 @@ def _imagens_da_conversa(msgs: list, maximo: int = 3) -> list:
     return saida
 
 
+def _imagens_anexadas(body: dict, msgs: list, maximo: int = 3) -> list:
+    """Imagens anexadas como ficheiros do Open WebUI (a mensagem so traz o id): le-as do disco do Open WebUI."""
+    ids = []
+    for m in reversed(msgs):
+        if m.get("role") != "user":
+            continue
+        c = m.get("content", "")
+        if isinstance(c, list):
+            c = " ".join(p.get("text", "") for p in c if isinstance(p, dict))
+        achados = [i for i, ct in re.findall(r'<file[^>]*?\bid="([0-9a-fA-F-]{36})"[^>]*?content_type="([^"]*)"', str(c)) if ct.startswith("image/")]
+        if achados:
+            ids = achados
+        break
+    if not ids:
+        for it in list(body.get("files") or []) + list((body.get("metadata") or {}).get("files") or []):
+            fid = ((it.get("file") or {}).get("id")) or it.get("id")
+            if fid and fid not in ids:
+                ids.append(fid)
+    if not ids:
+        return []
+    try:
+        from open_webui.models.files import Files
+    except Exception:
+        return []
+    saida = []
+    for fid in ids:
+        try:
+            f = Files.get_file_by_id(fid)
+            ct = ((f.meta or {}).get("content_type") or "")
+            if ct and not ct.startswith("image/"):
+                continue
+            saida.append(Path(f.path).read_bytes())
+        except Exception:
+            continue
+    return saida[:maximo]
+
+
 def _carregar_comfy(dados: bytes) -> str:
     nome = f"ia-local-{secrets.token_hex(6)}.png"
     r = httpx.post(f"{COMFY}/upload/image", files={"image": (nome, dados, "image/png")}, data={"overwrite": "true"}, timeout=60)
@@ -251,7 +311,7 @@ class Pipe:
         if modelo.endswith("video"):
             return self._video(pedido)
         if modelo.endswith("editar"):
-            return self._editar(pedido, msgs)
+            return self._editar(pedido, msgs, body)
         if modelo.endswith("imagem_flux"):
             return self._imagem_flux(pedido)
         return self._imagem(pedido)
@@ -329,13 +389,13 @@ class Pipe:
         finally:
             _libertar_comfy()
 
-    def _editar(self, pedido: str, msgs: list):
+    def _editar(self, pedido: str, msgs: list, body: dict):
         cfg_p = Path.home() / "ComfyUI" / "workflows-ia" / "qwen-edit.json"
         if not cfg_p.exists():
             yield "O editor de imagens nao esta instalado. Corre o instalador da IA Local e marca 'Editor de imagens (Qwen-Image-Edit)'."
             return
         cfg = json.loads(cfg_p.read_text(encoding="utf-8-sig"))
-        imagens = _imagens_da_conversa(msgs)
+        imagens = _imagens_anexadas(body, msgs) or _imagens_da_conversa(msgs)
         if imagens:
             yield f"A editar {len(imagens)} imagem(ns) (1-3 minutos)...\n\n"
         else:

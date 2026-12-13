@@ -897,6 +897,24 @@ if ($querQwenEdit -and $okImagens) {
     } else { $qeOk = $false }
   }
   if ($qeOk) { & $pyComfy -m pip install --upgrade gguf | Out-Host }
+  # O Qwen-Image-Edit precisa de um ComfyUI recente (no TextEncodeQwenImageEditPlus): se faltar, atualiza o nucleo do ComfyUI
+  if (-not (Select-String -Path (Join-Path $comfyDir 'comfy_extras\*.py') -Pattern 'TextEncodeQwenImageEditPlus' -Quiet -ErrorAction SilentlyContinue)) {
+    Write-Host "  A atualizar o ComfyUI (versao antiga sem suporte ao Qwen-Image-Edit)..."
+    $zipU = Join-Path $env:TEMP 'comfyui-upd.zip'
+    if (Descarregar 'https://github.com/comfyanonymous/ComfyUI/archive/refs/heads/master.zip' $zipU) {
+      $tmpU = Join-Path $env:TEMP 'comfyui-upd-extr'
+      Remove-Item $tmpU -Recurse -Force -ErrorAction SilentlyContinue
+      Expand-Archive $zipU -DestinationPath $tmpU -Force
+      $srcU = (Get-ChildItem $tmpU -Directory | Select-Object -First 1).FullName
+      # copia tudo menos os dados do utilizador (modelos, extensoes, ambiente Python, entradas/saidas)
+      Get-ChildItem -LiteralPath $srcU -Force | Where-Object { $_.Name -notin @('models', 'custom_nodes', 'venv', 'input', 'output', 'user', 'workflows-ia') } | ForEach-Object {
+        Copy-Item -LiteralPath $_.FullName -Destination $comfyDir -Recurse -Force -ErrorAction SilentlyContinue
+      }
+      Remove-Item $zipU, $tmpU -Recurse -Force -ErrorAction SilentlyContinue
+      & $pyComfy -m pip install -r (Join-Path $comfyDir 'requirements.txt') | Out-Host
+      Ok "ComfyUI atualizado"
+    } else { Aviso "Nao foi possivel atualizar o ComfyUI; o editor de imagens pode falhar." }
+  }
   # nome exacto do ficheiro Q4_K_S (pergunta ao Hugging Face; se falhar usa o nome habitual)
   $qeGguf = 'qwen-image-edit-2511-Q4_K_S.gguf'
   try {
