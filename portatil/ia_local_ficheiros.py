@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.2
+version: 3.3
 """
 import json
 import re
@@ -232,6 +232,16 @@ class Filter:
         j = r.json()
         return (j.get("message") or {}).get("content") or "", j.get("done_reason")
 
+    async def _liberar_ollama(self) -> None:
+        """Ao usar o Qwen4 do llama.cpp, descarrega os modelos do Ollama (duas copias do 35B enchiam os 32 GB de RAM)."""
+        try:
+            async with httpx.AsyncClient(timeout=10) as c:
+                ps = (await c.get("http://127.0.0.1:11434/api/ps")).json().get("models") or []
+                for m in ps:
+                    await c.post("http://127.0.0.1:11434/api/generate", json={"model": m.get("name") or m.get("model"), "keep_alive": 0})
+        except Exception:
+            pass
+
     async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
         # llama.cpp (qwen4-gsq): o servidor ja limita o raciocinio a 512 tokens; aqui so se pede para pensar de forma curta.
@@ -244,8 +254,10 @@ class Filter:
                     m["content"] = [({"type": "text", "text": "[imagem omitida: este modelo nao ve imagens]"} if isinstance(p, dict) and p.get("type") == "image_url" else p)
                                     for p in m["content"]]
             body["files"] = [f for f in (body.get("files") or []) if not str(((f.get("file") or {}).get("meta") or {}).get("content_type") or f.get("type") or "").startswith("image")]
+            await self._liberar_ollama()
         else:
-            body.setdefault("think", False)
+            # Raciocinio leve: o Qwen4 do Ollama aceita "low" (metade do tempo de "high"); os outros ficam sem raciocinio
+            body.setdefault("think", "low" if "qwen4" in str(body.get("model") or "").lower() else False)
             # Contexto suficiente nos modelos Ollama (por omissao 4k-8k: "the prompt is longer than the context length" ao analisar projetos)
             op = body.get("options") if isinstance(body.get("options"), dict) else {}
             op.setdefault("num_ctx", 32768)

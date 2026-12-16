@@ -467,11 +467,11 @@ $env:OLLAMA_CONTEXT_LENGTH = "$($escolha.contexto)"
 Ok "Contexto definido para $($escolha.contexto) tokens"
 # Mais rapido e com mais contexto na placa de 8 GB: flash attention e cache da conversa comprimida (q8_0);
 # o modelo fica carregado 30 min depois de cada uso (a app liberta-o sozinha antes de gerar imagens)
-foreach ($par in @(@('OLLAMA_FLASH_ATTENTION', '1'), @('OLLAMA_KV_CACHE_TYPE', 'q8_0'), @('OLLAMA_KEEP_ALIVE', '30m'))) {
+foreach ($par in @(@('OLLAMA_FLASH_ATTENTION', '1'), @('OLLAMA_KV_CACHE_TYPE', 'q8_0'), @('OLLAMA_KEEP_ALIVE', '10m'), @('OLLAMA_MAX_LOADED_MODELS', '1'))) {
   [Environment]::SetEnvironmentVariable($par[0], $par[1], 'User')
   Set-Item -Path "env:$($par[0])" -Value $par[1]
 }
-Ok "Ollama otimizado para a RTX 5070 (flash attention, cache q8_0, modelo carregado 30 min)"
+Ok "Ollama otimizado para a RTX 5070 (flash attention, cache q8_0, so um modelo carregado de cada vez, 10 min)"
 
 $ollama = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
 if (-not (Test-Path $ollama)) {
@@ -1230,6 +1230,8 @@ if ($script:LlamaCfg) {
   if ($ajuda -match '--cache-reuse') { $a += @('--cache-reuse', '256') }
   # Sem "pensar" longo: o modelo gastava milhares de tokens a raciocinar antes de responder (muito lento e inutil para ficheiros)
   if ($ajuda -match '--reasoning-budget') { $a += @('--reasoning-budget', '512') }   # pensa pouco (max. 512 tokens) em vez de nada ou sem limite elseif ($ajuda -match '--reasoning ') { $a += @('--reasoning', 'off') }
+  # Cache de especialistas na placa (llama.cpp recente): os mais usados ficam na VRAM em vez de irem sempre buscar a RAM (so acelera a geracao)
+  if ($nMoe -ge 99 -and $ajuda -match '--moe-cache-mib') { $a += @('--moe-cache-mib', $(if ($vram -ge 10) { '4096' } else { '1536' })) }
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
   $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
@@ -1541,6 +1543,16 @@ if (-not $owOk) {
         Aviso "Nao consegui ligar os conectores ao Open WebUI do PC automaticamente (a app do telemovel nao precisa disto)."
       }
     }
+
+    # Tarefas automaticas (etiquetas, autocompletar, sugestoes de seguimento, pesquisas): cada uma gastava 1-2 s e VRAM no modelo grande
+    try {
+      $tc = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/tasks/config' -Headers $h
+      foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_FOLLOW_UP_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
+        if ($tc.PSObject.Properties.Name -contains $k) { $tc.$k = $false }
+      }
+      Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/tasks/config/update' -Method Post -Headers $h -ContentType 'application/json' -Body ($tc | ConvertTo-Json -Depth 6) | Out-Null
+      Ok "Tarefas automaticas do chat desligadas (etiquetas, sugestoes, autocompletar); o titulo mantem-se"
+    } catch { Aviso "Nao consegui desligar as tarefas automaticas do chat (nao e grave)." }
 
     # Anexos (PDF, Word, fotos): o Open WebUI processa-os com um modelo de embeddings. O predefinido descarrega-se da internet e
     # pode ficar preso ("a carregar" sem fim); usa o nomic-embed-text que ja esta no Ollama.
