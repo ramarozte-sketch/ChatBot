@@ -1223,7 +1223,7 @@ set ENABLE_API_KEYS=True
 set USER_PERMISSIONS_FEATURES_API_KEYS=True
 set CORS_ALLOW_ORIGIN=*
 set DATA_DIR=%USERPROFILE%\open-webui\data
-set DEFAULT_MODELS=$modeloPrincipal
+set DEFAULT_MODELS=ia_local_auto.auto
 rem Envia o id da conversa aos conectores (ficheiros criados pela IA ficam numa pasta por conversa)
 set ENABLE_FORWARD_USER_INFO_HEADERS=True
 rem Anexos: embeddings pelo Ollama (o modelo predefinido descarrega-se da internet e pode bloquear)
@@ -1786,6 +1786,15 @@ if (-not $owOk) {
         $fA = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_auto' -Headers $h
         if (-not $fA.is_active) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_auto/toggle' -Method Post -Headers $h | Out-Null }
         Ok "No chat do PC tens o modelo 'Automatico' no seletor (escolhe sozinho entre $($escolha.rapido) e $modeloPrincipal)"
+        # Fica selecionado por omissao em cada conversa nova (a definicao do Open WebUI e guardada na base de dados)
+        try {
+          $cfgM = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/models' -Headers $h
+          $cfgM.DEFAULT_MODELS = 'ia_local_auto.auto'
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/models' -Method Post -Headers $h -ContentType 'application/json' -Body ($cfgM | ConvertTo-Json -Depth 6) | Out-Null
+          Ok "Modelo 'Automatico' definido como predefinido nas conversas novas"
+        } catch {
+          Aviso "Nao consegui definir o Automatico como modelo predefinido: $($_.Exception.Message)"
+        }
       } catch {
         Aviso "Nao consegui adicionar o modelo Automatico ao Open WebUI: $($_.Exception.Message)"
       }
