@@ -1345,6 +1345,151 @@ def pc_dormir() -> str:
     return dormir()
 
 
+# ======================================================================
+# Monitor de recursos e do modelo (pagina /estado/monitor): CPU, memoria, GPU, disco, rede, velocidade e pedidos recentes
+# ======================================================================
+PEDIDOS_LOG = Path.home() / "IA-Local-registos" / "pedidos.jsonl"
+_MET: dict = {"llama_pos": None, "llama_ctx": 0, "net": None, "disk": None, "ctx_ollama": 0}
+_RE_PT = _re.compile(r"prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
+_RE_ET = _re.compile(r"\|\s+eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
+_RE_TT = _re.compile(r"total time =\s*([\d.]+) ms")
+_RE_CTX = _re.compile(r"n_ctx_slot =\s*(\d+)")
+
+
+def _registar_pedido(r: dict) -> None:
+    try:
+        PEDIDOS_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with PEDIDOS_LOG.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+        if PEDIDOS_LOG.stat().st_size > 400_000:   # mantem o ficheiro pequeno
+            linhas = PEDIDOS_LOG.read_text(encoding="utf-8").splitlines()[-300:]
+            PEDIDOS_LOG.write_text("\n".join(linhas) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+
+
+def _ler_llama_log() -> None:
+    """Le o fim do registo do llama.cpp e guarda os pedidos terminados (velocidade de leitura e de geracao)."""
+    f = Path.home() / "IA-Local-registos" / "qwen4-llamacpp.log"
+    if not f.exists():
+        return
+    tam = f.stat().st_size
+    pos = _MET["llama_pos"]
+    if pos is None or pos > tam:
+        pos = max(0, tam - 60_000) if pos is None else 0
+    with f.open("rb") as fh:
+        fh.seek(pos)
+        dados = fh.read().decode("utf-8", errors="replace")
+    _MET["llama_pos"] = tam
+    cur: dict = {}
+    for ln in dados.splitlines():
+        m = _RE_CTX.search(ln)
+        if m:
+            _MET["llama_ctx"] = int(m.group(1))
+        m = _RE_PT.search(ln)
+        if m:
+            cur = {"pt_ms": float(m.group(1)), "pt": int(m.group(2))}
+            continue
+        m = _RE_ET.search(ln)
+        if m and cur:
+            cur["et_ms"], cur["out"] = float(m.group(1)), int(m.group(2))
+            continue
+        m = _RE_TT.search(ln)
+        if m and cur and "out" in cur:
+            _registar_pedido({
+                "t": time.time(), "modelo": "qwen4-gsq", "prompt": cur["pt"], "saida": cur["out"],
+                "gen_tps": round(cur["out"] / (cur["et_ms"] / 1000), 1) if cur["et_ms"] else 0,
+                "prompt_tps": round(cur["pt"] / (cur["pt_ms"] / 1000), 1) if cur["pt_ms"] else 0,
+                "ttft_ms": round(cur["pt_ms"]), "dur_s": round(float(m.group(1)) / 1000, 1), "ctx": _MET["llama_ctx"]})
+            cur = {}
+
+
+def metricas() -> dict:
+    out: dict = {"t": time.time()}
+    try:
+        import psutil  # type: ignore
+        import platform
+        out["cpu"] = {"uso": psutil.cpu_percent(interval=0.2), "nome": platform.processor()[:60],
+                      "nucleos": psutil.cpu_count(logical=False) or 0, "threads": psutil.cpu_count() or 0}
+        vm, sw = psutil.virtual_memory(), psutil.swap_memory()
+        out["mem"] = {"total": vm.total, "usada": vm.total - vm.available, "livre": vm.available, "uso": vm.percent,
+                      "swap_usada": sw.used, "swap_total": sw.total}
+        raiz = os.path.splitdrive(str(Path.home()))[0] + "\\" if os.name == "nt" else "/"
+        du = psutil.disk_usage(raiz)
+        agora = time.time()
+        io, nt = psutil.disk_io_counters(), psutil.net_io_counters()
+        d = {"livre": du.free, "total": du.total, "ler": 0, "escrever": 0}
+        n = {"rx": 0, "tx": 0}
+        prev = _MET["disk"]
+        if prev and io:
+            dt = max(0.2, agora - prev[0])
+            d["ler"], d["escrever"] = (io.read_bytes - prev[1]) / dt, (io.write_bytes - prev[2]) / dt
+        if io:
+            _MET["disk"] = (agora, io.read_bytes, io.write_bytes)
+        prev = _MET["net"]
+        if prev:
+            dt = max(0.2, agora - prev[0])
+            n["rx"], n["tx"] = (nt.bytes_recv - prev[1]) / dt, (nt.bytes_sent - prev[2]) / dt
+        _MET["net"] = (agora, nt.bytes_recv, nt.bytes_sent)
+        out["disco"], out["rede"] = d, n
+    except Exception as e:
+        out["erro_sistema"] = str(e)[:100]
+    g = _cmd_out(["nvidia-smi", "--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit",
+                  "--format=csv,noheader,nounits"])
+    if g:
+        try:
+            v = [x.strip() for x in g.splitlines()[0].split(",")]
+            out["gpu"] = {"nome": v[0], "uso": float(v[1]), "vram_usada": float(v[2]) * 1048576, "vram_total": float(v[3]) * 1048576,
+                          "temp": float(v[4]), "watts": float(v[5]) if v[5].replace(".", "").isdigit() else 0,
+                          "watts_max": float(v[6]) if v[6].replace(".", "").isdigit() else 0}
+        except Exception:
+            pass
+    modelos = []
+    try:
+        for m in httpx.get("http://127.0.0.1:11434/api/ps", timeout=2).json().get("models") or []:
+            modelos.append({"nome": m.get("name"), "tamanho": m.get("size", 0), "vram": m.get("size_vram", 0), "ctx": m.get("context_length", 0)})
+            _MET["ctx_ollama"] = m.get("context_length", 0) or _MET["ctx_ollama"]
+    except Exception:
+        pass
+    try:
+        if httpx.get("http://127.0.0.1:8081/health", timeout=1.5).status_code == 200:
+            modelos.append({"nome": "qwen4-gsq (llama.cpp)", "tamanho": 0, "vram": 0, "ctx": _MET["llama_ctx"]})
+    except Exception:
+        pass
+    out["modelos"] = modelos
+    try:
+        _ler_llama_log()
+    except Exception:
+        pass
+    pedidos: list = []
+    try:
+        for ln in PEDIDOS_LOG.read_text(encoding="utf-8").splitlines()[-60:]:
+            try:
+                pedidos.append(json.loads(ln))
+            except Exception:
+                pass
+    except Exception:
+        pass
+    pedidos.sort(key=lambda r: r.get("t", 0))
+    out["pedidos"] = pedidos[-10:][::-1]
+    agora = time.time()
+    ult = pedidos[-1] if pedidos else None
+    rec = [p for p in pedidos if agora - p.get("t", 0) < 60]
+    todos = pedidos[-20:]
+    soma_out = sum(p.get("saida", 0) for p in todos)
+    soma_t = sum(p.get("saida", 0) / p["gen_tps"] for p in todos if p.get("gen_tps"))
+    soma_p = sum(p.get("prompt", 0) for p in todos)
+    soma_pt = sum(p.get("prompt", 0) / p["prompt_tps"] for p in todos if p.get("prompt_tps"))
+    out["resumo"] = {
+        "gen_tps": ult.get("gen_tps") if ult else None, "prompt_tps": ult.get("prompt_tps") if ult else None,
+        "ttft_ms": ult.get("ttft_ms") if ult else None, "pedidos_1m": len(rec), "saida_1m": sum(p.get("saida", 0) for p in rec),
+        "tokens_gerados": soma_out, "gen_media": round(soma_out / soma_t, 1) if soma_t else None,
+        "prompt_media": round(soma_p / soma_pt, 1) if soma_pt else None, "n": len(todos)}
+    ctx = (ult or {}).get("ctx") or (_MET["llama_ctx"] if (ult or {}).get("modelo") == "qwen4-gsq" else _MET["ctx_ollama"]) or 0
+    out["contexto"] = {"usado": ((ult or {}).get("prompt", 0) + (ult or {}).get("saida", 0)), "total": ctx}
+    return out
+
+
 PAINEL_HTML = r"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Estado do portátil</title><style>
 :root{--bg:#f5f4ee;--fg:#1f1e1d;--card:#fff;--mut:#6b6a66;--ok:#2e7d32;--bad:#c62828;--acc:#d97757}
@@ -1658,6 +1803,84 @@ CORS = [
 ]
 
 
+MONITOR_HTML = r"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Monitor IA Local</title><style>
+:root{--bg:#141414;--card:#1c1c1c;--bd:#2a2a2a;--tx:#e8e8e8;--mu:#8a8a8a;--a:#e5c15a;--b:#5ec9a8;--c:#d68fb4;--d:#7aa7e0}
+@media (prefers-color-scheme:light){:root{--bg:#f3f3f1;--card:#fff;--bd:#e2e2de;--tx:#1d1d1d;--mu:#6b6b6b}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:14px system-ui,Segoe UI,sans-serif;padding:14px}
+h1{font-size:15px;margin:0 0 12px;font-weight:600;display:flex;justify-content:space-between;color:var(--mu)}
+.g{display:grid;gap:10px;margin-bottom:10px}.g4{grid-template-columns:repeat(4,1fr)}.g3{grid-template-columns:repeat(3,1fr)}.g6{grid-template-columns:repeat(6,1fr)}.g2{grid-template-columns:1fr 2fr}
+@media(max-width:900px){.g4,.g3,.g6{grid-template-columns:repeat(2,1fr)}.g2{grid-template-columns:1fr}}
+.c{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:14px;overflow:hidden;position:relative;min-height:70px}
+.t{font-size:11px;color:var(--mu);margin-bottom:6px;display:flex;justify-content:space-between;gap:6px}
+.v{font-size:30px;font-weight:600;line-height:1.1}.v small{font-size:13px;font-weight:400;color:var(--mu);margin-left:3px}
+.s{font-size:11px;color:var(--mu);margin-top:4px}.bar{height:6px;border-radius:3px;background:var(--bd);margin:8px 0 4px}.bar i{display:block;height:100%;border-radius:3px}
+svg.sp{width:100%;height:70px;display:block;margin-top:8px}.row{display:flex;justify-content:space-between;gap:10px}
+table{width:100%;border-collapse:collapse;font-size:12px}th{color:var(--mu);font-weight:400;text-align:right;padding:5px 4px}td{padding:6px 4px;text-align:right;border-top:1px solid var(--bd)}
+th:first-child,td:first-child{text-align:left}.ring{width:130px;height:130px;margin:6px auto;display:block}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px}
+</style></head><body>
+<h1><span>Monitor IA Local</span><span id="est">a ligar...</span></h1>
+<div class="g g4">
+ <div class="c"><div class="t">Geração</div><div class="v" id="gen">–<small>tok/s</small></div><div class="s">última resposta</div></div>
+ <div class="c"><div class="t">Leitura do pedido</div><div class="v" id="prm">–<small>tok/s</small></div><div class="s">última resposta</div></div>
+ <div class="c"><div class="t">Tempo até ao 1.º token</div><div class="v" id="ttft">–<small>ms</small></div><div class="s">última resposta</div></div>
+ <div class="c"><div class="t">Pedidos</div><div class="v" id="p1">0</div><div class="s" id="p1s">0 tokens no último minuto</div></div>
+</div>
+<div class="g g4">
+ <div class="c"><div class="t">CPU</div><div class="v" id="cpu">–<small>%</small></div><div class="s" id="cpun"></div><svg class="sp" id="spc"></svg></div>
+ <div class="c"><div class="t"><span>Memória</span><span id="memp"></span></div><div class="v" id="mem">–<small id="memt"></small></div><div class="bar"><i id="memb" style="background:var(--b)"></i></div><div class="s" id="mems"></div><svg class="sp" id="spm"></svg></div>
+ <div class="c"><div class="t"><span id="gpun">GPU</span></div><div class="v" id="gpu">–<small>% carga</small></div><div class="s" id="gpus"></div><svg class="sp" id="spg"></svg></div>
+ <div class="c"><div class="t">Disco e rede</div><div class="bar"><i id="dsk" style="background:var(--a)"></i></div><div class="s" id="dsks"></div>
+  <div class="row" style="margin-top:8px"><div><div class="s">Leitura</div><b id="dr">–</b></div><div><div class="s">Escrita</div><b id="dw">–</b></div></div>
+  <div class="row" style="margin-top:8px"><div><div class="s">Rede ↓</div><b id="nr">–</b></div><div><div class="s">Rede ↑</div><b id="nt">–</b></div></div></div>
+</div>
+<div class="g g3">
+ <div class="c"><div class="t">Temperatura da GPU</div><div class="v" id="gt">–<small>°C</small></div><svg class="sp" id="spt"></svg></div>
+ <div class="c"><div class="t">Potência da GPU</div><div class="v" id="gw">–<small id="gwm"></small></div><svg class="sp" id="spw"></svg></div>
+ <div class="c"><div class="t">VRAM da GPU</div><div class="v" id="gv">–<small id="gvt"></small></div><div class="s" id="gvs"></div><svg class="sp" id="spv"></svg></div>
+</div>
+<div class="g g6">
+ <div class="c"><div class="t">Tokens gerados</div><div class="v" style="font-size:22px" id="k1">–</div><div class="s" id="k1s"></div></div>
+ <div class="c"><div class="t">Geração média</div><div class="v" style="font-size:22px" id="k2">–</div><div class="s">pesada pelo tamanho</div></div>
+ <div class="c"><div class="t">Leitura média</div><div class="v" style="font-size:22px" id="k3">–</div><div class="s">só tokens novos</div></div>
+ <div class="c"><div class="t">Modelos carregados</div><div class="v" style="font-size:16px" id="k4">–</div></div>
+ <div class="c"><div class="t">Contexto usado</div><div class="v" style="font-size:22px" id="k5">–</div></div>
+ <div class="c"><div class="t">Estado</div><div class="v" style="font-size:16px" id="k6">–</div></div>
+</div>
+<div class="g g2">
+ <div class="c"><div class="t"><span>Janela de contexto</span><span>último pedido</span></div>
+  <svg class="ring" viewBox="0 0 120 120"><circle cx="60" cy="60" r="50" fill="none" stroke="var(--bd)" stroke-width="9"/><circle id="rg" cx="60" cy="60" r="50" fill="none" stroke="var(--a)" stroke-width="9" stroke-linecap="round" stroke-dasharray="0 314" transform="rotate(-90 60 60)"/><text id="rt" x="60" y="66" text-anchor="middle" fill="currentColor" font-size="22">–</text></svg>
+  <div class="s" id="cx" style="text-align:center"></div></div>
+ <div class="c"><div class="t">Pedidos recentes</div><table><thead><tr><th>Hora</th><th>Modelo</th><th>Pedido</th><th>Saída</th><th>Tok/s</th><th>1.º token</th><th>Duração</th></tr></thead><tbody id="tb"></tbody></table></div>
+</div>
+<script>
+const K=new URLSearchParams(location.search).get('k')||'';const H={cpu:[],mem:[],gpu:[],t:[],w:[],v:[]};
+const $=id=>document.getElementById(id);
+const gb=b=>(b/1073741824).toFixed(1),mb=b=>b>=1048576?(b/1048576).toFixed(1)+' MB/s':(b/1024).toFixed(0)+' KB/s';
+function sp(id,a,cor,max){const s=$(id);if(!a.length){s.innerHTML='';return}const w=300,h=70,m=max||Math.max(1,...a),pts=a.map((v,i)=>(i/(Math.max(1,a.length-1))*w).toFixed(1)+','+(h-3-(v/m)*(h-8)).toFixed(1));
+ s.setAttribute('viewBox','0 0 '+w+' '+h);s.setAttribute('preserveAspectRatio','none');s.innerHTML='<polyline fill="none" stroke="'+cor+'" stroke-width="1.6" vector-effect="non-scaling-stroke" points="'+pts.join(' ')+'"/>'}
+function push(k,v){H[k].push(v);if(H[k].length>90)H[k].shift()}
+const f=(v,d=0)=>v==null?'–':Number(v).toFixed(d);
+async function tick(){try{const r=await fetch('/estado/metricas?k='+encodeURIComponent(K));if(!r.ok)throw new Error(r.status);const d=await r.json();$('est').textContent='ao vivo · '+new Date().toLocaleTimeString('pt-PT');
+ const s=d.resumo||{};$('gen').firstChild.nodeValue=f(s.gen_tps,1);$('prm').firstChild.nodeValue=f(s.prompt_tps,0);$('ttft').firstChild.nodeValue=f(s.ttft_ms,0);$('p1').textContent=s.pedidos_1m||0;$('p1s').textContent=(s.saida_1m||0)+' tokens no último minuto';
+ $('k1').textContent=(s.tokens_gerados>=1000?(s.tokens_gerados/1000).toFixed(1)+'k':s.tokens_gerados||0);$('k1s').textContent='em '+(s.n||0)+' pedidos';$('k2').textContent=f(s.gen_media,1)+' tok/s';$('k3').textContent=f(s.prompt_media,0)+' tok/s';
+ if(d.cpu){$('cpu').firstChild.nodeValue=f(d.cpu.uso,0);$('cpun').textContent=d.cpu.nome+' · '+d.cpu.nucleos+' núcleos';push('cpu',d.cpu.uso);sp('spc',H.cpu,'var(--b)',100)}
+ if(d.mem){$('memp').textContent=f(d.mem.uso,0)+'% usada';$('mem').firstChild.nodeValue=gb(d.mem.usada);$('memt').textContent=' / '+gb(d.mem.total)+' GiB';$('memb').style.width=d.mem.uso+'%';$('mems').textContent=gb(d.mem.livre)+' GiB livres · troca '+gb(d.mem.swap_usada)+'/'+gb(d.mem.swap_total)+' GiB';push('mem',d.mem.uso);sp('spm',H.mem,'var(--b)',100)}
+ if(d.gpu){const g=d.gpu;$('gpun').textContent=g.nome;$('gpu').firstChild.nodeValue=f(g.uso,0);$('gpus').textContent='VRAM '+gb(g.vram_usada)+' / '+gb(g.vram_total)+' GiB';push('gpu',g.uso);sp('spg',H.gpu,'var(--c)',100);
+  $('gt').firstChild.nodeValue=f(g.temp,0);push('t',g.temp);sp('spt',H.t,'var(--c)',100);$('gw').firstChild.nodeValue=f(g.watts,0);$('gwm').textContent=' / '+f(g.watts_max,0)+' W';push('w',g.watts);sp('spw',H.w,'var(--a)',g.watts_max||undefined);
+  $('gv').firstChild.nodeValue=gb(g.vram_usada);$('gvt').textContent=' / '+gb(g.vram_total)+' GiB';$('gvs').textContent=f(100*g.vram_usada/g.vram_total,0)+'% em uso';push('v',g.vram_usada/g.vram_total*100);sp('spv',H.v,'var(--d)',100)}
+ if(d.disco){$('dsk').style.width=(100-100*d.disco.livre/d.disco.total)+'%';$('dsks').textContent=gb(d.disco.livre)+' GiB livres de '+gb(d.disco.total);$('dr').textContent=mb(d.disco.ler);$('dw').textContent=mb(d.disco.escrever)}
+ if(d.rede){$('nr').textContent=mb(d.rede.rx);$('nt').textContent=mb(d.rede.tx)}
+ $('k4').innerHTML=(d.modelos||[]).map(m=>'<div><span class="dot" style="background:var(--b)"></span>'+m.nome+'</div>').join('')||'nenhum';
+ const c=d.contexto||{};$('k5').textContent=c.total?Math.round(100*c.usado/c.total)+'%':'–';
+ const pc=c.total?Math.min(100,100*c.usado/c.total):0;$('rg').setAttribute('stroke-dasharray',(pc*3.14).toFixed(1)+' 314');$('rt').textContent=c.total?Math.round(pc)+'%':'–';$('cx').textContent=c.total?c.usado+' de '+c.total+' tokens':'sem dados ainda';
+ $('k6').innerHTML='<span class="dot" style="background:'+((d.modelos||[]).length?'var(--b)':'var(--mu)')+'"></span>'+((d.modelos||[]).length?'pronto':'sem modelo na memória');
+ $('tb').innerHTML=(d.pedidos||[]).map(p=>'<tr><td>'+new Date(p.t*1000).toLocaleTimeString('pt-PT')+'</td><td>'+(p.modelo||'')+'</td><td>'+(p.prompt||0)+'</td><td>'+(p.saida||0)+'</td><td>'+f(p.gen_tps,1)+'</td><td>'+(p.ttft_ms?(p.ttft_ms>=1000?(p.ttft_ms/1000).toFixed(2)+' s':Math.round(p.ttft_ms)+' ms'):'–')+'</td><td>'+(p.dur_s>=60?Math.floor(p.dur_s/60)+'m '+Math.round(p.dur_s%60)+'s':f(p.dur_s,1)+' s')+'</td></tr>').join('')||'<tr><td colspan="7" style="text-align:center;color:var(--mu)">Ainda sem pedidos. Faz uma pergunta no chat.</td></tr>';
+}catch(e){$('est').textContent='sem ligação ('+e.message+') — falta a chave (?k=) no endereço?'}}
+tick();setInterval(tick,2000);
+</script></body></html>"""
+
+
 class ChaveDeAcesso:
     """Recusa pedidos sem 'Authorization: Bearer <token do config.json>'. Permite chamadas do browser (Cockpit)
     e serve tambem a voz natural em POST /tts."""
@@ -1707,6 +1930,9 @@ class ChaveDeAcesso:
                 return
             novo_codigo()  # cada codigo so serve uma vez
             await self._resp(send, 200, dados.encode())
+            return
+        if path.rstrip("/").endswith("/estado/monitor") and scope.get("method") == "GET":
+            await self._resp(send, 200, MONITOR_HTML.encode(), b"text/html; charset=utf-8")
             return
         if "/estado" in path and path.rstrip("/").endswith("/estado") and scope.get("method") == "GET":
             # A pagina em si nao tem dados; os dados pedem a chave (?k=)
@@ -1814,6 +2040,24 @@ class ChaveDeAcesso:
                 cab.append((b"content-disposition", f'attachment; filename="{f.name}"'.encode()))
             await send({"type": "http.response.start", "status": 200, "headers": cab})
             await send({"type": "http.response.body", "body": f.read_bytes()})
+            return
+        if path.rstrip("/").endswith("/estado/metricas") and scope.get("method") == "GET":
+            await self._resp(send, 200, json.dumps(await asyncio.to_thread(metricas), ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/pedido-registar") and scope.get("method") == "POST":
+            corpo = b""
+            while True:
+                msg = await receive()
+                corpo += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            try:
+                r = json.loads(corpo.decode("utf-8"))
+                r["t"] = time.time()
+                await asyncio.to_thread(_registar_pedido, r)
+            except Exception:
+                pass
+            await self._resp(send, 200, b"{}")
             return
         if path.rstrip("/").endswith("/estado/json"):
             info = await asyncio.to_thread(estado_portatil)

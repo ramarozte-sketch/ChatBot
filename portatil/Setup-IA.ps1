@@ -1135,6 +1135,11 @@ $launcher = Join-Path $webDir 'Iniciar-IA.cmd'
 $pastaAtalhos = Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local'
 New-Item -ItemType Directory -Force $pastaAtalhos | Out-Null
 # Limpa os atalhos soltos de versoes anteriores
+# Atalho para o Monitor (CPU, memoria, GPU, velocidade do modelo, pedidos recentes)
+try {
+  $tokM = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token
+  if ($tokM) { [IO.File]::WriteAllText((Join-Path $pastaAtalhos 'Monitor IA Local.url'), "[InternetShortcut]`r`nURL=http://localhost:8765/estado/monitor?k=$tokM`r`n", (New-Object Text.UTF8Encoding($false))) }
+} catch { }
 foreach ($n in 'IA Local.lnk','Painel IA Local.lnk','Configurar conectores.lnk','Diagnostico IA Local.lnk','Reparar IA Local.lnk','IA Local - dados.txt','Ligar telemovel.png') {
   Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) $n) -Force -ErrorAction SilentlyContinue
 }
@@ -1208,7 +1213,7 @@ if ($script:LlamaCfg) {
   $ajuda = ''
   try { $ajuda = (& $lc.exe --help 2>&1 | Out-String) } catch { }
   # As ferramentas e skills do chat somam facilmente 18 mil tokens por pedido: minimo de 32k (ou o contexto escolhido, se maior)
-  $ctxL = [Math]::Max(32768, [int]$escolha.contexto)
+  $ctxL = [Math]::Max(65536, [int]$escolha.contexto)   # o ficheiro completo (16k de pedido + 16k+ de resposta) enchia 32k e cortava a meio
   $a = @('-m', "`"$($lc.modelo)`"", '--alias', 'qwen4-gsq', '--host', '127.0.0.1', '--port', '8081', '-c', "$ctxL", '-ngl', '99', '--jinja')
   if ($ajuda -match '--ple') { $a += @('--ple', "`"$($lc.ngram)`"") }
   elseif (-not (Test-Path ($lc.modelo -replace '-0*1-of-(\d+)\.gguf$', '-00002-of-$1.gguf'))) {

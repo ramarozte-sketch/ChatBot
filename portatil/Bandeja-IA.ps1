@@ -191,7 +191,7 @@ if (Test-Path (Join-Path $Comfy '.git')) {
 $ol = Get-Command ollama -ErrorAction SilentlyContinue
 if ($ol) {
   L 'Modelos de texto...'
-  $nomes = & ollama list | Select-Object -Skip 1 | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ }
+  $nomes = & ollama list | Select-Object -Skip 1 | ForEach-Object { ($_ -split '\s+')[0] } | Where-Object { $_ -and $_ -notmatch '^qwen4-rapido' }
   foreach ($n in $nomes) { L "ollama pull $n"; & ollama pull $n *>> $Log }
 }
 L '===== fim ====='

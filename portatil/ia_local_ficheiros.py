@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.3
+version: 2.4
 """
 import json
 import re
@@ -293,7 +293,39 @@ class Filter:
             pass
         return body
 
+    def _registar_uso(self, body: dict) -> None:
+        """Guarda a velocidade deste pedido para o Monitor (/estado/monitor). O qwen4-gsq e lido do registo do llama.cpp."""
+        try:
+            msgs = body.get("messages") or []
+            if not msgs or msgs[-1].get("role") != "assistant":
+                return
+            modelo = str(body.get("model") or msgs[-1].get("model") or "")
+            u = msgs[-1].get("usage") or {}
+            if not u or "qwen4-gsq" in modelo:
+                return
+            r = {"modelo": modelo.split(":latest")[0]}
+            if u.get("eval_count") is not None:
+                ed, pd = (u.get("eval_duration") or 0) / 1e9, (u.get("prompt_eval_duration") or 0) / 1e9
+                r.update(saida=int(u["eval_count"]), prompt=int(u.get("prompt_eval_count") or 0),
+                         gen_tps=round(u["eval_count"] / ed, 1) if ed else 0,
+                         prompt_tps=round((u.get("prompt_eval_count") or 0) / pd, 1) if pd else 0,
+                         ttft_ms=round(((u.get("load_duration") or 0) + (u.get("prompt_eval_duration") or 0)) / 1e6),
+                         dur_s=round((u.get("total_duration") or 0) / 1e9, 1))
+            elif u.get("completion_tokens") is not None:
+                r.update(saida=int(u["completion_tokens"]), prompt=int(u.get("prompt_tokens") or 0), gen_tps=0, prompt_tps=0, ttft_ms=0, dur_s=0)
+            else:
+                return
+            tok = _token()
+            if not tok:
+                return
+            req = urllib.request.Request(f"{CONECTORES}/estado/pedido-registar", data=json.dumps(r).encode("utf-8"),
+                                         headers={"Authorization": f"Bearer {tok}", "Content-Type": "application/json"}, method="POST")
+            urllib.request.urlopen(req, timeout=5).read()
+        except Exception:
+            pass
+
     async def outlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
+        self._registar_uso(body)
         body = self._guardar_codigo(body)
         try:
             await _mostrar_ficheiros(__event_emitter__, _chat_id(body))
