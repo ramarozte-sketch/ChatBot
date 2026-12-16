@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.5
+version: 2.6
 """
 import json
 import re
@@ -165,7 +165,8 @@ class Filter:
             for volta in range(4):
                 if "qwen4-gsq" in modelo:
                     r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
-                                     json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 16000, "stream": False})
+                                     json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 16000, "stream": False,
+                                           "chat_template_kwargs": {"enable_thinking": False}})
                     j = r.json()["choices"][0]
                     parte, fim = j["message"].get("content") or "", j.get("finish_reason")
                 else:
@@ -183,6 +184,9 @@ class Filter:
         return (m.group(2) if m else total).strip("\n")
 
     async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
+        # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
+        body.setdefault("chat_template_kwargs", {"enable_thinking": False})
+        body.setdefault("think", False)
         try:
             msgs0 = body.get("messages") or []
             u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)
