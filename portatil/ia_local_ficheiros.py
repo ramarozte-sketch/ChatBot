@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.3
+version: 3.4
 """
 import json
 import re
@@ -63,6 +63,21 @@ def _texto(m) -> str:
     if isinstance(c, list):
         c = " ".join(p.get("text", "") for p in c if isinstance(p, dict) and p.get("type") == "text")
     return str(c)
+
+
+def _alteracoes(base: str, codigo: str) -> str:
+    """Material para o resumo final: diferencas face a versao anterior, ou um resumo do ficheiro novo."""
+    try:
+        if base:
+            import difflib
+            d = [l for l in difflib.unified_diff(base.splitlines(), codigo.splitlines(), lineterm="", n=0) if not l.startswith(("---", "+++", "@@"))]
+            if d:
+                return "\n".join(d)[:7000]
+        funcs = re.findall(r"(?:function\s+([A-Za-z0-9_$]+)|def\s+([A-Za-z0-9_]+)|class\s+([A-Za-z0-9_]+))", codigo)
+        nomes = [next(x for x in f if x) for f in funcs][:50]
+        return "Inicio do ficheiro:\n" + codigo[:2500] + "\n\nFuncoes/classes: " + ", ".join(nomes)
+    except Exception:
+        return codigo[:3000]
 
 
 def _limpar(t: str, primeira: bool) -> str:
@@ -310,12 +325,17 @@ class Filter:
                         await _mostrar_ficheiros(__event_emitter__, chat0)
                         # O modelo ve SO esta frase (sem o historico nem os pedidos anteriores): assim nao volta a escrever o codigo no chat
                         frase = f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
+                        material = _alteracoes(base, codigo)
                         body["messages"] = [
-                            {"role": "system", "content": "Repete exatamente a frase que o utilizador enviar, sem acrescentar nada e sem escrever codigo."},
-                            {"role": "user", "content": frase}]
-                        body["max_tokens"] = 120
-                        body["temperature"] = 0
-                        body["options"] = {"num_predict": 120, "temperature": 0}
+                            {"role": "system", "content": (
+                                "Escreve em portugues de Portugal a resposta final ao utilizador, so em texto (NUNCA codigo nem blocos de codigo). "
+                                "Comeca exatamente com esta frase: \"" + frase + "\" "
+                                "Depois escreve 'O que foi feito:' e uma lista de 3 a 6 pontos curtos e concretos sobre o que foi corrigido, alterado ou criado "
+                                "(com base no pedido do utilizador e no material abaixo). No fim, uma linha com o que ele deve testar primeiro.")},
+                            {"role": "user", "content": "PEDIDO DO UTILIZADOR:\n" + txt0[:2000] + "\n\nMATERIAL (" + ("alteracoes face a versao anterior" if base else "resumo do ficheiro criado") + "):\n" + material}]
+                        body["max_tokens"] = 500
+                        body["temperature"] = 0.2
+                        body["options"] = {"num_predict": 500, "temperature": 0.2, "num_ctx": 32768}
                         body["chat_template_kwargs"] = {"enable_thinking": False}
                         body["think"] = False
                         body["tool_ids"] = []
