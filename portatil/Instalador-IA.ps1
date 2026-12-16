@@ -459,7 +459,7 @@ function Atualizar-Modelos {
   $ram = RamSel; $vram = VramSel
   if (-not $script:modelosDefinidos) {
     (E 'cbGrande').Items.Clear(); (E 'cbRapido').Items.Clear()
-    foreach ($m in $catalogo.Keys) { [void](E 'cbGrande').Items.Add((Nome-Modelo $m)); [void](E 'cbRapido').Items.Add((Nome-Modelo $m)) }
+    foreach ($m in $catalogo.Keys) { [void](E 'cbGrande').Items.Add((Nome-Modelo $m)); if ($m -notmatch '^llamacpp:' -and $catalogo[$m].gb -le 12) { [void](E 'cbRapido').Items.Add((Nome-Modelo $m)) } }
     (E 'cbGrande').SelectedItem = Nome-Modelo $script:rec.grande
     (E 'cbRapido').SelectedItem = Nome-Modelo $script:rec.rapido
     foreach ($m in $catalogo.Keys) { $cbExtras[$m].IsChecked = ($script:rec.extras -contains $m) }
