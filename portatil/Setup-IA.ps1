@@ -670,6 +670,23 @@ if ($okGrande -and $modeloPrincipal -match '^qwen4') {
 }
 Ok "Modelo principal: $modeloPrincipal"
 
+# Opcional: remover do Ollama os modelos que nao foram escolhidos (so se tudo o que foi escolhido ficou instalado)
+if ((Resp 'removerModelos' $false) -and -not $SemModeloGrande -and $okRapido -and $okGrande) {
+  try {
+    $norm = { param($n) ([string]$n) -replace ':latest$', '' }
+    $manter = @(@($escolha.rapido, $escolha.grande, 'nomic-embed-text', 'qwen4-rapido', $modeloPrincipal) + @($escolha.extras)) | Where-Object { $_ -and $_ -notmatch 'llamacpp' } | ForEach-Object { & $norm $_ }
+    $tags = (Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 15).models
+    $libertado = 0
+    foreach ($t in $tags) {
+      $n = & $norm $t.name
+      if ($manter -contains $n) { continue }
+      & $ollama rm $t.name | Out-Host
+      if ($LASTEXITCODE -eq 0) { $libertado += $t.size; Ok "Modelo removido: $($t.name)" } else { Aviso "Nao consegui remover $($t.name)" }
+    }
+    if ($libertado -gt 0) { Ok ("Espaco libertado: {0:N1} GB" -f ($libertado / 1GB)) } else { Ok "Nao havia modelos a remover" }
+  } catch { Aviso "Nao consegui limpar os modelos nao escolhidos: $($_.Exception.Message)" }
+}
+
 # ---------------------------------------------------------------
 Titulo "Pastas de trabalho"
 # Em alguns Windows 11 recentes, uma pasta que seja uma juncao/ligacao (ponto de reanalise) devolve
