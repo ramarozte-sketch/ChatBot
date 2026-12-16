@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.9
+version: 3.0
 """
 import json
 import re
@@ -65,9 +65,38 @@ def _texto(m) -> str:
     return str(c)
 
 
+def _limpar(t: str, primeira: bool) -> str:
+    """Tira a cerca ```lang do inicio e o ``` final (o ficheiro e guardado sem markdown)."""
+    t = re.sub(r"^\s*```[a-zA-Z0-9_+-]*[^\n]*\n", "", t)
+    t = re.sub(r"\n?```\s*$", "", t)
+    return t
+
+
+def _juntar(total: str, parte: str) -> str:
+    """Junta a continuacao ao ficheiro, removendo texto repetido na fronteira."""
+    for k in range(min(600, len(parte), len(total)), 7, -1):
+        if total.endswith(parte[:k]):
+            return total + parte[k:]
+    return total + parte
+
+
+def _completo(t: str) -> bool:
+    if re.search(r"<html|<!doctype", t[:400], re.IGNORECASE):
+        return "</html>" in t[-300:].lower() and t.lower().count("<script") <= t.lower().count("</script>")
+    return True
+
+
 def _chat_id(body: dict) -> str:
     md = body.get("metadata") or {}
-    return str(md.get("chat_id") or body.get("chat_id") or "")
+    cid = str(md.get("chat_id") or body.get("chat_id") or "")
+    if cid:
+        return cid
+    # Telemovel: a app nao envia o id da conversa; usa um id estavel derivado da primeira mensagem
+    import hashlib
+    us = [m for m in (body.get("messages") or []) if m.get("role") == "user"]
+    if us:
+        return "tel-" + hashlib.sha1(_texto(us[0]).encode("utf-8", "ignore")).hexdigest()[:12]
+    return ""
 
 
 def _pasta_chat(chat: str) -> str:
@@ -144,6 +173,8 @@ class Filter:
                         return "", c
         return "", ""
 
+    ultimo_incompleto = False
+
     async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "") -> str:
         """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
         # Historico curto: o pedido original, o ultimo pedido e as respostas sem blocos de codigo (senao o contexto enche-se)
@@ -161,28 +192,45 @@ class Filter:
         conv = [{"role": "system", "content": sis}]
         for m in escolhidas:
             conv.append({"role": "user", "content": _texto(m)[:6000]})
-        total = ""
+        pedido = _texto(escolhidas[-1])[:3000] if escolhidas else ""
+        total, incompleto = "", True
         async with httpx.AsyncClient(timeout=1500) as c:
-            for volta in range(4):
-                if "qwen4-gsq" in modelo:
-                    r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
-                                     json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 16000, "stream": False,
-                                           "chat_template_kwargs": {"enable_thinking": False}})
-                    j = r.json()["choices"][0]
-                    parte, fim = j["message"].get("content") or "", j.get("finish_reason")
-                else:
-                    r = await c.post("http://127.0.0.1:11434/api/chat",
-                                     json={"model": modelo, "messages": conv, "stream": False, "think": False,
-                                           "options": {"num_ctx": 32768, "num_predict": 16000}})
-                    j = r.json()
-                    parte, fim = (j.get("message") or {}).get("content") or "", j.get("done_reason")
-                total += parte
-                if fim != "length":
+            for volta in range(8):
+                parte, fim = await self._passo(c, modelo, conv)
+                parte = _limpar(parte, primeira=not total)
+                total = _juntar(total, parte) if total else parte
+                if fim != "length" and _completo(total):
+                    incompleto = False
                     break
-                conv = conv + [{"role": "assistant", "content": parte},
-                               {"role": "user", "content": "Continua o ficheiro exatamente onde parou, sem repetir nada e sem markdown."}]
-        m = BLOCO.search(total)
-        return (m.group(2) if m else total).strip("\n")
+                if fim != "length" and not parte.strip():
+                    break
+                # Continuacao SEM acumular a conversa (senao o contexto enche-se): so o pedido e o final do ficheiro
+                conv = [{"role": "system", "content": sis[:4000] + "\n\nEstas a CONTINUAR um ficheiro que foi cortado. Responde so com o que falta, sem markdown."},
+                        {"role": "user", "content": pedido},
+                        {"role": "user", "content": "FICHEIRO ATE AGORA (termina aqui):\n```\n" + total[-6000:] + "\n```\nContinua EXATAMENTE a seguir ao ultimo carater, sem repetir nada e sem markdown. Se ja estiver completo, fecha o que falta."}]
+        total = total.strip("\n")
+        if incompleto and re.search(r"<html|<!doctype", total[:400], re.IGNORECASE):
+            if total.count("<script") > total.count("</script>"):
+                total += "\n</script>"
+            if "</body>" not in total:
+                total += "\n</body>"
+            if "</html>" not in total:
+                total += "\n</html>"
+        self.ultimo_incompleto = incompleto
+        return total
+
+    async def _passo(self, c, modelo: str, conv: list):
+        if "qwen4-gsq" in modelo:
+            r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
+                             json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 12000, "stream": False,
+                                   "chat_template_kwargs": {"enable_thinking": False}})
+            j = r.json()["choices"][0]
+            return j["message"].get("content") or "", j.get("finish_reason")
+        r = await c.post("http://127.0.0.1:11434/api/chat",
+                         json={"model": modelo, "messages": conv, "stream": False, "think": False,
+                               "options": {"num_ctx": 32768, "num_predict": 12000}})
+        j = r.json()
+        return (j.get("message") or {}).get("content") or "", j.get("done_reason")
 
     async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
@@ -237,7 +285,7 @@ class Filter:
                             await __event_emitter__({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
                         await _mostrar_ficheiros(__event_emitter__, chat0)
                         # O modelo ve SO esta frase (sem o historico nem os pedidos anteriores): assim nao volta a escrever o codigo no chat
-                        frase = f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta."
+                        frase = f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
                         body["messages"] = [
                             {"role": "system", "content": "Repete exatamente a frase que o utilizador enviar, sem acrescentar nada e sem escrever codigo."},
                             {"role": "user", "content": frase}]
