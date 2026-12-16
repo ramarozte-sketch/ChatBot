@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.7
+version: 3.8
 """
 import asyncio
 import json
@@ -518,8 +518,11 @@ class Filter:
             if chat and msgs and msgs[-1].get("role") == "assistant" and "/f/web-" not in _texto(msgs[-1]):
                 pasta = "web-" + (re.sub(r"[^A-Za-z0-9._-]+", "-", chat).strip("-._") or "x")[:40]
                 d = Path.home() / "IA-Local-ficheiros" / pasta
-                if d.is_dir() and any(f.is_file() and not f.name.startswith("_") and time.time() - f.stat().st_mtime < 300 for f in d.iterdir()):
-                    msgs[-1]["content"] = _texto(msgs[-1]) + f"\n\n\U0001F4C1 [Abrir os ficheiros desta conversa]({CONECTORES.replace('127.0.0.1', 'localhost')}/f/{pasta}/)"
+                if d.is_dir() and any(f.is_file() and not f.name.startswith("_") and time.time() - f.stat().st_mtime < 1800 for f in d.iterdir()):
+                    loc = CONECTORES.replace('127.0.0.1', 'localhost')
+                    tok = _token()
+                    aba = f" \u00b7 [Todos os ficheiros gerados]({loc}/estado/aba-ficheiros?k={tok})" if tok else ""
+                    msgs[-1]["content"] = _texto(msgs[-1]) + f"\n\n\U0001F4C1 [Abrir os ficheiros desta conversa]({loc}/f/{pasta}/){aba}"
                     body["messages"] = msgs
         except Exception:
             pass
