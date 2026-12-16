@@ -674,7 +674,7 @@ Ok "Modelo principal: $modeloPrincipal"
 if ((Resp 'removerModelos' $false) -and -not $SemModeloGrande -and $okRapido -and $okGrande) {
   try {
     $norm = { param($n) ([string]$n) -replace ':latest$', '' }
-    $manter = @(@($escolha.rapido, $escolha.grande, 'nomic-embed-text', 'qwen4-rapido', $modeloPrincipal) + @($escolha.extras)) | Where-Object { $_ -and $_ -notmatch 'llamacpp' } | ForEach-Object { & $norm $_ }
+    $manter = @(@($escolha.rapido, $escolha.grande, 'nomic-embed-text', $modeloPrincipal) + $(if ($modeloPrincipal -match '^qwen4' -and $modeloPrincipal -notmatch 'llamacpp') { @('qwen4-rapido') } else { @() }) + @($escolha.extras)) | Where-Object { $_ -and $_ -notmatch 'llamacpp' } | ForEach-Object { & $norm $_ }
     $tags = (Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 15).models
     $libertado = 0
     foreach ($t in $tags) {

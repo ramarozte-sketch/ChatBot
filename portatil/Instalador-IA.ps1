@@ -359,7 +359,7 @@ $func = [ordered]@{
   conect   = @{ t = 'Conectores e voz natural'; d = 'Tesla, solar, TV, soundbar, GitHub e ficheiros do portátil; voz portuguesa (Piper).'; v = $true }
   whisper  = @{ t = 'Ditado pelo portátil (Whisper)'; d = 'Transcrição de voz mais precisa em português de Portugal (~0,5 GB).'; v = $true }
   repos    = @{ t = 'Copiar os teus projetos do GitHub'; d = 'A IA passa a conhecer o código das tuas apps (precisa do token do GitHub).'; v = $true }
-  limpar   = @{ t = 'Apagar os modelos do Ollama que não escolhi'; d = 'Depois de instalar, remove do Ollama os modelos que não selecionaste (liberta disco e RAM). Mantém sempre o modelo de anexos (nomic-embed-text).'; v = $false }
+  limpar   = @{ t = 'Apagar os modelos do Ollama que não escolhi'; d = 'Depois de instalar, remove do Ollama os modelos que não selecionaste (liberta disco e RAM). Mantém sempre o modelo de anexos (nomic-embed-text). Recomendado.'; v = $true }
   executar = @{ t = 'Deixar a IA executar comandos no portátil'; d = 'Compilar, correr scripts, git… Pede sempre a tua confirmação no telemóvel.'; v = $true }
   acoesauto = @{ t = 'Aceitar ações automaticamente no chat do PC'; d = 'Desligado (manual): no chat web a IA pede a tua autorização antes de trancar o carro, ligar a TV ou escrever ficheiros. Ligado (automático): faz sem perguntar. Na app do telemóvel escolhes nas Definições.'; v = $false }
   tailscale= @{ t = 'Acesso fora de casa (Tailscale)'; d = 'Liga o telemóvel ao portátil em qualquer lado, de forma segura.'; v = $true }
