@@ -41,10 +41,21 @@ data class Endpoint(
             return u
         }
 
+        /** IP privado ou do Tailscale (100.64/10) escrito como https://100.x.y.z: o portatil serve em http na porta 8080. */
+        fun lanFix(u: String): String {
+            val m = Regex("^(https?)://(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})(:(\\d+))?(/.*)?$").matchEntire(u) ?: return u
+            val a = m.groupValues[2].toInt(); val b = m.groupValues[3].toInt()
+            val privado = a == 10 || (a == 192 && b == 168) || (a == 172 && b in 16..31) || (a == 100 && b in 64..127)
+            if (!privado) return u
+            val ip = "${m.groupValues[2]}.${m.groupValues[3]}.${m.groupValues[4]}.${m.groupValues[5]}"
+            val porta = m.groupValues[7].ifEmpty { "8080" }
+            return "http://$ip:$porta" + m.groupValues[8]
+        }
+
         fun local(s: Settings, url: String): Endpoint {
             val owui = s.serverType == ServerType.OPEN_WEBUI
             return Endpoint(
-                base = normalize(url),
+                base = lanFix(normalize(url)),
                 key = s.apiKey.trim(),
                 chatPath = if (owui) "/api/chat/completions" else "/v1/chat/completions",
                 modelsPath = if (owui) "/api/models" else "/v1/models",

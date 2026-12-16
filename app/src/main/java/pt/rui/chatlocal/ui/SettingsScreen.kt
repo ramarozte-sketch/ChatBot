@@ -229,7 +229,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
 
             // ---------------- Fora de casa ----------------
             Section("Fora de casa")
-            Hint("Endereço do portátil quando não estás no Wi-Fi de casa (ex.: o IP do Tailscale, 100.x.y.z). A app escolhe sozinha o que funcionar.")
+            Hint("Endereço do portátil quando não estás no Wi-Fi de casa (ex.: o IP do Tailscale, http://100.x.y.z:8080). A app escolhe sozinha o que funcionar.")
             OutlinedTextField(
                 value = s.remoteUrl,
                 onValueChange = { s = s.copy(remoteUrl = it.trim()) },
