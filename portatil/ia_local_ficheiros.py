@@ -2,8 +2,9 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.5
+version: 3.6
 """
+import asyncio
 import json
 import re
 import time
@@ -211,7 +212,18 @@ class Filter:
         total, incompleto = "", True
         async with httpx.AsyncClient(timeout=1500) as c:
             for volta in range(8):
-                parte, fim = await self._passo(c, modelo, conv)
+                parte, fim = "", None
+                for tent in range(3):   # o Ollama pode devolver 500 se recarregar o modelo a meio: tenta de novo
+                    try:
+                        parte, fim = await self._passo(c, modelo, conv)
+                        break
+                    except Exception:
+                        if tent == 2:
+                            if not total:
+                                raise
+                            parte, fim = "", None
+                        else:
+                            await asyncio.sleep(8 * (tent + 1))
                 parte = _limpar(parte, primeira=not total)
                 total = _juntar(total, parte) if total else parte
                 if fim != "length" and _completo(total):
@@ -240,11 +252,15 @@ class Filter:
                              json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 12000, "stream": False,
                                    "chat_template_kwargs": {"enable_thinking": False},
                                    "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0})
+            if r.status_code != 200:
+                raise RuntimeError(f"llama.cpp {r.status_code}: {r.text[:200]}")
             j = r.json()["choices"][0]
             return j["message"].get("content") or "", j.get("finish_reason")
         r = await c.post("http://127.0.0.1:11434/api/chat",
                          json={"model": modelo, "messages": conv, "stream": False, "think": False,
                                "options": {"num_ctx": 32768, "num_predict": 12000}})
+        if r.status_code != 200:
+            raise RuntimeError(f"Ollama {r.status_code}: {r.text[:200]}")
         j = r.json()
         return (j.get("message") or {}).get("content") or "", j.get("done_reason")
 

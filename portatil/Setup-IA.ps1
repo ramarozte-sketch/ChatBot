@@ -1688,6 +1688,21 @@ if (-not $owOk) {
       }
     }
 
+    # Sem Qwen4 comprimido instalado: tira a ligacao antiga a porta 8081 (o Open WebUI tentava ligar-se a cada atualizacao da lista de modelos)
+    if (-not $script:LlamaCfg -and -not (Test-Path -LiteralPath (Join-Path $HOME 'IA-Local-llamacpp\modelos'))) {
+      try {
+        $cfgX = Invoke-RestMethod 'http://127.0.0.1:8080/openai/config' -Headers $h
+        $paresX = @(); $i = 0
+        foreach ($u in @($cfgX.OPENAI_API_BASE_URLS)) { if ($u -and $u -notmatch ':8081') { $paresX += , @($u, [string]@($cfgX.OPENAI_API_KEYS)[$i]) }; $i++ }
+        if (@($cfgX.OPENAI_API_BASE_URLS | Where-Object { $_ -match ':8081' }).Count -gt 0) {
+          $confsX = @{}; for ($k = 0; $k -lt $paresX.Count; $k++) { $confsX["$k"] = @{ enable = $true } }
+          $corpoX = @{ ENABLE_OPENAI_API = ($paresX.Count -gt 0); OPENAI_API_BASE_URLS = @($paresX | ForEach-Object { $_[0] }); OPENAI_API_KEYS = @($paresX | ForEach-Object { $_[1] }); OPENAI_API_CONFIGS = $confsX } | ConvertTo-Json -Depth 6
+          Invoke-RestMethod 'http://127.0.0.1:8080/openai/config/update' -Method Post -Headers $h -ContentType 'application/json' -Body $corpoX | Out-Null
+          Ok "Ligacao antiga ao Qwen4 comprimido removida do Open WebUI"
+        }
+      } catch { }
+    }
+
     # Todos os modelos: sem as ferramentas internas do Open WebUI (a "Habilidade lida", memorias, notas... gastavam tempo e tokens em cada pedido).
     # Respeita as configuracoes que ja existam num modelo (so muda as ferramentas internas).
     try {
