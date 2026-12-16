@@ -2163,10 +2163,17 @@ class ChatViewModel(private val app: Application) {
         val comfy = comfyBase() ?: throw IOException("A transformação de imagens precisa do portátil (ComfyUI)")
         status("A libertar a placa gráfica…")
         if (_ui.value.settings.isConfigured) api.unloadTextModels(localEndpoint())
-        val ckpt = localCheckpoint(comfy)
         val seed = Random.nextLong(1, Int.MAX_VALUE.toLong())
-        val prompt = listOf(basePrompt, instruction).filter { it.isNotBlank() }.joinToString(", ")
-        val bytes = imageApi.edit(comfy, ckpt, source, sourceName, prompt, NEGATIVE, strength.toDouble(), seed, status)
+        // Preferido: Qwen-Image-Edit (segue instrucoes). Senao img2img classico com a instrucao em primeiro lugar.
+        val qwen = runCatching { imageApi.qwenEditConfig(comfy) }.getOrNull()
+        val bytes = if (qwen != null) {
+            status("A editar com o Qwen-Image-Edit (1–3 min)…")
+            imageApi.editQwen(comfy, qwen, source, sourceName, instruction, strength.toDouble(), seed, status)
+        } else {
+            val ckpt = localCheckpoint(comfy)
+            val prompt = "($instruction:1.4)" + if (basePrompt.isNotBlank()) ", $basePrompt" else ""
+            imageApi.edit(comfy, ckpt, source, sourceName, prompt, NEGATIVE, strength.toDouble(), seed, status)
+        }
         imageApi.free(comfy)
         return saveGenerated(bytes, "$instruction (transformada)", "Local", w, h, seed)
     }

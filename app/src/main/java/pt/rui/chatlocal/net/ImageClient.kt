@@ -131,6 +131,58 @@ class ImageClient {
         }
     }
 
+    /** Opcoes de um campo de um no do ComfyUI (ex.: UnetLoaderGGUF/unet_name). Vazio se o no nao existe. */
+    private fun opcoes(comfy: String, no: String, campo: String): List<String> = runCatching {
+        http.newCall(Request.Builder().url("$comfy/object_info/$no").get().build()).execute().use { r ->
+            if (!r.isSuccessful) return@use emptyList<String>()
+            val a = JSONObject(r.body?.string().orEmpty()).optJSONObject(no)
+                ?.optJSONObject("input")?.optJSONObject("required")?.optJSONArray(campo)?.optJSONArray(0)
+                ?: return@use emptyList<String>()
+            (0 until a.length()).map { a.getString(it) }
+        }
+    }.getOrDefault(emptyList())
+
+    /** Procura no ComfyUI os ficheiros do Qwen-Image-Edit (editor por instrucoes). null se nao estiver instalado. */
+    suspend fun qwenEditConfig(comfy: String): Map<String, String>? = withContext(Dispatchers.IO) {
+        val unet = opcoes(comfy, "UnetLoaderGGUF", "unet_name").firstOrNull { it.contains("Qwen-Image-Edit", true) }
+        val lora = opcoes(comfy, "LoraLoaderModelOnly", "lora_name").firstOrNull { it.contains("Qwen-Image-Edit", true) }
+        val clip = opcoes(comfy, "CLIPLoader", "clip_name").firstOrNull { it.contains("qwen_2.5_vl", true) }
+        val vae = opcoes(comfy, "VAELoader", "vae_name").firstOrNull { it.contains("qwen_image_vae", true) }
+        if (unet == null || lora == null || clip == null || vae == null) null
+        else mapOf("unet" to unet, "lora" to lora, "clip" to clip, "vae" to vae)
+    }
+
+    /** Edita por instrucao com o Qwen-Image-Edit 2511 (segue o que se pede: "muda o fundo para...", "poe um chapeu"). */
+    suspend fun editQwen(
+        comfy: String, cfg: Map<String, String>, source: ByteArray, sourceName: String,
+        instruction: String, strength: Double, seed: Long, onProgress: (String) -> Unit,
+    ): ByteArray = withContext(Dispatchers.IO) {
+        val name = upload(comfy, source, sourceName)
+        // Intensidade: 100% = edicao completa; valores baixos mantem mais da imagem original
+        val denoise = (0.5 + 0.5 * strength).coerceIn(0.55, 1.0)
+        val wf = JSONObject()
+            .put("1", node("UnetLoaderGGUF", JSONObject().put("unet_name", cfg.getValue("unet"))))
+            .put("2", node("LoraLoaderModelOnly", JSONObject().put("model", link("1", 0)).put("lora_name", cfg.getValue("lora")).put("strength_model", 1.0)))
+            .put("3", node("ModelSamplingAuraFlow", JSONObject().put("model", link("2", 0)).put("shift", 3.0)))
+            .put("4", node("CFGNorm", JSONObject().put("model", link("3", 0)).put("strength", 1.0)))
+            .put("5", node("CLIPLoader", JSONObject().put("clip_name", cfg.getValue("clip")).put("type", "qwen_image").put("device", "default")))
+            .put("6", node("VAELoader", JSONObject().put("vae_name", cfg.getValue("vae"))))
+            .put("11", node("LoadImage", JSONObject().put("image", name)))
+            .put("21", node("ImageScaleToTotalPixels", JSONObject()
+                .put("image", link("11", 0)).put("upscale_method", "lanczos").put("megapixels", 1.0).put("resolution_steps", 1)))
+            .put("7", node("TextEncodeQwenImageEditPlus", JSONObject()
+                .put("clip", link("5", 0)).put("prompt", instruction).put("vae", link("6", 0)).put("image1", link("21", 0))))
+            .put("8", node("TextEncodeQwenImageEditPlus", JSONObject()
+                .put("clip", link("5", 0)).put("prompt", "").put("vae", link("6", 0)).put("image1", link("21", 0))))
+            .put("9", node("VAEEncode", JSONObject().put("pixels", link("21", 0)).put("vae", link("6", 0))))
+            .put("10", node("KSampler", JSONObject()
+                .put("model", link("4", 0)).put("positive", link("7", 0)).put("negative", link("8", 0)).put("latent_image", link("9", 0))
+                .put("seed", seed).put("steps", 4).put("cfg", 1.0).put("sampler_name", "euler").put("scheduler", "simple").put("denoise", denoise)))
+            .put("30", node("VAEDecode", JSONObject().put("samples", link("10", 0)).put("vae", link("6", 0))))
+            .put("31", node("SaveImage", JSONObject().put("filename_prefix", "ChatLocal_edit").put("images", link("30", 0))))
+        runWorkflow(comfy, wf, onProgress, outNode = "31", maxSegundos = 1800)
+    }
+
     /** Edita uma imagem a partir de uma descricao (img2img). strength 0.2 = pouco, 0.8 = muito. */
     suspend fun edit(
         comfy: String, checkpoint: String, source: ByteArray, sourceName: String,
@@ -144,7 +196,7 @@ class ImageClient {
             .put("3", node("KSampler", JSONObject()
                 .put("seed", seed).put("steps", if (fast) 8 else 30).put("cfg", if (fast) 2.0 else 6.5)
                 .put("sampler_name", if (fast) "dpmpp_sde" else "dpmpp_2m").put("scheduler", "karras")
-                .put("denoise", strength.coerceIn(0.1, 0.95))
+                .put("denoise", strength.coerceIn(0.35, 0.95))
                 .put("model", link("4", 0)).put("positive", link("6", 0))
                 .put("negative", link("7", 0)).put("latent_image", link("2", 0))))
             .put("4", node("CheckpointLoaderSimple", JSONObject().put("ckpt_name", checkpoint)))

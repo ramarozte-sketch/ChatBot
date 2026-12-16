@@ -509,7 +509,7 @@ private fun ImageViewer(
                     Text("Intensidade da mudança: ${(strength * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
                     Slider(value = strength, onValueChange = { strength = it }, valueRange = 0.2f..0.9f)
                     Text(
-                        "Baixa mantém a imagem quase igual; alta muda mais. Corre no portátil (ComfyUI).",
+                        "Baixa mantém a imagem quase igual; alta muda mais. Corre no portátil (ComfyUI); com o editor Qwen-Image-Edit instalado segue as instruções à letra.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
