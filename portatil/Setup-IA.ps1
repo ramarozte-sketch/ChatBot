@@ -550,7 +550,16 @@ function Obter-Gsq {
   $tagFich = Join-Path $bin 'versao.txt'
   # Se o llama.cpp ja esta instalado, nao se descarrega de novo (nem se consulta o GitHub)
   $srv = Get-ChildItem -LiteralPath $bin -Recurse -Filter 'llama-server.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
-  if ($srv) { Ok "llama.cpp ja instalado (nao descarrego de novo)" } else {
+  # Versao antiga sem a cache de especialistas (--moe-cache-mib, ~30% mais rapido em placas de 8 GB): atualiza
+  $llamaVelho = $false
+  if ($srv) { try { $llamaVelho = -not ((& $srv.FullName --help 2>&1 | Out-String) -match '--moe-cache-mib') } catch { } }
+  if ($llamaVelho) {
+    Write-Host "  O llama.cpp instalado e antigo (sem cache de especialistas): a atualizar..."
+    Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+    Remove-Item -LiteralPath $tagFich -Force -ErrorAction SilentlyContinue
+  }
+  if ($srv -and -not $llamaVelho) { Ok "llama.cpp ja instalado (nao descarrego de novo)" } else {
   try {
     $rels = @(Invoke-RestMethod 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=15' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30)
     # a versao mais recente pode ainda nao ter os ficheiros carregados: usa a mais recente que ja os tenha
@@ -1270,7 +1279,13 @@ if ($script:LlamaCfg) {
   # Sem "pensar" longo: o modelo gastava milhares de tokens a raciocinar antes de responder (muito lento e inutil para ficheiros)
   if ($ajuda -match '--reasoning-budget') { $a += @('--reasoning-budget', '512') }   # pensa pouco (max. 512 tokens) em vez de nada ou sem limite elseif ($ajuda -match '--reasoning ') { $a += @('--reasoning', 'off') }
   # Cache de especialistas na placa (llama.cpp recente): os mais usados ficam na VRAM em vez de irem sempre buscar a RAM (so acelera a geracao)
-  if ($nMoe -ge 99 -and $ajuda -match '--moe-cache-mib') { $a += @('--moe-cache-mib', $(if ($vram -ge 10) { '4096' } else { '1536' })) }
+  # Valores do afinador do llama.cpp para 8 GB (XDA: 3264 MiB a 32k); aqui o contexto e os lotes sao maiores, por isso um pouco menos
+  if ($nMoe -ge 99 -and $ajuda -match '--moe-cache-mib') {
+    $a += @('--moe-cache-mib', $(if ($vram -ge 10) { '4096' } else { '2560' }))
+    if ($ajuda -match '--moe-cache-cpu-share') { $a += @('--moe-cache-cpu-share', '0.9') }
+    # Sem reajuste automatico da distribuicao (senao o llama.cpp pode desfazer o --n-cpu-moe e a cache)
+    if ($ajuda -match '(?m)--fit[ ,=]') { $a += @('--fit', 'off') }
+  }
   # Amostragem recomendada pela Unsloth para o Qwen4 (sem isto o llama.cpp usa valores gerais e o modelo fica menos assertivo)
   $a += @('--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0')
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
