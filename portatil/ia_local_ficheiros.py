@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.4
+version: 2.5
 """
 import json
 import re
@@ -33,6 +33,7 @@ MODIFICAR = re.compile(
     r"refaz|refazer|atualiza|atualizar|remove|remover|tira|tirar|ajusta|ajustar|troca|trocar|n[aã]o (funciona|abre|corre)|com (um )?erro)\b",
     re.IGNORECASE,
 )
+PERGUNTA = re.compile(r"^\s*(como|o que|porque|porqu[eê]|qual|quais|quando|onde|quem|explica|diz-?me|o que [eé]|podes explicar)\b", re.IGNORECASE)
 DICA_DISCO = (
     "Tens ferramentas que acedem ao disco do portatil por caminho completo: pc_listar (listar pasta), pc_ler (ler ficheiro), "
     "pc_escrever (gravar), pc_procurar. Usa o caminho exatamente como o utilizador o deu. Nao digas que nao tens acesso: usa a ferramenta."
@@ -199,7 +200,9 @@ class Filter:
                 body["messages"] = msgs0
                 return body
             nome_base, base = ("", "")
-            if u0 and chat0 and not CRIAR.search(txt0) and MODIFICAR.search(txt0):
+            # Numa conversa que ja tem um ficheiro, qualquer mensagem que nao seja uma pergunta pura ("a cobra nao aparece", "mais rapido"...)
+            # e um pedido de alteracao: gera o ficheiro completo outra vez, nunca codigo no chat
+            if u0 and chat0 and not CRIAR.search(txt0) and (MODIFICAR.search(txt0) or not PERGUNTA.search(txt0)):
                 nome_base, base = self._base(chat0, msgs0)
             if (self.valves.guardar_codigo_longo and u0 and (CRIAR.search(txt0) or base) and chat0 and tok0 and (anexos or not tem_anexos)
                     and modelo0 and not modelo0.startswith(("IA Local", "ia_local"))):
