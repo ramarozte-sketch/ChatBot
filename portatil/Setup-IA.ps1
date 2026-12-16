@@ -1229,7 +1229,7 @@ if ($script:LlamaCfg) {
   $a += @('-np', '1', '-b', '2048', '-ub', '2048')
   if ($ajuda -match '--cache-reuse') { $a += @('--cache-reuse', '256') }
   # Sem "pensar" longo: o modelo gastava milhares de tokens a raciocinar antes de responder (muito lento e inutil para ficheiros)
-  if ($ajuda -match '--reasoning-budget') { $a += @('--reasoning-budget', '0') } elseif ($ajuda -match '--reasoning ') { $a += @('--reasoning', 'off') }
+  if ($ajuda -match '--reasoning-budget') { $a += @('--reasoning-budget', '512') }   # pensa pouco (max. 512 tokens) em vez de nada ou sem limite elseif ($ajuda -match '--reasoning ') { $a += @('--reasoning', 'off') }
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
   $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
