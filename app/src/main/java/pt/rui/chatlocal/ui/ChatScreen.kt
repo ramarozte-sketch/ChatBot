@@ -132,6 +132,7 @@ private fun ChatScreen(
     openLaptop: () -> Unit,
 ) {
     val ctx = LocalContext.current
+    LaptopLinks.context = ctx.applicationContext
     val scope = rememberCoroutineScope()
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val snack = remember { SnackbarHostState() }

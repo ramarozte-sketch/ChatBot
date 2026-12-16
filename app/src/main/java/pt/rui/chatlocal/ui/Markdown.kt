@@ -59,7 +59,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.withLink
+import androidx.compose.ui.text.LinkInteractionListener
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -240,8 +244,13 @@ fun inlineMd(text: String, codeBg: Color, link: Color): AnnotatedString = buildA
                 val mid = text.indexOf("](", i)
                 val end = if (mid > 0) text.indexOf(')', mid) else -1
                 if (mid > i && end > mid) {
-                    withStyle(SpanStyle(color = link, textDecoration = TextDecoration.Underline)) {
-                        append(text.substring(i + 1, mid))
+                    val alvo = text.substring(mid + 2, end).trim()
+                    val rotulo = text.substring(i + 1, mid)
+                    if (alvo.startsWith("http://") || alvo.startsWith("https://")) {
+                        withLink(LinkAnnotation.Url(alvo, TextLinkStyles(SpanStyle(color = link, textDecoration = TextDecoration.Underline)),
+                            LinkInteractionListener { a -> LaptopLinks.open((a as LinkAnnotation.Url).url) })) { append(rotulo) }
+                    } else {
+                        withStyle(SpanStyle(color = link, textDecoration = TextDecoration.Underline)) { append(rotulo) }
                     }
                     i = end + 1
                 } else { append(c); i++ }
@@ -557,5 +566,26 @@ private fun TableBlock(text: String) {
             softWrap = false,
             modifier = Modifier.horizontalScroll(rememberScrollState()).padding(12.dp),
         )
+    }
+}
+
+
+/** Links das respostas: os que apontam para o portatil (localhost:8765) abrem no endereco do portatil que a app esta a usar. */
+object LaptopLinks {
+    @Volatile var activeBase: String = ""
+    @Volatile var context: android.content.Context? = null
+
+    fun resolve(url: String): String {
+        val m = Regex("^https?://(localhost|127\\.0\\.0\\.1):8765(/.*)?$").matchEntire(url) ?: return url
+        val host = runCatching { android.net.Uri.parse(activeBase).host }.getOrNull().orEmpty()
+        if (host.isBlank() || host == "localhost" || host == "127.0.0.1") return url
+        return "http://$host:8765" + m.groupValues[2]
+    }
+
+    fun open(url: String) {
+        val ctx = context ?: return
+        runCatching {
+            ctx.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(resolve(url))).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+        }
     }
 }

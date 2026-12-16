@@ -209,6 +209,7 @@ class ChatViewModel(private val app: Application) {
             try {
                 val list = api.listModels(ep, fast = true)
                 activeBase = url
+                LaptopLinks.activeBase = url
                 _ui.update { it.copy(connection = if (candidates.size > 1) label else null) }
                 return ep to list
             } catch (e: CancellationException) {
