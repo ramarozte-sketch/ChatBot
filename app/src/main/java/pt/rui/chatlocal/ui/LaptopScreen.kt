@@ -50,6 +50,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var modelsInfo by remember { mutableStateOf<JSONObject?>(null) }
     var showModels by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
+    var showMonitor by remember { mutableStateOf(false) }
 
     suspend fun load() {
         loading = true
@@ -178,6 +179,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             }
 
             UpdateCard(upd, updError, onInstall = { confirmUpdate = true })
+            Button(onClick = { showMonitor = true }, modifier = Modifier.fillMaxWidth()) { Text("Monitor IA Local (recursos e velocidade dos modelos)") }
             OutlinedButton(onClick = { showFiles = true }, modifier = Modifier.fillMaxWidth()) { Text("Ficheiros criados pela IA (por conversa)") }
             OutlinedButton(
                 onClick = {
@@ -232,6 +234,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
 
     if (showLogs) LogsDialog(vm, onClose = { showLogs = false })
     if (showFiles) FilesDialog(vm, null) { showFiles = false }
+    if (showMonitor) MonitorDialog(vm) { showMonitor = false }
     if (showModels) modelsInfo?.let { info ->
         ModelsDialog(
             info,

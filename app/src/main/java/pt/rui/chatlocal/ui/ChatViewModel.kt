@@ -1254,6 +1254,12 @@ class ChatViewModel(private val app: Application) {
         laptop.fileText(base, key, folder, name)
     }
 
+    /** Endereco da pagina do Monitor (recursos do portatil e velocidade dos modelos). */
+    suspend fun laptopMonitorUrl(): String? {
+        val (base, key) = laptopTarget() ?: return null
+        return "$base/estado/monitor?k=${java.net.URLEncoder.encode(key, "UTF-8")}"
+    }
+
     /** Endereco para abrir o ficheiro no navegador (as paginas HTML correm isoladas). */
     suspend fun laptopFileUrl(folder: String, name: String, download: Boolean): String? {
         val (base, key) = laptopTarget() ?: return null

@@ -994,7 +994,7 @@ def _versao_instalada() -> str:
 def _versao_nova(forcar: bool = False) -> str:
     if not forcar and _atu_cache["v"] and time.time() - _atu_cache["t"] < 600:
         return _atu_cache["v"]
-        r = httpx.get(f"https://api.github.com/repos/{_REPO_INSTALADOR}/releases/tags/instalador",
+    r = httpx.get(f"https://api.github.com/repos/{_REPO_INSTALADOR}/releases/tags/instalador",
                   headers={"Accept": "application/vnd.github+json"}, timeout=15)
     r.raise_for_status()
     m = _re.search(r"Vers[aã]o\s+(\d+\.\d+)", r.json().get("body") or "")
