@@ -661,7 +661,7 @@ def pc_escrever(caminho: str, conteudo: str) -> str:
     if p.exists():
         p.with_suffix(p.suffix + ".bak").write_bytes(p.read_bytes())
     p.write_text(conteudo, encoding="utf-8")
-    return f"Guardado: {p} ({len(conteudo)} caracteres)."
+    return f"Guardado: {p} ({len(conteudo)} caracteres)." + _espelhar(str(p))
 
 
 # ======================================================================
@@ -796,9 +796,58 @@ def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: 
     return n, len(b), f
 
 
+_EXT_ESPELHO = r"xlsx|xlsm|docx|pptx|csv|pdf|html?|txt|md|json|py|zip|png|jpe?g"
+
+
+def _espelhar(texto: str, cwd: Path | None = None) -> str:
+    """Se uma ferramenta do PC acabou de criar ficheiros (ex.: um Excel feito com openpyxl numa pasta qualquer), copia-os para
+    a pasta desta conversa em IA-Local-ficheiros, para aparecerem na aba Ficheiros (telemovel e portatil). Devolve uma nota."""
+    try:
+        texto = (texto or "").replace("\\\\", "\\")
+        cands = set()
+        for m in re.finditer(r"[\"'`]([^\"'`\n]{3,260}?\.(?:%s))[\"'`]" % _EXT_ESPELHO, texto, re.I):
+            cands.add(m.group(1).strip())
+        for m in re.finditer(r"([A-Za-z]:[\\/][^\"'`<>|*?\n]{2,260}?\.(?:%s))(?![A-Za-z0-9])" % _EXT_ESPELHO, texto, re.I):
+            cands.add(m.group(1).strip())
+        pasta = titulo = origem = None
+        feitos = []
+        bases = [b for b in (cwd, Path.home() / "Desktop", Path.home() / "Documents", Path.home() / "Downloads") if b]
+        agora = time.time()
+        for c in cands:
+            alvos = [Path(c)] if re.match(r"^[A-Za-z]:|^/", c) else [b / c for b in bases]
+            for a in alvos:
+                try:
+                    a = a.expanduser()
+                    if not a.is_file() or agora - a.stat().st_mtime > 600 or a.stat().st_size > _FICH_MAX:
+                        continue
+                    if FICHEIROS_DIR.resolve() in a.resolve().parents or Path(a.name).suffix.lower() in _EXT_PROIBIDAS:
+                        break
+                    if pasta is None:
+                        pasta, titulo, origem = _contexto_conversa()
+                    d = FICHEIROS_DIR / pasta
+                    d.mkdir(parents=True, exist_ok=True)
+                    meta = d / "_conversa.json"
+                    if titulo or not meta.exists():
+                        meta.write_text(json.dumps({"titulo": titulo, "origem": origem}, ensure_ascii=False), encoding="utf-8")
+                    nome = _nome_ficheiro(a.name)
+                    destino = d / nome
+                    if destino.exists():
+                        destino.with_name(destino.name + ".anterior").write_bytes(destino.read_bytes())
+                    destino.write_bytes(a.read_bytes())
+                    feitos.append(nome)
+                    break
+                except Exception:
+                    continue
+        if feitos:
+            return "\n[Copia na aba Ficheiros desta conversa (abre no telemovel e no portatil): " + ", ".join(sorted(set(feitos))) + "]"
+    except Exception:
+        pass
+    return ""
+
+
 @mcp.tool(title="Ficheiros: criar", annotations=READ)  # so escreve na pasta IA-Local-ficheiros (nao destrutivo), por isso nao pede confirmacao
 def ficheiros_criar(nome: str, conteudo: str) -> str:
-    """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
+    """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Para Excel (.xlsx) usa conteudo em JSON {"folhas":[{"nome":"Folha1","linhas":[["A","B"],[1,"=A2*2"]]}]}; para Word (.docx) usa texto com # titulos e - listas; para CSV usa texto CSV. Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
     pasta, titulo, origem = _contexto_conversa()
     n, tam, f = _gravar_ficheiro(nome, conteudo, pasta, titulo, origem)
     return f"Ficheiro criado: {n} ({tam} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}."
@@ -869,18 +918,20 @@ def pc_executar(comando: str, pasta: str = "", tempo_max_s: int = 120) -> str:
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", comando]
     else:
         cmd = ["bash", "-lc", comando]
-    return _run(cmd, cwd, tempo_max_s)
+    saida = _run(cmd, cwd, tempo_max_s)
+    return saida + _espelhar(comando + "\n" + saida, cwd)
 
 
 @mcp.tool(title="PC: correr Python", annotations=ACT)
 def pc_python(codigo: str, pasta: str = "", tempo_max_s: int = 120) -> str:
-    """Corre um programa Python no portatil (numa pasta autorizada) e devolve o que ele escreve."""
+    """Corre um programa Python no portatil (numa pasta autorizada) e devolve o que ele escreve. Para criar um Excel/Word/CSV pede antes a ferramenta "Ficheiros: criar"; os ficheiros que este programa gravar tambem sao copiados para a aba Ficheiros da conversa."""
     cwd = _safe(pasta) if pasta else _roots()[0]
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
         f.write(codigo)
         nome = f.name
     try:
-        return _run([sys.executable, nome], cwd, tempo_max_s)
+        saida = _run([sys.executable, nome], cwd, tempo_max_s)
+        return saida + _espelhar(codigo + "\n" + saida, cwd)
     finally:
         try:
             os.unlink(nome)
