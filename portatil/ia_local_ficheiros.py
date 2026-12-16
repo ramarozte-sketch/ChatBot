@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.8
+version: 3.9
 """
 import asyncio
 import json
@@ -80,6 +80,12 @@ INSTRUCAO = (
     "ja tenhas respondido antes a um pedido igual: nunca digas que o ficheiro ja foi criado sem escreveres o codigo. Depois do bloco escreve "
     "so uma frase curta; o sistema grava o ficheiro no portatil e mostra o link."
 )
+
+
+def _e_llama(modelo: str) -> str:
+    """Nome do Qwen4 do llama.cpp (porta 8081) se for esse o modelo do pedido; senao vazio."""
+    m = re.search(r"qwen4-(?:gsq|q4)", str(modelo or ""))
+    return m.group(0) if m else ""
 
 
 def _token() -> str:
@@ -286,9 +292,9 @@ class Filter:
         return total
 
     async def _passo(self, c, modelo: str, conv: list):
-        if "qwen4-gsq" in modelo:
+        if _e_llama(modelo):
             r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
-                             json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 12000, "stream": False,
+                             json={"model": _e_llama(modelo), "messages": conv, "max_tokens": 12000, "stream": False,
                                    "chat_template_kwargs": {"enable_thinking": False},
                                    "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0})
             if r.status_code != 200:
@@ -317,7 +323,7 @@ class Filter:
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
         # llama.cpp (qwen4-gsq): o servidor ja limita o raciocinio a 512 tokens; aqui so se pede para pensar de forma curta.
         # Ollama: nao ha limite possivel, por isso o raciocinio fica desligado (respostas diretas).
-        if "qwen4-gsq" in str(body.get("model") or ""):
+        if _e_llama(str(body.get("model") or "")):
             body["messages"] = [{"role": "system", "content": LEVE}] + list(body.get("messages") or [])
             # O Qwen4 (llama.cpp) nao le imagens ("image input is not supported"): tira-as do pedido em vez de falhar
             for m in body["messages"]:
@@ -481,7 +487,7 @@ class Filter:
                 return
             modelo = str(body.get("model") or msgs[-1].get("model") or "")
             u = msgs[-1].get("usage") or {}
-            if not u or "qwen4-gsq" in modelo:
+            if not u or _e_llama(modelo):
                 return
             r = {"modelo": modelo.split(":latest")[0]}
             if u.get("eval_count") is not None:

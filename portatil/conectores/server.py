@@ -1214,6 +1214,7 @@ _CATALOGO = [
     ('qwen3.6:27b', 18.0, 'Qwen 3.6 27B (denso) — o mais forte em código; ideal com placa de 24 GB'),
     ('qwen3.8:27b', 18.0, 'Qwen 3.8 27B (denso) — o mais inteligente em ferramentas e código; mais lento que o 35B MoE numa placa de 8 GB'),
     ('qwen4:35b-a3b', 36.0, 'Qwen 4 35B (MoE, 4 bits) — EXPERIMENTAL, lançado a 4/12/2026; precisa do Ollama 0.40.21 ou mais recente; muito grande para 8 GB de placa + 32 GB de RAM, será lento'),
+    ('llamacpp:qwen4-q4', 32.0, "Qwen 4 35B em 4 bits (UD-IQ4_XS da Unsloth) com llama.cpp — o do artigo da XDA: mais assertivo que o comprimido e ~40 tok/s numa placa de 8 GB com a cache de especialistas; ~32 GB de download; motor próprio (porta 8081)"),
     ('llamacpp:qwen4-gsq', 38.0, 'Qwen 4 35B comprimido (IQ3_XXS) com llama.cpp — EXPERIMENTAL; 15,5 GB + tabela n-gram (22 a 41 GB); motor próprio (porta 8081) em vez do Ollama; os especialistas ficam na RAM'),
     ('qwen3.6:27b-coding-mxfp8', 31.0, 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar'),
     ('qwen3.6:35b-a3b-coding-mxfp8', 38.0, 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar'),
@@ -1480,6 +1481,23 @@ def pc_dormir() -> str:
 # ======================================================================
 PEDIDOS_LOG = Path.home() / "IA-Local-registos" / "pedidos.jsonl"
 _MET: dict = {"llama_pos": None, "llama_ctx": 0, "net": None, "disk": None, "ctx_ollama": 0}
+
+
+_ALIAS = {"t": 0.0, "v": "qwen4-gsq"}
+
+
+def _llama_alias() -> str:
+    """Nome do Qwen4 servido pelo llama.cpp (porta 8081): qwen4-q4 (4 bits) ou qwen4-gsq (comprimido)."""
+    if time.time() - _ALIAS["t"] > 60:
+        _ALIAS["t"] = time.time()
+        try:
+            ids = [m.get("id", "") for m in httpx.get("http://127.0.0.1:8081/v1/models", timeout=1.5).json().get("data") or []]
+            if ids:
+                _ALIAS["v"] = ids[0]
+        except Exception:
+            q4 = Path.home() / "IA-Local-llamacpp" / "modelos-q4"
+            _ALIAS["v"] = "qwen4-q4" if q4.is_dir() and any(q4.glob("*.gguf")) else "qwen4-gsq"
+    return _ALIAS["v"]
 _RE_PT = _re.compile(r"prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
 _RE_ET = _re.compile(r"\|\s+eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
 _RE_TT = _re.compile(r"total time =\s*([\d.]+) ms")
@@ -1527,7 +1545,7 @@ def _ler_llama_log() -> None:
         m = _RE_TT.search(ln)
         if m and cur and "out" in cur:
             _registar_pedido({
-                "t": time.time(), "modelo": "qwen4-gsq", "prompt": cur["pt"], "saida": cur["out"],
+                "t": time.time(), "modelo": _llama_alias(), "prompt": cur["pt"], "saida": cur["out"],
                 "gen_tps": round(cur["out"] / (cur["et_ms"] / 1000), 1) if cur["et_ms"] else 0,
                 "prompt_tps": round(cur["pt"] / (cur["pt_ms"] / 1000), 1) if cur["pt_ms"] else 0,
                 "ttft_ms": round(cur["pt_ms"]), "dur_s": round(float(m.group(1)) / 1000, 1), "ctx": _MET["llama_ctx"]})
@@ -1583,7 +1601,7 @@ def metricas() -> dict:
         pass
     try:
         if httpx.get("http://127.0.0.1:8081/health", timeout=1.5).status_code == 200:
-            modelos.append({"nome": "qwen4-gsq (llama.cpp)", "tamanho": 0, "vram": 0, "ctx": _MET["llama_ctx"]})
+            modelos.append({"nome": f"{_llama_alias()} (llama.cpp)", "tamanho": 0, "vram": 0, "ctx": _MET["llama_ctx"]})
     except Exception:
         pass
     out["modelos"] = modelos
@@ -1630,7 +1648,7 @@ def metricas() -> dict:
         "ttft_ms": ult.get("ttft_ms") if ult else None, "pedidos_1m": len(rec), "saida_1m": sum(p.get("saida", 0) for p in rec),
         "tokens_gerados": soma_out, "gen_media": round(soma_out / soma_t, 1) if soma_t else None,
         "prompt_media": round(soma_p / soma_pt, 1) if soma_pt else None, "n": len(todos)}
-    ctx = (ult or {}).get("ctx") or (_MET["llama_ctx"] if (ult or {}).get("modelo") == "qwen4-gsq" else _MET["ctx_ollama"]) or 0
+    ctx = (ult or {}).get("ctx") or (_MET["llama_ctx"] if (ult or {}).get("modelo") in ("qwen4-gsq", "qwen4-q4") else _MET["ctx_ollama"]) or 0
     # Contexto: o maior pedido recente (o ultimo pode ser um pedido minimo, como o aquecimento do modelo)
     grande = max(pedidos[-6:], key=lambda p: p.get("prompt", 0) + p.get("saida", 0), default=None) if pedidos else None
     if grande and grande.get("ctx"):

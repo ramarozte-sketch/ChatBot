@@ -495,6 +495,7 @@ Titulo "3/9  Modelos de texto (download grande)"
 # Qwen4 35B comprimido (ISTA-DASLab, GSQ-RCO, IQ3_XXS ~14 GB): nao esta na biblioteca do Ollama; descarrega-se o GGUF do Hugging Face
 # e importa-se com um Modelfile. EXPERIMENTAL: se o Ollama recusar o ficheiro, avisa e continua com os outros modelos.
 $script:GsqTag = 'llamacpp:qwen4-gsq'
+$script:Q4Tag = 'llamacpp:qwen4-q4'
 $script:LlamaCfg = $null
 function Baixar-Ficheiro($url, $destino, $rotulo) {
   try {
@@ -522,30 +523,7 @@ function Baixar-Ficheiro($url, $destino, $rotulo) {
     return ($feito -ge $total)
   } catch { Aviso "Falhou o descarregamento: $($_.Exception.Message)"; return $false }
 }
-function Obter-Gsq {
-  # Qwen4 comprimido (ISTA-DASLab GSQ-RCO): nao corre no Ollama; precisa do llama.cpp (PR #33626) e da tabela n-gram (ficheiro "parte 2").
-  # Descarrega o llama.cpp (CUDA), a parte 1 do IQ3_XXS e a tabela n-gram; o servidor e criado mais abaixo (porta 8081) e ligado ao Open WebUI.
-  $pasta = Join-Path $HOME 'IA-Local-llamacpp'
-  $bin = Join-Path $pasta 'bin'
-  $mod = Join-Path $pasta 'modelos'
-  New-Item -ItemType Directory -Force -Path $bin, $mod | Out-Null
-  $repo = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'
-  # 1) Lista de ficheiros do repositorio
-  try {
-    $info = Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30
-    $todos = @($info.siblings | Where-Object { $_.rfilename -match '\.gguf$' })
-  } catch { Aviso "Nao consegui ler a lista de ficheiros do Hugging Face: $($_.Exception.Message)"; return $false }
-  $parte1 = $todos | Where-Object { $_.rfilename -match 'IQ3_XXS' -and $_.rfilename -match '-0*1-of-\d+\.gguf$' -and $_.rfilename -notmatch '^ngram/|mmproj' } | Select-Object -First 1
-  $bf16 = $todos | Where-Object { $_.rfilename -match '^ngram/.*BF16\.gguf$' } | Select-Object -First 1
-  $q8 = $todos | Where-Object { $_.rfilename -match '^ngram/.*Q8_0\.gguf$' } | Select-Object -First 1
-  if (-not $parte1 -or (-not $bf16 -and -not $q8)) { Aviso "Nao encontrei no repositorio a parte 1 do IQ3_XXS e a tabela n-gram. Ignorado."; return $false }
-  # 2) Espaco: BF16 (41 GB, recomendada) se houver folga, senao Q8_0 (22 GB)
-  $livre = 0
-  try { $livre = (Get-PSDrive ((Split-Path -Qualifier $HOME).TrimEnd(':'))).Free / 1GB } catch { }
-  $ng = $bf16
-  if (-not $ng -or ($q8 -and $livre -gt 0 -and $livre -lt 75)) { $ng = $q8 }
-  $precisa = ([double]$parte1.size + [double]$ng.size) / 1GB + 2
-  if ($livre -gt 0 -and $livre -lt $precisa) { Aviso ("Espaco livre insuficiente ({0:N0} GB; preciso de {1:N0} GB). Ignorado." -f $livre, $precisa); return $false }
+function Obter-LlamaBin($pasta, $bin) {
   # 3) llama.cpp para Windows com CUDA (versao mais recente)
   $tagFich = Join-Path $bin 'versao.txt'
   # Se o llama.cpp ja esta instalado, nao se descarrega de novo (nem se consulta o GitHub)
@@ -584,8 +562,73 @@ function Obter-Gsq {
     }
     $srv = Get-ChildItem -LiteralPath $bin -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
     if (-not $srv) { throw 'llama-server.exe nao encontrado no pacote' }
-  } catch { Aviso "Nao consegui obter o llama.cpp: $($_.Exception.Message)"; return $false }
+  } catch { Aviso "Nao consegui obter o llama.cpp: $($_.Exception.Message)"; return $null }
   }
+  return $srv
+}
+function Obter-Q4 {
+  # Qwen4 35B-A3B da Unsloth em 4 bits (UD-IQ4_XS, ~32 GB com a tabela engram): o do artigo da XDA (~40 tok/s numa placa de 8 GB
+  # com a cache de especialistas). Corre no mesmo llama.cpp (porta 8081) que o comprimido.
+  $pasta = Join-Path $HOME 'IA-Local-llamacpp'
+  $bin = Join-Path $pasta 'bin'
+  $mod = Join-Path $pasta 'modelos-q4'
+  New-Item -ItemType Directory -Force -Path $bin, $mod | Out-Null
+  $repo = 'unsloth/Qwen4-35B-A3B-GGUF'
+  try {
+    $info = Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30
+    $todos = @($info.siblings | Where-Object { $_.rfilename -match '\.gguf$' -and $_.rfilename -match 'UD-IQ4_XS' -and $_.rfilename -notmatch 'mmproj' })
+  } catch { Aviso "Nao consegui ler a lista de ficheiros do Hugging Face: $($_.Exception.Message)"; return $false }
+  if ($todos.Count -eq 0) { Aviso "Nao encontrei o UD-IQ4_XS no repositorio $repo. Ignorado."; return $false }
+  # Partes (-00001-of-0000N): descarregam-se todas, na mesma pasta (o llama.cpp junta-as sozinho); senao um so ficheiro
+  $partes = @($todos | Where-Object { $_.rfilename -match '-\d{5}-of-\d{5}\.gguf$' } | Sort-Object rfilename)
+  if ($partes.Count -eq 0) { $partes = @($todos | Sort-Object size -Descending | Select-Object -First 1) }
+  $livre = 0
+  try { $livre = (Get-PSDrive ((Split-Path -Qualifier $HOME).TrimEnd(':'))).Free / 1GB } catch { }
+  $jaTem = 0
+  foreach ($pt in $partes) { $d = Join-Path $mod (Split-Path $pt.rfilename -Leaf); if (Test-Path $d) { $jaTem += (Get-Item $d).Length } }
+  $precisa = ((($partes | Measure-Object size -Sum).Sum) - $jaTem) / 1GB + 2
+  if ($livre -gt 0 -and $livre -lt $precisa) { Aviso ("Espaco livre insuficiente para o Qwen4 4 bits ({0:N0} GB; preciso de {1:N0} GB). Ignorado." -f $livre, $precisa); return $false }
+  $srv = Obter-LlamaBin $pasta $bin
+  if (-not $srv) { return $false }
+  $primeiro = $null
+  foreach ($pt in $partes) {
+    $dest = Join-Path $mod (Split-Path $pt.rfilename -Leaf)
+    if (-not $primeiro) { $primeiro = $dest }
+    $url = "https://huggingface.co/$repo/resolve/main/" + (($pt.rfilename -split '/' | ForEach-Object { [uri]::EscapeDataString($_) }) -join '/')
+    Write-Host "  A descarregar $($pt.rfilename) (Hugging Face)..."
+    if (-not (Baixar-Ficheiro $url $dest 'Qwen4 4 bits (UD-IQ4_XS)')) { Aviso "Download incompleto; volta a correr para continuar de onde parou."; return $false }
+  }
+  $script:LlamaCfg = @{ exe = $srv.FullName; modelo = $primeiro; ngram = $null; pasta = $pasta; alias = 'qwen4-q4'; q4 = $true }
+  Ok "Qwen4 4 bits (llama.cpp) descarregado. O servidor arranca na porta 8081."
+  return $true
+}
+function Obter-Gsq {
+  # Qwen4 comprimido (ISTA-DASLab GSQ-RCO): nao corre no Ollama; precisa do llama.cpp (PR #33626) e da tabela n-gram (ficheiro "parte 2").
+  # Descarrega o llama.cpp (CUDA), a parte 1 do IQ3_XXS e a tabela n-gram; o servidor e criado mais abaixo (porta 8081) e ligado ao Open WebUI.
+  $pasta = Join-Path $HOME 'IA-Local-llamacpp'
+  $bin = Join-Path $pasta 'bin'
+  $mod = Join-Path $pasta 'modelos'
+  New-Item -ItemType Directory -Force -Path $bin, $mod | Out-Null
+  $repo = 'ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF'
+  # 1) Lista de ficheiros do repositorio
+  try {
+    $info = Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30
+    $todos = @($info.siblings | Where-Object { $_.rfilename -match '\.gguf$' })
+  } catch { Aviso "Nao consegui ler a lista de ficheiros do Hugging Face: $($_.Exception.Message)"; return $false }
+  $parte1 = $todos | Where-Object { $_.rfilename -match 'IQ3_XXS' -and $_.rfilename -match '-0*1-of-\d+\.gguf$' -and $_.rfilename -notmatch '^ngram/|mmproj' } | Select-Object -First 1
+  $bf16 = $todos | Where-Object { $_.rfilename -match '^ngram/.*BF16\.gguf$' } | Select-Object -First 1
+  $q8 = $todos | Where-Object { $_.rfilename -match '^ngram/.*Q8_0\.gguf$' } | Select-Object -First 1
+  if (-not $parte1 -or (-not $bf16 -and -not $q8)) { Aviso "Nao encontrei no repositorio a parte 1 do IQ3_XXS e a tabela n-gram. Ignorado."; return $false }
+  # 2) Espaco: BF16 (41 GB, recomendada) se houver folga, senao Q8_0 (22 GB)
+  $livre = 0
+  try { $livre = (Get-PSDrive ((Split-Path -Qualifier $HOME).TrimEnd(':'))).Free / 1GB } catch { }
+  $ng = $bf16
+  if (-not $ng -or ($q8 -and $livre -gt 0 -and $livre -lt 75)) { $ng = $q8 }
+  $precisa = ([double]$parte1.size + [double]$ng.size) / 1GB + 2
+  if ($livre -gt 0 -and $livre -lt $precisa) { Aviso ("Espaco livre insuficiente ({0:N0} GB; preciso de {1:N0} GB). Ignorado." -f $livre, $precisa); return $false }
+  # 3) llama.cpp para Windows com CUDA (partilhado com o Qwen4 4 bits)
+  $srv = Obter-LlamaBin $pasta $bin
+  if (-not $srv) { return $false }
   # 4) Ficheiros do modelo (retomaveis)
   $dest1 = Join-Path $mod (Split-Path $parte1.rfilename -Leaf)
   $destN = Join-Path $mod (Split-Path $ng.rfilename -Leaf)
@@ -594,13 +637,14 @@ function Obter-Gsq {
     Write-Host "  A descarregar $($par[0]) (Hugging Face)..."
     if (-not (Baixar-Ficheiro $url $par[1] $par[2])) { Aviso "Download incompleto; volta a correr para continuar de onde parou."; return $false }
   }
-  $script:LlamaCfg = @{ exe = $srv.FullName; modelo = $dest1; ngram = $destN; pasta = $pasta }
+  $script:LlamaCfg = @{ exe = $srv.FullName; modelo = $dest1; ngram = $destN; pasta = $pasta; alias = 'qwen4-gsq'; q4 = $false }
   Ok "Qwen4 comprimido (llama.cpp) descarregado. O servidor arranca na porta 8081."
   return $true
 }
 
 function Puxar-Modelo($m) {
   if ($m -eq $script:GsqTag) { return (Obter-Gsq) }
+  if ($m -eq $script:Q4Tag) { return (Obter-Q4) }
   Write-Host "  A descarregar $m..."
   $script:ultimoPct = -1
   # Pela API do Ollama, para mostrar o progresso real do download
@@ -647,7 +691,7 @@ if (-not $SemModeloGrande) {
 $okEmbed = Puxar-Modelo 'nomic-embed-text'
 foreach ($x in @($escolha.extras)) {
   if (-not $x -or $SemModeloGrande) { continue }
-  if ($x -match 'Qwen4' -and $x -ne $script:GsqTag) {
+  if ($x -match 'Qwen4' -and $x -notmatch '^llamacpp:') {
     # O Qwen4 precisa do Ollama 0.40.21 ou mais recente
     $verOk = $true
     try { $v = [version]((Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version -replace '[^0-9.].*$', ''); $verOk = ($v -ge [version]'0.40.21') } catch { }
@@ -694,9 +738,27 @@ if ((Resp 'removerModelos' $false) -and -not $SemModeloGrande -and $okRapido -an
     }
     if ($libertado -gt 0) { Ok ("Espaco libertado: {0:N1} GB" -f ($libertado / 1GB)) } else { Ok "Nao havia modelos a remover" }
     # Qwen4 comprimido (llama.cpp): nao e do Ollama; se nao foi escolhido, para o servidor (porta 8081) e apaga a pasta com o modelo
-    $gsqEscolhido = (@($escolha.rapido, $escolha.grande) + @($escolha.extras)) -contains $script:GsqTag
+    $escolhidos = @($escolha.rapido, $escolha.grande) + @($escolha.extras)
+    $gsqEscolhido = $escolhidos -contains $script:GsqTag
+    $q4Escolhido = $escolhidos -contains $script:Q4Tag
     $pastaGsq = Join-Path $HOME 'IA-Local-llamacpp'
-    if (-not $gsqEscolhido -and (Test-Path -LiteralPath $pastaGsq)) {
+    # So um dos dois Qwen4 do llama.cpp: apaga os ficheiros do outro (o llama.cpp fica)
+    foreach ($par in @(@($gsqEscolhido, $q4Escolhido, 'modelos', 'Qwen4 comprimido'), @($q4Escolhido, $gsqEscolhido, 'modelos-q4', 'Qwen4 4 bits'))) {
+      $sub = Join-Path $pastaGsq $par[2]
+      if ($par[1] -and -not $par[0] -and (Test-Path -LiteralPath $sub)) {
+        try {
+          foreach ($c in @(Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue)) {
+            $pr = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+            if ($pr -and $pr.ProcessName -match 'llama') { Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue }
+          }
+          Start-Sleep -Seconds 2
+          $tam = (Get-ChildItem -LiteralPath $sub -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+          Remove-Item -LiteralPath $sub -Recurse -Force -ErrorAction Stop
+          Ok ("{0} removido: {1:N1} GB libertados" -f $par[3], ($tam / 1GB))
+        } catch { Aviso "Nao consegui apagar $sub : $($_.Exception.Message)" }
+      }
+    }
+    if (-not $gsqEscolhido -and -not $q4Escolhido -and (Test-Path -LiteralPath $pastaGsq)) {
       try {
         foreach ($c in @(Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue)) {
           $pr = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
@@ -1262,8 +1324,9 @@ if ($script:LlamaCfg) {
   try { $ajuda = (& $lc.exe --help 2>&1 | Out-String) } catch { }
   # As ferramentas e skills do chat somam facilmente 18 mil tokens por pedido: minimo de 32k (ou o contexto escolhido, se maior)
   $ctxL = [Math]::Max(65536, [int]$escolha.contexto)   # o ficheiro completo (16k de pedido + 16k+ de resposta) enchia 32k e cortava a meio
-  $a = @('-m', "`"$($lc.modelo)`"", '--alias', 'qwen4-gsq', '--host', '127.0.0.1', '--port', '8081', '-c', "$ctxL", '-ngl', '99', '--jinja')
-  if ($ajuda -match '--ple') { $a += @('--ple', "`"$($lc.ngram)`"") }
+  $a = @('-m', "`"$($lc.modelo)`"", '--alias', $lc.alias, '--host', '127.0.0.1', '--port', '8081', '-c', "$ctxL", '-ngl', '99', '--jinja')
+  if (-not $lc.ngram) { }
+  elseif ($ajuda -match '--ple') { $a += @('--ple', "`"$($lc.ngram)`"") }
   elseif (-not (Test-Path ($lc.modelo -replace '-0*1-of-(\d+)\.gguf$', '-00002-of-$1.gguf'))) {
     # Sem --ple: a tabela n-gram faz de 2a parte (ligacao fisica, nao ocupa mais espaco)
     $seg = $lc.modelo -replace '-0*1-of-(\d+)\.gguf$', '-00002-of-$1.gguf'
@@ -1288,6 +1351,12 @@ if ($script:LlamaCfg) {
   }
   # Amostragem recomendada pela Unsloth para o Qwen4 (sem isto o llama.cpp usa valores gerais e o modelo fica menos assertivo)
   $a += @('--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0')
+  # Qwen4 4 bits da Unsloth: a tabela engram (per_layer_token_embd) fica na RAM e carrega-se aos poucos, como na pagina da Unsloth
+  if ($lc.q4) {
+    $a += @('-ot', 'per_layer_token_embd=CPU')
+    if ($ajuda -match '--load-mode') { $a += @('--load-mode', 'mmap') }
+    if ($ajuda -match '--lazy-mode') { $a += @('--lazy-mode', 'on') }
+  }
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
   $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
@@ -1647,7 +1716,7 @@ if (-not $owOk) {
         Ok 'Qwen4 comprimido a responder na porta 8081'
         # Pedido de aquecimento: a primeira resposta real nao paga o arranque dos kernels e da cache
         try {
-          $aq = @{ model = 'qwen4-gsq'; messages = @(@{ role = 'user'; content = 'Diz apenas: ok' }); max_tokens = 4; stream = $false } | ConvertTo-Json -Depth 4
+          $aq = @{ model = $script:LlamaCfg.alias; messages = @(@{ role = 'user'; content = 'Diz apenas: ok' }); max_tokens = 4; stream = $false } | ConvertTo-Json -Depth 4
           Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $aq -TimeoutSec 180 | Out-Null
           Ok 'Qwen4 comprimido aquecido'
         } catch { }
@@ -1681,24 +1750,27 @@ if (-not $owOk) {
         Invoke-RestMethod 'http://127.0.0.1:8080/openai/config/update' -Method Post -Headers $h -ContentType 'application/json' -Body $corpoO | Out-Null
         $visto = $false
         for ($t = 0; $t -lt 4 -and -not $visto; $t++) {
-          try { $visto = (@((Invoke-RestMethod 'http://127.0.0.1:8080/api/models?refresh=true' -Headers $h).data | Where-Object { $_.id -match 'qwen4-gsq' }).Count -gt 0) } catch { }
+          try { $visto = (@((Invoke-RestMethod 'http://127.0.0.1:8080/api/models?refresh=true' -Headers $h).data | Where-Object { $_.id -eq $script:LlamaCfg.alias }).Count -gt 0) } catch { }
           if (-not $visto) { Start-Sleep 5 }
         }
         if ($visto) {
-          Ok "Qwen4 comprimido ligado ao Open WebUI (modelo 'qwen4-gsq' no seletor)"
+          Ok "Qwen4 (llama.cpp) ligado ao Open WebUI (modelo '$($script:LlamaCfg.alias)' no seletor)"
+          # O outro Qwen4 do llama.cpp, se existia, sai do seletor
+          $outro = if ($script:LlamaCfg.alias -eq 'qwen4-q4') { 'qwen4-gsq' } else { 'qwen4-q4' }
+          try { Invoke-RestMethod "http://127.0.0.1:8080/api/v1/models/model/delete?id=$outro" -Method Delete -Headers $h | Out-Null } catch { }
           # Sem as ferramentas internas do Open WebUI (skills, memorias, bases de conhecimento...): o modelo perdia tempo a usa-las
           # e cada uma soma tokens ao pedido. Ficam so as ferramentas dos conectores.
           try {
             $semInternas = @{ time = $false; memory = $false; chat = $false; notes = $false; knowledge = $false; channels = $false; web_search = $false; image_generation = $false; code_interpreter = $false; skills = $false; tasks = $false }
-            $mq = @{ id = 'qwen4-gsq'; base_model_id = $null; name = 'qwen4-gsq'; params = @{}; is_active = $true
-                     meta = @{ description = 'Qwen4 comprimido (llama.cpp)'; builtinTools = $semInternas; capabilities = @{ builtin_tools = $false } } } | ConvertTo-Json -Depth 6
+            $mq = @{ id = $script:LlamaCfg.alias; base_model_id = $null; name = $script:LlamaCfg.alias; params = @{}; is_active = $true
+                     meta = @{ description = $(if ($script:LlamaCfg.q4) { 'Qwen4 4 bits (llama.cpp, rapido)' } else { 'Qwen4 comprimido (llama.cpp)' }); builtinTools = $semInternas; capabilities = @{ builtin_tools = $false } } } | ConvertTo-Json -Depth 6
             $corpoQ = [Text.Encoding]::UTF8.GetBytes($mq)
             try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/create' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $corpoQ | Out-Null }
             catch { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/model/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $corpoQ | Out-Null }
             Ok "Qwen4 comprimido: ferramentas internas do Open WebUI desligadas (so os conectores)"
-          } catch { Aviso "Nao consegui desligar as ferramentas internas do Open WebUI no qwen4-gsq: $($_.Exception.Message). Faz em Administracao > Modelos > qwen4-gsq > Ferramentas internas." }
+          } catch { Aviso "Nao consegui desligar as ferramentas internas do Open WebUI no $($script:LlamaCfg.alias): $($_.Exception.Message). Faz em Administracao > Modelos > $($script:LlamaCfg.alias) > Ferramentas internas." }
         }
-        else { Aviso "Ligacao criada, mas o Open WebUI ainda nao lista o 'qwen4-gsq' (o servidor pode ainda estar a carregar). Carrega em Ctrl+F5 no chat daqui a 1-2 minutos." }
+        else { Aviso "Ligacao criada, mas o Open WebUI ainda nao lista o '$($script:LlamaCfg.alias)' (o servidor pode ainda estar a carregar). Carrega em Ctrl+F5 no chat daqui a 1-2 minutos." }
       } catch {
         Aviso "Nao consegui ligar o Qwen4 comprimido ao Open WebUI: $($_.Exception.Message). Liga-o em Definicoes > Ligacoes: http://127.0.0.1:8081/v1"
       }

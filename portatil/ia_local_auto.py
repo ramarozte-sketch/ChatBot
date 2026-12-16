@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.0
+version: 1.1
 """
 import json
 import re
@@ -12,6 +12,7 @@ import httpx
 from pydantic import BaseModel
 
 OLLAMA = "http://127.0.0.1:11434"
+LLAMA = "http://127.0.0.1:8081"
 
 # Mesmas pistas que a app do telemovel usa para escolher o modelo grande
 CODE_HINT = re.compile(
@@ -53,6 +54,14 @@ def _escolher_modelos(instalados: list) -> tuple:
     cfg = _config()
     rapido = cfg.get("rapido") if cfg.get("rapido") in nomes else None
     grande = cfg.get("grande") if cfg.get("grande") in nomes else None
+    # Modelo principal no llama.cpp (Qwen4 4 bits ou comprimido, porta 8081): usa-o se o servidor estiver a responder
+    g = str(cfg.get("grande") or "")
+    if g.startswith("llamacpp:"):
+        try:
+            if httpx.get(f"{LLAMA}/health", timeout=2).status_code == 200:
+                grande = g.split(":", 1)[1]
+        except Exception:
+            pass
     por_tamanho = sorted(instalados, key=lambda m: m.get("size", 0))
     if not rapido and por_tamanho:
         rapido = por_tamanho[0]["name"]
@@ -107,6 +116,18 @@ class Pipe:
         if getattr(self.valves, "mostrar_modelo", True):
             yield f"*✦ Automatico → {modelo} ({motivo})*\n\n"
         msgs = list(body.get("messages", []))
+        llama = modelo in ("qwen4-gsq", "qwen4-q4")
+        url = f"{LLAMA}/v1/chat/completions" if llama else f"{OLLAMA}/v1/chat/completions"
+        if llama:
+            # O llama.cpp nao ve imagens, e duas copias de modelos grandes nao cabem na RAM: liberta o Ollama
+            for m in msgs:
+                if isinstance(m.get("content"), list):
+                    m["content"] = " ".join(p.get("text", "") for p in m["content"] if isinstance(p, dict) and p.get("type") == "text")
+            try:
+                for m in httpx.get(f"{OLLAMA}/api/ps", timeout=5).json().get("models") or []:
+                    httpx.post(f"{OLLAMA}/api/generate", json={"model": m.get("name"), "keep_alive": 0}, timeout=10)
+            except Exception:
+                pass
         # Modelos que so raciocinam e nao escrevem resposta: repete uma vez sem raciocinio
         for tentativa in (0, 1):
             pedido = {"model": modelo, "messages": msgs, "stream": True}
@@ -114,12 +135,15 @@ class Pipe:
                 if body.get(k) is not None:
                     pedido[k] = body[k]
             if tentativa == 1:
-                pedido["think"] = False
+                if llama:
+                    pedido["chat_template_kwargs"] = {"enable_thinking": False}
+                else:
+                    pedido["think"] = False
                 pedido["messages"] = msgs + [{"role": "user", "content": "Responde agora, de forma direta, ao que te pedi."}]
             escreveu = False
             pensando = False
             try:
-                with httpx.stream("POST", f"{OLLAMA}/v1/chat/completions", json=pedido, timeout=httpx.Timeout(600, connect=10)) as r:
+                with httpx.stream("POST", url, json=pedido, timeout=httpx.Timeout(600, connect=10)) as r:
                     if r.status_code != 200:
                         yield f"O Ollama respondeu {r.status_code}: {r.read().decode('utf-8', 'ignore')[:300]}"
                         return
