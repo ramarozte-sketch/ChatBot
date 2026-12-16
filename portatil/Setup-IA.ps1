@@ -1216,6 +1216,12 @@ set RAG_EMBEDDING_MODEL=nomic-embed-text
 set RAG_OLLAMA_BASE_URL=http://127.0.0.1:11434
 rem Respostas longas (ficheiros inteiros): o tempo limite predefinido (5 min) cortava a geracao a meio
 set AIOHTTP_CLIENT_TIMEOUT=3600
+rem Tarefas automaticas desligadas (cada uma gastava 1-2 s no modelo grande); o titulo mantem-se
+set ENABLE_TAGS_GENERATION=False
+set ENABLE_AUTOCOMPLETE_GENERATION=False
+set ENABLE_FOLLOW_UP_GENERATION=False
+set ENABLE_SEARCH_QUERY_GENERATION=False
+set ENABLE_RETRIEVAL_QUERY_GENERATION=False
 set AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=15
 "@
 if ($script:LlamaCfg) {
@@ -1567,16 +1573,30 @@ if (-not $owOk) {
       foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_FOLLOW_UP_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
         if ($tc.PSObject.Properties.Name -contains $k) { $tc.$k = $false }
       }
-      Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/tasks/config/update' -Method Post -Headers $h -ContentType 'application/json' -Body ($tc | ConvertTo-Json -Depth 6) | Out-Null
+      $corpoT = $tc | ConvertTo-Json -Depth 6
+      $feitoT = $false
+      foreach ($urlT in 'http://127.0.0.1:8080/api/v1/tasks/config/update', 'http://127.0.0.1:8080/api/v1/tasks/config') {
+        foreach ($metT in 'Post', 'Put') {
+          if ($feitoT) { break }
+          try { Invoke-RestMethod $urlT -Method $metT -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoT)) | Out-Null; $feitoT = $true } catch { }
+        }
+      }
+      if (-not $feitoT) { throw 'sem endpoint' }
       Ok "Tarefas automaticas do chat desligadas (etiquetas, sugestoes, autocompletar); o titulo mantem-se"
-    } catch { Aviso "Nao consegui desligar as tarefas automaticas do chat (nao e grave)." }
+    } catch { Aviso "Nao consegui desligar as tarefas automaticas pela API (ficam desligadas pelas variaveis de ambiente se nunca as alteraste no Open WebUI)." }
 
     # Anexos (PDF, Word, fotos): o Open WebUI processa-os com um modelo de embeddings. O predefinido descarrega-se da internet e
     # pode ficar preso ("a carregar" sem fim); usa o nomic-embed-text que ja esta no Ollama.
     if ($okEmbed) {
       try {
-        $corpoE = @{ embedding_engine = 'ollama'; embedding_model = 'nomic-embed-text'; ollama_config = @{ key = ''; url = 'http://127.0.0.1:11434' } } | ConvertTo-Json -Depth 4
-        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/retrieval/embedding/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoE)) -TimeoutSec 60 | Out-Null
+        # Esta versao do Open WebUI pede os nomes em maiusculas (RAG_EMBEDDING_ENGINE...); as versoes antigas pedem os minusculos: tenta os dois
+        $corpoE = @{ RAG_EMBEDDING_ENGINE = 'ollama'; RAG_EMBEDDING_MODEL = 'nomic-embed-text'; RAG_OLLAMA_BASE_URL = 'http://127.0.0.1:11434'; RAG_OLLAMA_API_KEY = ''
+                     embedding_engine = 'ollama'; embedding_model = 'nomic-embed-text'; ollama_config = @{ key = ''; url = 'http://127.0.0.1:11434' } } | ConvertTo-Json -Depth 4
+        try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/retrieval/embedding/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoE)) -TimeoutSec 60 | Out-Null }
+        catch {
+          $corpoE2 = @{ embedding_engine = 'ollama'; embedding_model = 'nomic-embed-text'; ollama_config = @{ key = ''; url = 'http://127.0.0.1:11434' } } | ConvertTo-Json -Depth 4
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/retrieval/embedding/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoE2)) -TimeoutSec 60 | Out-Null
+        }
         Ok "Anexos: embeddings locais (nomic-embed-text) configurados"
       } catch { Aviso "Nao consegui configurar os embeddings dos anexos automaticamente." }
     }
