@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.1
+version: 3.2
 """
 import json
 import re
@@ -257,13 +257,21 @@ class Filter:
             tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
             anexos = self._anexos(body) if tem_anexos else ""
             txt0 = _texto(u0) if u0 else ""
-            if u0 and CAMINHO.search(txt0):
+            # O caminho pode ter sido dado numa mensagem anterior ("analisa a performance" a seguir a "analisa a pasta C:\\..."):
+            # enquanto a conversa tiver um caminho, as ferramentas do disco continuam ligadas
+            cam_ant = ""
+            if u0 and not CAMINHO.search(txt0) and not CRIAR.search(txt0):
+                for mm in reversed(msgs0):
+                    if mm.get("role") == "user" and CAMINHO.search(_texto(mm)):
+                        cam_ant = _texto(mm)[:300]
+                        break
+            if u0 and (CAMINHO.search(txt0) or cam_ant):
                 # Pedido com um caminho do disco: nada de gerar ficheiro em segundo plano; garante as ferramentas do portatil
                 ids = list(body.get("tool_ids") or [])
                 if self.valves.ferramenta_id not in ids:
                     ids.append(self.valves.ferramenta_id)
                 body["tool_ids"] = ids
-                msgs0.insert(0, {"role": "system", "content": DICA_DISCO})
+                msgs0.insert(0, {"role": "system", "content": DICA_DISCO + ((" Pasta/caminho indicado antes nesta conversa: " + cam_ant) if cam_ant else "")})
                 body["messages"] = msgs0
                 return body
             nome_base, base = ("", "")
