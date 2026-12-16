@@ -1463,7 +1463,7 @@ def metricas() -> dict:
         pass
     pedidos: list = []
     try:
-        for ln in PEDIDOS_LOG.read_text(encoding="utf-8").splitlines()[-60:]:
+        for ln in PEDIDOS_LOG.read_text(encoding="utf-8").splitlines()[-300:]:
             try:
                 pedidos.append(json.loads(ln))
             except Exception:
@@ -1471,7 +1471,22 @@ def metricas() -> dict:
     except Exception:
         pass
     pedidos.sort(key=lambda r: r.get("t", 0))
-    out["pedidos"] = pedidos[-10:][::-1]
+    out["pedidos"] = pedidos[-60:][::-1]
+    por: dict = {}
+    for p in pedidos:
+        por.setdefault(p.get("modelo") or "?", []).append(p)
+    comp = []
+    for nome, ps in por.items():
+        g = [p for p in ps if p.get("gen_tps")]
+        pr = [p for p in ps if p.get("prompt_tps")]
+        so, st = sum(p["saida"] for p in g), sum(p["saida"] / p["gen_tps"] for p in g)
+        po, pt = sum(p["prompt"] for p in pr), sum(p["prompt"] / p["prompt_tps"] for p in pr)
+        tt = sorted(p["ttft_ms"] for p in ps if p.get("ttft_ms"))
+        comp.append({"nome": nome, "n": len(ps), "gen_media": round(so / st, 1) if st else None, "gen_max": max((p["gen_tps"] for p in g), default=None),
+                     "prompt_media": round(po / pt, 1) if pt else None, "ttft_med": tt[len(tt) // 2] if tt else None,
+                     "dur_media": round(sum(p.get("dur_s", 0) for p in ps) / len(ps), 1), "saida": sum(p.get("saida", 0) for p in ps)})
+    comp.sort(key=lambda c: -(c["gen_media"] or 0))
+    out["comparativo"] = comp
     agora = time.time()
     ult = pedidos[-1] if pedidos else None
     rec = [p for p in pedidos if agora - p.get("t", 0) < 60]
@@ -1819,13 +1834,15 @@ svg.sp{width:100%;height:70px;display:block;margin-top:8px}.row{display:flex;jus
 table{width:100%;border-collapse:collapse;font-size:12px}th{color:var(--mu);font-weight:400;text-align:right;padding:5px 4px}td{padding:6px 4px;text-align:right;border-top:1px solid var(--bd)}
 th:first-child,td:first-child{text-align:left}.ring{width:130px;height:130px;margin:6px auto;display:block}.dot{display:inline-block;width:7px;height:7px;border-radius:50%;margin-right:6px}
 </style></head><body>
-<h1><span>Monitor IA Local</span><span id="est">a ligar...</span></h1>
+<h1><span>Monitor IA Local &nbsp; <select id="sel" style="background:var(--card);color:var(--tx);border:1px solid var(--bd);border-radius:8px;padding:4px 8px"><option value="">Todos os modelos</option></select></span><span id="est">a ligar...</span></h1>
 <div class="g g4">
  <div class="c"><div class="t">Geração</div><div class="v" id="gen">–<small>tok/s</small></div><div class="s">última resposta</div></div>
  <div class="c"><div class="t">Leitura do pedido</div><div class="v" id="prm">–<small>tok/s</small></div><div class="s">última resposta</div></div>
  <div class="c"><div class="t">Tempo até ao 1.º token</div><div class="v" id="ttft">–<small>ms</small></div><div class="s">última resposta</div></div>
  <div class="c"><div class="t">Pedidos</div><div class="v" id="p1">0</div><div class="s" id="p1s">0 tokens no último minuto</div></div>
 </div>
+<div class="c" style="margin-bottom:10px"><div class="t"><span>Comparativo de modelos — qual é o mais rápido?</span><span>geração média (tok/s)</span></div><div id="cmp"></div>
+ <table style="margin-top:10px"><thead><tr><th>Modelo</th><th>Pedidos</th><th>Geração média</th><th>Melhor</th><th>Leitura média</th><th>1.º token (mediana)</th><th>Duração média</th></tr></thead><tbody id="cmpt"></tbody></table></div>
 <div class="g g4">
  <div class="c"><div class="t">CPU</div><div class="v" id="cpu">–<small>%</small></div><div class="s" id="cpun"></div><svg class="sp" id="spc"></svg></div>
  <div class="c"><div class="t"><span>Memória</span><span id="memp"></span></div><div class="v" id="mem">–<small id="memt"></small></div><div class="bar"><i id="memb" style="background:var(--b)"></i></div><div class="s" id="mems"></div><svg class="sp" id="spm"></svg></div>
@@ -1854,7 +1871,7 @@ th:first-child,td:first-child{text-align:left}.ring{width:130px;height:130px;mar
  <div class="c"><div class="t">Pedidos recentes</div><table><thead><tr><th>Hora</th><th>Modelo</th><th>Pedido</th><th>Saída</th><th>Tok/s</th><th>1.º token</th><th>Duração</th></tr></thead><tbody id="tb"></tbody></table></div>
 </div>
 <script>
-const K=new URLSearchParams(location.search).get('k')||'';const H={cpu:[],mem:[],gpu:[],t:[],w:[],v:[]};
+let SEL='';const K=new URLSearchParams(location.search).get('k')||'';const H={cpu:[],mem:[],gpu:[],t:[],w:[],v:[]};
 const $=id=>document.getElementById(id);
 const gb=b=>(b/1073741824).toFixed(1),mb=b=>b>=1048576?(b/1048576).toFixed(1)+' MB/s':(b/1024).toFixed(0)+' KB/s';
 function sp(id,a,cor,max){const s=$(id);if(!a.length){s.innerHTML='';return}const w=300,h=70,m=max||Math.max(1,...a),pts=a.map((v,i)=>(i/(Math.max(1,a.length-1))*w).toFixed(1)+','+(h-3-(v/m)*(h-8)).toFixed(1));
@@ -1862,7 +1879,15 @@ function sp(id,a,cor,max){const s=$(id);if(!a.length){s.innerHTML='';return}cons
 function push(k,v){H[k].push(v);if(H[k].length>90)H[k].shift()}
 const f=(v,d=0)=>v==null?'–':Number(v).toFixed(d);
 async function tick(){try{const r=await fetch('/estado/metricas?k='+encodeURIComponent(K));if(!r.ok)throw new Error(r.status);const d=await r.json();$('est').textContent='ao vivo · '+new Date().toLocaleTimeString('pt-PT');
- const s=d.resumo||{};$('gen').firstChild.nodeValue=f(s.gen_tps,1);$('prm').firstChild.nodeValue=f(s.prompt_tps,0);$('ttft').firstChild.nodeValue=f(s.ttft_ms,0);$('p1').textContent=s.pedidos_1m||0;$('p1s').textContent=(s.saida_1m||0)+' tokens no último minuto';
+ const sel=$('sel');const nomes=(d.comparativo||[]).map(c=>c.nome);if(sel.options.length-1!==nomes.length){sel.innerHTML='<option value="">Todos os modelos</option>'+nomes.map(n=>'<option>'+n+'</option>').join('');sel.value=SEL}
+ sel.onchange=()=>{SEL=sel.value};
+ const PED=(d.pedidos||[]).filter(p=>!SEL||p.modelo===SEL);let s=d.resumo||{};
+ if(SEL){const u=PED[0]||{};const g=PED.filter(p=>p.gen_tps),pr=PED.filter(p=>p.prompt_tps),so=g.reduce((a,p)=>a+p.saida,0),st=g.reduce((a,p)=>a+p.saida/p.gen_tps,0),po=pr.reduce((a,p)=>a+p.prompt,0),pt=pr.reduce((a,p)=>a+p.prompt/p.prompt_tps,0);
+  s={gen_tps:u.gen_tps,prompt_tps:u.prompt_tps,ttft_ms:u.ttft_ms,pedidos_1m:PED.filter(p=>d.t-p.t<60).length,saida_1m:PED.filter(p=>d.t-p.t<60).reduce((a,p)=>a+p.saida,0),tokens_gerados:PED.reduce((a,p)=>a+p.saida,0),gen_media:st?so/st:null,prompt_media:pt?po/pt:null,n:PED.length}}
+ const cm=d.comparativo||[],mx=Math.max(1,...cm.map(c=>c.gen_media||0));
+ $('cmp').innerHTML=cm.map((c,i)=>'<div style="display:flex;align-items:center;gap:10px;margin:6px 0"><div style="width:190px;font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">'+(i==0&&cm.length>1?'🏆 ':'')+c.nome+'</div><div style="flex:1;height:14px;background:var(--bd);border-radius:7px"><i style="display:block;height:100%;width:'+(100*(c.gen_media||0)/mx)+'%;background:'+(i==0?'var(--b)':'var(--d)')+';border-radius:7px"></i></div><b style="width:70px;text-align:right">'+f(c.gen_media,1)+'</b></div>').join('')||'<div class="s">Ainda sem pedidos. Usa os vários modelos no chat e volta aqui.</div>';
+ $('cmpt').innerHTML=cm.map(c=>'<tr><td>'+c.nome+'</td><td>'+c.n+'</td><td>'+f(c.gen_media,1)+' tok/s</td><td>'+f(c.gen_max,1)+'</td><td>'+f(c.prompt_media,0)+' tok/s</td><td>'+(c.ttft_med?(c.ttft_med>=1000?(c.ttft_med/1000).toFixed(2)+' s':c.ttft_med+' ms'):'–')+'</td><td>'+(c.dur_media>=60?Math.floor(c.dur_media/60)+'m '+Math.round(c.dur_media%60)+'s':f(c.dur_media,1)+' s')+'</td></tr>').join('');
+ $('gen').firstChild.nodeValue=f(s.gen_tps,1);$('prm').firstChild.nodeValue=f(s.prompt_tps,0);$('ttft').firstChild.nodeValue=f(s.ttft_ms,0);$('p1').textContent=s.pedidos_1m||0;$('p1s').textContent=(s.saida_1m||0)+' tokens no último minuto';
  $('k1').textContent=(s.tokens_gerados>=1000?(s.tokens_gerados/1000).toFixed(1)+'k':s.tokens_gerados||0);$('k1s').textContent='em '+(s.n||0)+' pedidos';$('k2').textContent=f(s.gen_media,1)+' tok/s';$('k3').textContent=f(s.prompt_media,0)+' tok/s';
  if(d.cpu){$('cpu').firstChild.nodeValue=f(d.cpu.uso,0);$('cpun').textContent=d.cpu.nome+' · '+d.cpu.nucleos+' núcleos';push('cpu',d.cpu.uso);sp('spc',H.cpu,'var(--b)',100)}
  if(d.mem){$('memp').textContent=f(d.mem.uso,0)+'% usada';$('mem').firstChild.nodeValue=gb(d.mem.usada);$('memt').textContent=' / '+gb(d.mem.total)+' GiB';$('memb').style.width=d.mem.uso+'%';$('mems').textContent=gb(d.mem.livre)+' GiB livres · troca '+gb(d.mem.swap_usada)+'/'+gb(d.mem.swap_total)+' GiB';push('mem',d.mem.uso);sp('spm',H.mem,'var(--b)',100)}
@@ -1875,7 +1900,7 @@ async function tick(){try{const r=await fetch('/estado/metricas?k='+encodeURICom
  const c=d.contexto||{};$('k5').textContent=c.total?Math.round(100*c.usado/c.total)+'%':'–';
  const pc=c.total?Math.min(100,100*c.usado/c.total):0;$('rg').setAttribute('stroke-dasharray',(pc*3.14).toFixed(1)+' 314');$('rt').textContent=c.total?Math.round(pc)+'%':'–';$('cx').textContent=c.total?c.usado+' de '+c.total+' tokens':'sem dados ainda';
  $('k6').innerHTML='<span class="dot" style="background:'+((d.modelos||[]).length?'var(--b)':'var(--mu)')+'"></span>'+((d.modelos||[]).length?'pronto':'sem modelo na memória');
- $('tb').innerHTML=(d.pedidos||[]).map(p=>'<tr><td>'+new Date(p.t*1000).toLocaleTimeString('pt-PT')+'</td><td>'+(p.modelo||'')+'</td><td>'+(p.prompt||0)+'</td><td>'+(p.saida||0)+'</td><td>'+f(p.gen_tps,1)+'</td><td>'+(p.ttft_ms?(p.ttft_ms>=1000?(p.ttft_ms/1000).toFixed(2)+' s':Math.round(p.ttft_ms)+' ms'):'–')+'</td><td>'+(p.dur_s>=60?Math.floor(p.dur_s/60)+'m '+Math.round(p.dur_s%60)+'s':f(p.dur_s,1)+' s')+'</td></tr>').join('')||'<tr><td colspan="7" style="text-align:center;color:var(--mu)">Ainda sem pedidos. Faz uma pergunta no chat.</td></tr>';
+ $('tb').innerHTML=PED.slice(0,10).map(p=>'<tr><td>'+new Date(p.t*1000).toLocaleTimeString('pt-PT')+'</td><td>'+(p.modelo||'')+'</td><td>'+(p.prompt||0)+'</td><td>'+(p.saida||0)+'</td><td>'+f(p.gen_tps,1)+'</td><td>'+(p.ttft_ms?(p.ttft_ms>=1000?(p.ttft_ms/1000).toFixed(2)+' s':Math.round(p.ttft_ms)+' ms'):'–')+'</td><td>'+(p.dur_s>=60?Math.floor(p.dur_s/60)+'m '+Math.round(p.dur_s%60)+'s':f(p.dur_s,1)+' s')+'</td></tr>').join('')||'<tr><td colspan="7" style="text-align:center;color:var(--mu)">Ainda sem pedidos. Faz uma pergunta no chat.</td></tr>';
 }catch(e){$('est').textContent='sem ligação ('+e.message+') — falta a chave (?k=) no endereço?'}}
 tick();setInterval(tick,2000);
 </script></body></html>"""
