@@ -1501,7 +1501,11 @@ def metricas() -> dict:
         "tokens_gerados": soma_out, "gen_media": round(soma_out / soma_t, 1) if soma_t else None,
         "prompt_media": round(soma_p / soma_pt, 1) if soma_pt else None, "n": len(todos)}
     ctx = (ult or {}).get("ctx") or (_MET["llama_ctx"] if (ult or {}).get("modelo") == "qwen4-gsq" else _MET["ctx_ollama"]) or 0
-    out["contexto"] = {"usado": ((ult or {}).get("prompt", 0) + (ult or {}).get("saida", 0)), "total": ctx}
+    # Contexto: o maior pedido recente (o ultimo pode ser um pedido minimo, como o aquecimento do modelo)
+    grande = max(pedidos[-6:], key=lambda p: p.get("prompt", 0) + p.get("saida", 0), default=None) if pedidos else None
+    if grande and grande.get("ctx"):
+        ctx = grande["ctx"]
+    out["contexto"] = {"usado": ((grande or {}).get("prompt", 0) + (grande or {}).get("saida", 0)), "total": ctx}
     return out
 
 
@@ -1892,7 +1896,7 @@ async function tick(){try{const r=await fetch('/estado/metricas?k='+encodeURICom
  if(d.cpu){$('cpu').firstChild.nodeValue=f(d.cpu.uso,0);$('cpun').textContent=d.cpu.nome+' · '+d.cpu.nucleos+' núcleos';push('cpu',d.cpu.uso);sp('spc',H.cpu,'var(--b)',100)}
  if(d.mem){$('memp').textContent=f(d.mem.uso,0)+'% usada';$('mem').firstChild.nodeValue=gb(d.mem.usada);$('memt').textContent=' / '+gb(d.mem.total)+' GiB';$('memb').style.width=d.mem.uso+'%';$('mems').textContent=gb(d.mem.livre)+' GiB livres · troca '+gb(d.mem.swap_usada)+'/'+gb(d.mem.swap_total)+' GiB';push('mem',d.mem.uso);sp('spm',H.mem,'var(--b)',100)}
  if(d.gpu){const g=d.gpu;$('gpun').textContent=g.nome;$('gpu').firstChild.nodeValue=f(g.uso,0);$('gpus').textContent='VRAM '+gb(g.vram_usada)+' / '+gb(g.vram_total)+' GiB';push('gpu',g.uso);sp('spg',H.gpu,'var(--c)',100);
-  $('gt').firstChild.nodeValue=f(g.temp,0);push('t',g.temp);sp('spt',H.t,'var(--c)',100);$('gw').firstChild.nodeValue=f(g.watts,0);$('gwm').textContent=' / '+f(g.watts_max,0)+' W';push('w',g.watts);sp('spw',H.w,'var(--a)',g.watts_max||undefined);
+  $('gt').firstChild.nodeValue=f(g.temp,0);push('t',g.temp);sp('spt',H.t,'var(--c)',100);$('gw').firstChild.nodeValue=f(g.watts,0);$('gwm').textContent=g.watts_max>0?' / '+f(g.watts_max,0)+' W':' W';push('w',g.watts);sp('spw',H.w,'var(--a)',g.watts_max||undefined);
   $('gv').firstChild.nodeValue=gb(g.vram_usada);$('gvt').textContent=' / '+gb(g.vram_total)+' GiB';$('gvs').textContent=f(100*g.vram_usada/g.vram_total,0)+'% em uso';push('v',g.vram_usada/g.vram_total*100);sp('spv',H.v,'var(--d)',100)}
  if(d.disco){$('dsk').style.width=(100-100*d.disco.livre/d.disco.total)+'%';$('dsks').textContent=gb(d.disco.livre)+' GiB livres de '+gb(d.disco.total);$('dr').textContent=mb(d.disco.ler);$('dw').textContent=mb(d.disco.escrever)}
  if(d.rede){$('nr').textContent=mb(d.rede.rx);$('nt').textContent=mb(d.rede.tx)}
