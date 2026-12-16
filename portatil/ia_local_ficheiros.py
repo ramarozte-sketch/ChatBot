@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.8
+version: 2.9
 """
 import json
 import re
@@ -236,10 +236,16 @@ class Filter:
                         if __event_emitter__:
                             await __event_emitter__({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
                         await _mostrar_ficheiros(__event_emitter__, chat0)
-                        msgs0.insert(0, {"role": "system", "content": (
-                            "O ficheiro ja foi criado e gravado. Responde SO com esta frase, sem acrescentar nada nem escrever codigo: "
-                            f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta.")})
-                        body["messages"] = msgs0
+                        # O modelo ve SO esta frase (sem o historico nem os pedidos anteriores): assim nao volta a escrever o codigo no chat
+                        frase = f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta."
+                        body["messages"] = [
+                            {"role": "system", "content": "Repete exatamente a frase que o utilizador enviar, sem acrescentar nada e sem escrever codigo."},
+                            {"role": "user", "content": frase}]
+                        body["max_tokens"] = 120
+                        body["temperature"] = 0
+                        body["options"] = {"num_predict": 120, "temperature": 0}
+                        body["chat_template_kwargs"] = {"enable_thinking": False}
+                        body["think"] = False
                         body["tool_ids"] = []
                         body["files"] = []   # o material ja foi usado: evita nova pesquisa nos anexos
                         if isinstance(body.get("metadata"), dict):
