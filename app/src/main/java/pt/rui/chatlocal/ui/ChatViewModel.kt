@@ -1548,6 +1548,20 @@ class ChatViewModel(private val app: Application) {
                     synchronized(text) { text.append("Aqui está a imagem.") }
                     return@launch
                 }
+                // Imagem anexada + pedido para a alterar ("adiciona ovelhas...", "tira o fundo"): edita mesmo essa imagem no portatil
+                run {
+                    val ultimo = history.lastOrNull { it.role == "user" } ?: return@run
+                    val anexo = ultimo.attachments.firstOrNull { it.isImage } ?: return@run
+                    if (!pedidoEditarImagem(ultimo.content)) return@run
+                    if (!s.isConfigured || comfyBase() == null) return@run
+                    setStatus("A editar a imagem no portátil…")
+                    val bytes = Base64.decode(anexo.base64.orEmpty(), Base64.NO_WRAP)
+                    val (w, h) = imageSize(bytes)
+                    val img = transformWith(bytes, "anexo.jpg", "", w, h, ultimo.content.trim(), 0.7f) { m -> setStatus(m) }
+                    updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                    synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
+                    return@launch
+                }
                 val imageTool = s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
                 val payload = buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
@@ -1687,6 +1701,7 @@ class ChatViewModel(private val app: Application) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
                 val finalText = synchronized(text) { text.toString() }
+                    .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
                 val finalThink = synchronized(text) { think.toString() }
                 val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L
                 val tokens = if (usage > 0) usage else (finalText.length + finalThink.length) / 4
@@ -2153,6 +2168,14 @@ class ChatViewModel(private val app: Application) {
         val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
         return (o.outWidth.takeIf { it > 0 } ?: 1024) to (o.outHeight.takeIf { it > 0 } ?: 1024)
+    }
+
+    /** Verdadeiro se o texto pede para ALTERAR a imagem anexada (e nao para a descrever ou analisar). */
+    private fun pedidoEditarImagem(t: String): Boolean {
+        val x = t.trim()
+        if (x.length < 4 || x.startsWith("/")) return false
+        if (Regex("(?i)\\b(descreve|descri[cç][aã]o|analisa|an[aá]lise|explica|que\\s+\\w+\\s+(?:é|e)\\b|o\\s+que\\s+(?:é|e|vês|ves)|identifica|quantos|quantas|l[êe]\\s+o\\s+texto|traduz|resume|diz-?me|who|what|describe)\\b").containsMatchIn(x)) return false
+        return Regex("(?i)\\b(adiciona|adicionar|acrescenta|acrescentar|p[õo]e|p[õo]r|coloca|colocar|insere|inserir|remove|remover|tira|tirar|retira|apaga|elimina|muda|mudar|altera|alterar|troca|trocar|substitui|transforma|converte|edita|editar|aplica|torna|faz|fazer|add|remove|change|replace|make|turn)\\b").containsMatchIn(x)
     }
 
     /** Núcleo img2img: envia a imagem ao ComfyUI com a instrução e guarda o resultado. */
