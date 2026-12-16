@@ -180,7 +180,16 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
 
             UpdateCard(upd, updError, onInstall = { confirmUpdate = true })
             Button(onClick = { showMonitor = true }, modifier = Modifier.fillMaxWidth()) { Text("Monitor IA Local (recursos e velocidade dos modelos)") }
-            OutlinedButton(onClick = { showFiles = true }, modifier = Modifier.fillMaxWidth()) { Text("Ficheiros criados pela IA (por conversa)") }
+            Button(
+                onClick = {
+                    scope.launch {
+                        vm.laptopFilesTabUrl()?.let { u -> runCatching { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(u))) } }
+                            ?: run { msg = "Configura primeiro o portátil" }
+                    }
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) { Text("Ficheiros gerados pela IA (Excel, Word, páginas…)") }
+            OutlinedButton(onClick = { showFiles = true }, modifier = Modifier.fillMaxWidth()) { Text("Ficheiros por conversa (lista na app)") }
             OutlinedButton(
                 onClick = {
                     msg = "A ler os modelos do portátil…"

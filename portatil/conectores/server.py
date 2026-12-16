@@ -13,6 +13,7 @@ import asyncio
 import base64
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -705,9 +706,80 @@ def _nome_ficheiro(nome: str) -> str:
     return n
 
 
+def _sem_cerca(t: str) -> str:
+    t = t.strip()
+    t = re.sub(r"^```[a-zA-Z0-9_+-]*[^\n]*\n", "", t)
+    return re.sub(r"\n?```\s*$", "", t).strip()
+
+
+def _num(v):
+    if isinstance(v, str):
+        s = v.strip().replace(" ", "")
+        if re.fullmatch(r"-?\d+([.,]\d+)?", s):
+            return float(s.replace(",", ".")) if ("." in s or "," in s) else int(s)
+    return v
+
+
+def _construir(nome: str, conteudo: str) -> bytes:
+    """Converte o conteudo escrito pela IA no formato do ficheiro (xlsx/docx); os restantes ficam como texto."""
+    ext = Path(nome).suffix.lower()
+    if ext == ".xlsx":
+        import io
+        import csv as _csv
+        from openpyxl import Workbook
+        from openpyxl.styles import Font
+        src = _sem_cerca(conteudo)
+        try:
+            spec = json.loads(src)
+        except ValueError:
+            spec = {"folhas": [{"nome": "Folha1", "linhas": list(_csv.reader(io.StringIO(src)))}]}
+        if isinstance(spec, list):
+            spec = {"folhas": [{"nome": "Folha1", "linhas": spec}]}
+        folhas = spec.get("folhas") or spec.get("sheets") or []
+        wb = Workbook()
+        wb.remove(wb.active)
+        for i, fo in enumerate(folhas or [{"nome": "Folha1", "linhas": []}]):
+            ws = wb.create_sheet(re.sub(r"[\\/*?:\[\]]", "-", str(fo.get("nome") or f"Folha{i + 1}"))[:31])
+            for r in (fo.get("linhas") or fo.get("rows") or []):
+                ws.append([_num(c) for c in (r if isinstance(r, list) else [r])])
+            if ws.max_row >= 1:
+                for c in ws[1]:
+                    c.font = Font(bold=True)
+            for col in ws.columns:
+                w = max((len(str(c.value)) for c in col if c.value is not None and not str(c.value).startswith("=")), default=8)
+                ws.column_dimensions[col[0].column_letter].width = min(max(10, w + 2), 60)
+        buf = io.BytesIO()
+        wb.save(buf)
+        return buf.getvalue()
+    if ext == ".docx":
+        import io
+        from docx import Document
+        doc = Document()
+        for linha in _sem_cerca(conteudo).splitlines():
+            t = linha.rstrip()
+            if not t.strip():
+                continue
+            if t.startswith("### "):
+                doc.add_heading(t[4:], level=3)
+            elif t.startswith("## "):
+                doc.add_heading(t[3:], level=2)
+            elif t.startswith("# "):
+                doc.add_heading(t[2:], level=1)
+            elif re.match(r"^\s*[-*] ", t):
+                doc.add_paragraph(re.sub(r"^\s*[-*] ", "", t), style="List Bullet")
+            elif re.match(r"^\s*\d+[.)] ", t):
+                doc.add_paragraph(re.sub(r"^\s*\d+[.)] ", "", t), style="List Number")
+            else:
+                doc.add_paragraph(t.replace("**", ""))
+        buf = io.BytesIO()
+        doc.save(buf)
+        return buf.getvalue()
+    return conteudo.encode("utf-8")
+
+
 def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: str) -> tuple[str, int, Path]:
     n = _nome_ficheiro(nome)
-    b = conteudo.encode("utf-8")
+    b = _construir(n, conteudo)
     if len(b) > _FICH_MAX:
         raise RuntimeError("Ficheiro demasiado grande (mais de 5 MB)")
     d = FICHEIROS_DIR / pasta
@@ -719,6 +791,8 @@ def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: 
     if f.exists():
         f.with_name(f.name + ".anterior").write_bytes(f.read_bytes())
     f.write_bytes(b)
+    if Path(n).suffix.lower() in (".xlsx", ".docx"):
+        (d / ("_fonte_" + n + ".txt")).write_text(conteudo, encoding="utf-8")   # texto de origem, para a IA poder alterar o ficheiro depois
     return n, len(b), f
 
 
@@ -1827,6 +1901,49 @@ CORS = [
 ]
 
 
+FICHEIROS_HTML = r"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ficheiros gerados pela IA</title>
+<style>
+:root{--bg:#1b1b1c;--card:#262627;--tx:#ececec;--mut:#9a9a9f;--ac:#e07a5f;--bd:#38383a}
+@media (prefers-color-scheme:light){:root{--bg:#f6f5f2;--card:#fff;--tx:#1d1d1f;--mut:#6b6b70;--ac:#c4572e;--bd:#dcdad4}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--tx);font:16px system-ui,sans-serif}
+header{position:sticky;top:0;background:var(--bg);padding:14px 16px;border-bottom:1px solid var(--bd);z-index:2}
+h1{font-size:19px;margin:0 0 10px}input{width:100%;padding:11px 12px;border-radius:10px;border:1px solid var(--bd);background:var(--card);color:var(--tx);font-size:16px}
+main{padding:12px 16px 40px;max-width:900px;margin:auto}.g{margin:18px 0 6px;font-size:13px;color:var(--mut);text-transform:uppercase;letter-spacing:.04em}
+.f{display:flex;align-items:center;gap:12px;background:var(--card);border:1px solid var(--bd);border-radius:12px;padding:12px;margin:8px 0}
+.i{font-size:26px;width:34px;text-align:center}.n{flex:1;min-width:0}.n b{display:block;overflow-wrap:anywhere}.n small{color:var(--mut)}
+a.b{padding:9px 13px;border-radius:9px;text-decoration:none;font-weight:600;font-size:14px;border:1px solid var(--ac);color:var(--ac);white-space:nowrap}
+a.p{background:var(--ac);color:#fff}.v{color:var(--mut);text-align:center;margin-top:40px}
+</style></head><body>
+<header><h1>Ficheiros gerados pela IA</h1><input id="q" placeholder="Pesquisar por nome ou conversa" autocomplete="off"></header>
+<main id="m"><div class="v">A carregar…</div></main>
+<script>
+var K=new URLSearchParams(location.search).get('k')||'';
+var ICONE={html:'🌐',xlsx:'📊',csv:'📊',docx:'📝',md:'📝',txt:'📄',py:'🐍',json:'🧾',js:'🟨',css:'🎨',pdf:'📕',ps1:'⚙️',sh:'⚙️'};
+var DADOS=[];
+function q(u){return u+(u.indexOf('?')<0?'?':'&')+'k='+encodeURIComponent(K)}
+function tam(b){return b>1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.round(b/1024))+' KB'}
+function esc(s){return String(s).replace(/[&<>"]/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]})}
+function desenhar(){
+  var t=document.getElementById('q').value.toLowerCase(),h='';
+  DADOS.forEach(function(g){
+    var fs=g.ficheiros.filter(function(f){return !t||f.nome.toLowerCase().indexOf(t)>=0||String(g.titulo).toLowerCase().indexOf(t)>=0});
+    if(!fs.length)return;
+    h+='<div class="g">'+esc(g.titulo)+'</div>';
+    fs.forEach(function(f){
+      var ext=(f.nome.split('.').pop()||'').toLowerCase(),base='/estado/ficheiro?c='+encodeURIComponent(g.pasta)+'&n='+encodeURIComponent(f.nome);
+      var abre=(ext==='html'||ext==='txt'||ext==='md'||ext==='json'||ext==='csv'||ext==='py')?'<a class="b p" target="_blank" href="'+esc(q(base))+'">Abrir</a>':'';
+      h+='<div class="f"><div class="i">'+(ICONE[ext]||'📄')+'</div><div class="n"><b>'+esc(f.nome)+'</b><small>'+tam(f.tamanho)+' · '+new Date(f.mtime*1000).toLocaleString('pt-PT')+'</small></div>'+abre+'<a class="b'+(abre?'':' p')+'" href="'+esc(q(base+'&dl=1'))+'">Descarregar</a></div>';
+    });
+  });
+  document.getElementById('m').innerHTML=h||'<div class="v">Ainda não há ficheiros.</div>';
+}
+document.getElementById('q').addEventListener('input',desenhar);
+function carregar(){fetch(q('/estado/ficheiros')).then(function(r){return r.json()}).then(function(d){DADOS=d;desenhar()}).catch(function(){document.getElementById('m').innerHTML='<div class="v">Não consegui ler os ficheiros (chave inválida?).</div>'})}
+carregar();setInterval(carregar,15000);
+</script></body></html>"""
+
+
 MONITOR_HTML = r"""<!doctype html><html lang="pt-PT"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Monitor IA Local</title><style>
 :root{--bg:#141414;--card:#1c1c1c;--bd:#2a2a2a;--tx:#e8e8e8;--mu:#8a8a8a;--a:#e5c15a;--b:#5ec9a8;--c:#d68fb4;--d:#7aa7e0}
@@ -1967,6 +2084,9 @@ class ChaveDeAcesso:
             return
         if path.rstrip("/").endswith("/estado/monitor") and scope.get("method") == "GET":
             await self._resp(send, 200, MONITOR_HTML.encode(), b"text/html; charset=utf-8")
+            return
+        if path.rstrip("/").endswith("/estado/aba-ficheiros") and scope.get("method") == "GET":
+            await self._resp(send, 200, FICHEIROS_HTML.encode(), b"text/html; charset=utf-8")
             return
         if "/estado" in path and path.rstrip("/").endswith("/estado") and scope.get("method") == "GET":
             # A pagina em si nao tem dados; os dados pedem a chave (?k=)

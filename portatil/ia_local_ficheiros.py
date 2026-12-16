@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.6
+version: 3.7
 """
 import asyncio
 import json
@@ -25,7 +25,7 @@ EXT = {"html": "html", "htm": "html", "python": "py", "py": "py", "javascript": 
        "kotlin": "kt", "java": "java", "bash": "sh", "sh": "sh", "powershell": "ps1", "ps1": "ps1", "markdown": "md", "md": "md",
        "csv": "csv", "xml": "xml", "sql": "sql", "txt": "txt", "text": "txt", "c": "c", "cpp": "cpp", "yaml": "yml", "yml": "yml"}
 CRIAR = re.compile(
-    r"\b(cria|criar|faz|fazer|gera|gerar|escreve|escrever|d[aá]-?me|desenvolve|programa)\b.{0,60}\b(jogo|p[aá]gina|html|script|aplica[cç][aã]o|programa|calculadora|quiz|ficheiro|site|app|formul[aá]rio|painel)\b",
+    r"\b(cria|criar|faz|fazer|gera|gerar|escreve|escrever|d[aá]-?me|desenvolve|programa|quero|preciso|gostava|monta|prepara)\b(?!\s+(?:saber|perceber|entender|ver)\b).{0,60}\b(jogo|p[aá]gina|html|script|aplica[cç][aã]o|programa|calculadora|quiz|ficheiro|site|app|formul[aá]rio|painel|excel|xlsx|folha de c[aá]lculo|planilha|word|docx|csv|relat[oó]rio|documento)\b",
     re.IGNORECASE | re.DOTALL,
 )
 CAMINHO = re.compile(r"([A-Za-z]:[\\/]|~[\\/]|%USERPROFILE%|\\\\[A-Za-z0-9_.-]+\\)")
@@ -40,6 +40,36 @@ DICA_DISCO = (
     "Tens ferramentas que acedem ao disco do portatil por caminho completo: pc_listar (listar pasta), pc_ler (ler ficheiro), "
     "pc_escrever (gravar), pc_procurar. Usa o caminho exatamente como o utilizador o deu. Nao digas que nao tens acesso: usa a ferramenta."
 )
+FORMATOS = [
+    ("xlsx", re.compile(r"\b(excel|xlsx|folha de c[aá]lculo|planilha|spreadsheet)\b", re.IGNORECASE)),
+    ("docx", re.compile(r"\b(word|docx)\b", re.IGNORECASE)),
+    ("csv", re.compile(r"\bcsv\b", re.IGNORECASE)),
+    ("json", re.compile(r"\bjson\b", re.IGNORECASE)),
+    ("md", re.compile(r"\bmarkdown\b|\.md\b", re.IGNORECASE)),
+    ("txt", re.compile(r"\.txt\b|ficheiro de texto", re.IGNORECASE)),
+    ("py", re.compile(r"\bpython\b|\.py\b|\b(script|programa)\b", re.IGNORECASE)),
+]
+PARADAS = {"quero", "criar", "cria", "faz", "fazer", "gera", "gerar", "para", "como", "esta", "este", "isso", "ficheiro", "excel", "folha", "calculo", "word",
+           "documento", "preciso", "podes", "gostava", "uma", "umas", "pode", "tenha", "seja", "mais", "muito", "ficheiros", "planilha", "docx", "xlsx"}
+GERAR_FMT = {
+    "xlsx": ("Devolve APENAS um JSON valido (sem markdown nem explicacoes) com esta forma: "
+             "{\"folhas\":[{\"nome\":\"Folha1\",\"linhas\":[[\"Cabecalho A\",\"Cabecalho B\"],[1,2]]}]}. A primeira linha de cada folha sao os cabecalhos. "
+             "Numeros como numeros JSON. Usa formulas do Excel em texto a comecar por '=' (ex.: \"=SUM(B2:B10)\", \"=B2*C2\") sempre que fizer sentido calcular. "
+             "O resultado sera um ficheiro .xlsx real. NAO faças HTML nem codigo."),
+    "docx": ("Devolve APENAS o texto do documento Word, sem explicacoes: '# ' para titulos, '## ' para subtitulos, '- ' para listas, '1. ' para listas numeradas, "
+             "e paragrafos normais. O resultado sera um ficheiro .docx real. NAO faças HTML."),
+    "csv": "Devolve APENAS o conteudo CSV (primeira linha com cabecalhos, separador virgula), sem markdown nem explicacoes. NAO faças HTML.",
+}
+
+
+def _formato(txt: str) -> str:
+    """Formato pedido pelo utilizador (xlsx, docx, csv, py...); html por omissao (jogos, paginas, aplicacoes)."""
+    for ext, rx in FORMATOS:
+        if rx.search(txt or ""):
+            return ext
+    return "html"
+
+
 GERAR = (
     "Escreve APENAS o ficheiro pedido, completo, do principio ao fim, sem explicacoes e sem texto antes ou depois. Se for uma pagina, "
     "faz um unico ficheiro HTML com CSS e JavaScript. Nao abrevias nem deixas partes por fazer."
@@ -177,6 +207,9 @@ class Filter:
             fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")] if d.is_dir() else []
             if fs:
                 f = max(fs, key=lambda x: x.stat().st_mtime)
+                if f.suffix.lower() in (".xlsx", ".docx"):
+                    fonte = d / ("_fonte_" + f.name + ".txt")
+                    return f.name, (fonte.read_text(encoding="utf-8", errors="replace") if fonte.is_file() else "")
                 return f.name, f.read_text(encoding="utf-8", errors="replace")
         except Exception:
             pass
@@ -191,7 +224,7 @@ class Filter:
 
     ultimo_incompleto = False
 
-    async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "") -> str:
+    async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "", ext: str = "html") -> str:
         """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
         # Historico curto: o pedido original, o ultimo pedido e as respostas sem blocos de codigo (senao o contexto enche-se)
         us = [m for m in msgs if m.get("role") == "user"]
@@ -200,7 +233,13 @@ class Filter:
             escolhidas.append(us[0])
             if us[-1] is not us[0]:
                 escolhidas.append(us[-1])
-        sis = GERAR + (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")
+        if ext == "html":
+            sis = GERAR
+        elif ext in GERAR_FMT:
+            sis = "Escreve o ficheiro pedido, completo, sem explicacoes. " + GERAR_FMT[ext] + " Nao abrevias nem deixas partes por fazer."
+        else:
+            sis = f"Escreve APENAS o conteudo completo do ficheiro .{ext} pedido, sem explicacoes, sem markdown e sem texto antes ou depois. Nao abrevias nem deixas partes por fazer."
+        sis += (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")
         if base:
             sis += ("\n\nFICHEIRO ATUAL. O utilizador pede uma alteracao, correcao ou continuacao deste ficheiro. Devolve o ficheiro INTEIRO ja alterado "
                     "(nao so a parte nova; se o ficheiro atual estiver cortado, completa-o):\n" + base[:60000])
@@ -327,11 +366,19 @@ class Filter:
                     and modelo0 and not modelo0.startswith(("IA Local", "ia_local"))):
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": "A gerar o ficheiro completo (pode demorar alguns minutos)...", "done": False}})
-                codigo = await self._gerar(modelo0, msgs0, anexos, base)
-                if codigo.count("\n") + 1 >= 8:
+                # Formato: o do ficheiro que ja existe na conversa; senao o que o utilizador pediu (Excel, Word, CSV, Python...); senao HTML
+                ext_pedido = (Path(nome_base).suffix.lstrip(".").lower() if nome_base else "") or _formato(txt0)
+                if ext_pedido == "html" and not nome_base:
+                    ext_pedido = _formato(" ".join(_texto(mm) for mm in msgs0 if mm.get("role") == "user"))
+                codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
+                if codigo.count("\n") + 1 >= (2 if ext_pedido in ("xlsx", "csv", "json") else 8):
                     m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE)
-                    base_nome = re.sub(r"[^a-z0-9]+", "-", (m.group(1) if m else "ficheiro").lower()).strip("-") or "ficheiro"
-                    ext = "html" if re.search(r"<html|<!doctype", codigo[:400], re.IGNORECASE) else "txt"
+                    if m:
+                        base_nome = re.sub(r"[^a-z0-9]+", "-", m.group(1).lower()).strip("-") or "ficheiro"
+                    else:
+                        pal = [w for w in re.findall(r"[a-zà-ú0-9]+", txt0.lower()) if len(w) > 3 and w not in PARADAS]
+                        base_nome = "-".join(pal[:3]) or "ficheiro"
+                    ext = ext_pedido
                     nome = nome_base or f"{base_nome}.{ext}"
                     async with httpx.AsyncClient(timeout=30) as c:
                         r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat0}", json={"nome": nome, "conteudo": codigo},

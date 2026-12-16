@@ -170,6 +170,7 @@ foreach ($k in $servicos.Keys) {
             <Button x:Name="registos" Content="Pasta de registos" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
             <Button x:Name="diag" Content="Diagnóstico" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
             <Button x:Name="monitor" Content="Monitor IA Local" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
+            <Button x:Name="ficheirosGerados" Content="Ficheiros gerados pela IA" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
           </UniformGrid>
           <TextBlock x:Name="msg" Text="" FontSize="12" Foreground="{StaticResource Acc}" Margin="4,6,0,0" TextWrapping="Wrap"/>
         </StackPanel>
@@ -333,6 +334,10 @@ foreach ($k in $servicos.Keys) {
 (E 'desligarTudo').Add_Click({
   $r = [Windows.MessageBox]::Show('Desligar o chat, as imagens, os conectores e o acesso de fora?', 'IA Local', 'YesNo', 'Question')
   if ($r -eq 'Yes') { foreach ($k in @('funnel', 'openwebui', 'comfyui', 'conectores', 'ollama')) { Desligar $k }; Parar-Porta 8081; Mensagem 'Tudo desligado.'; Atualizar }
+})
+(E 'ficheirosGerados').Add_Click({
+  try { $tk = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token; Start-Process "http://localhost:8765/estado/aba-ficheiros?k=$tk" }
+  catch { Mensagem 'Nao consegui abrir os ficheiros: corre Reparar IA Local.' }
 })
 (E 'monitor').Add_Click({
   try { $tk = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token; Start-Process "http://localhost:8765/estado/monitor?k=$tk" }

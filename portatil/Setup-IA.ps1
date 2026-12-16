@@ -1034,7 +1034,7 @@ if ($SemConectores) {
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
-  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil numpy faster-whisper | Out-Host
+  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil numpy faster-whisper openpyxl python-docx | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
 
   # Voz natural em portugues de Portugal (Piper)
@@ -1171,6 +1171,7 @@ New-Item -ItemType Directory -Force $pastaAtalhos | Out-Null
 try {
   $tokM = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token
   if ($tokM) { [IO.File]::WriteAllText((Join-Path $pastaAtalhos 'Monitor IA Local.url'), "[InternetShortcut]`r`nURL=http://localhost:8765/estado/monitor?k=$tokM`r`n", (New-Object Text.UTF8Encoding($false))) }
+  if ($tokM) { [IO.File]::WriteAllText((Join-Path $pastaAtalhos 'Ficheiros gerados pela IA.url'), "[InternetShortcut]`r`nURL=http://localhost:8765/estado/aba-ficheiros?k=$tokM`r`n", (New-Object Text.UTF8Encoding($false))) }
 } catch { }
 foreach ($n in 'IA Local.lnk','Painel IA Local.lnk','Configurar conectores.lnk','Diagnostico IA Local.lnk','Reparar IA Local.lnk','IA Local - dados.txt','Ligar telemovel.png') {
   Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) $n) -Force -ErrorAction SilentlyContinue

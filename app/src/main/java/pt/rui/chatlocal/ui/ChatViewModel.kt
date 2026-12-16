@@ -1261,6 +1261,11 @@ class ChatViewModel(private val app: Application) {
         return "$base/estado/monitor?k=${java.net.URLEncoder.encode(key, "UTF-8")}"
     }
 
+    suspend fun laptopFilesTabUrl(): String? {
+        val (base, key) = laptopTarget() ?: return null
+        return "$base/estado/aba-ficheiros?k=${java.net.URLEncoder.encode(key, "UTF-8")}"
+    }
+
     /** Endereco para abrir o ficheiro no navegador (as paginas HTML correm isoladas). */
     suspend fun laptopFileUrl(folder: String, name: String, download: Boolean): String? {
         val (base, key) = laptopTarget() ?: return null
