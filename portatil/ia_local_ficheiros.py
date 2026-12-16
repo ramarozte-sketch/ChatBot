@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.0
+version: 3.1
 """
 import json
 import re
@@ -246,6 +246,10 @@ class Filter:
             body["files"] = [f for f in (body.get("files") or []) if not str(((f.get("file") or {}).get("meta") or {}).get("content_type") or f.get("type") or "").startswith("image")]
         else:
             body.setdefault("think", False)
+            # Contexto suficiente nos modelos Ollama (por omissao 4k-8k: "the prompt is longer than the context length" ao analisar projetos)
+            op = body.get("options") if isinstance(body.get("options"), dict) else {}
+            op.setdefault("num_ctx", 32768)
+            body["options"] = op
         try:
             msgs0 = body.get("messages") or []
             u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)

@@ -611,18 +611,23 @@ def pc_listar(pasta: str = "") -> str:
     if not p.is_dir():
         return "Nao e uma pasta."
     linhas = []
-    for f in sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))[:300]:
+    for f in sorted((x for x in p.iterdir() if x.name not in (".git", "node_modules", ".gradle", "build", "__pycache__")), key=lambda x: (not x.is_dir(), x.name.lower()))[:150]:
         linhas.append(("[pasta] " if f.is_dir() else "") + f.name + ("" if f.is_dir() else f"  ({f.stat().st_size} bytes)"))
     return f"{p}\n" + "\n".join(linhas)
 
 
 @mcp.tool(title="PC: ler ficheiro", annotations=READ)
-def pc_ler(caminho: str) -> str:
-    """Le um ficheiro de texto do portatil a partir do caminho completo (ate 200 KB)."""
+def pc_ler(caminho: str, inicio: int = 0) -> str:
+    """Le um ficheiro de texto do portatil a partir do caminho completo. Devolve no maximo ~24000 caracteres por chamada; se o ficheiro for maior, indica o valor de `inicio` para ler a seguir."""
     p = _safe(caminho)
-    if p.stat().st_size > 200_000:
-        return "Ficheiro demasiado grande (mais de 200 KB)."
-    return p.read_text(encoding="utf-8", errors="replace")
+    if p.stat().st_size > 2_000_000:
+        return "Ficheiro demasiado grande (mais de 2 MB)."
+    txt = p.read_text(encoding="utf-8", errors="replace")
+    inicio = max(0, int(inicio or 0))
+    parte = txt[inicio:inicio + 24000]
+    if inicio + 24000 < len(txt):
+        parte += f"\n\n[... cortado: {len(txt)} caracteres no total; para continuar chama pc_ler com inicio={inicio + 24000}]"
+    return parte
 
 
 @mcp.tool(title="PC: procurar texto", annotations=READ)
@@ -632,7 +637,7 @@ def pc_procurar(texto: str, pasta: str = "", extensoes: str = ".kt,.java,.js,.ts
     exts = {e.strip().lower() for e in extensoes.split(",") if e.strip()}
     res = []
     for f in base.rglob("*"):
-        if len(res) >= 80:
+        if len(res) >= 40:
             break
         if not f.is_file() or f.suffix.lower() not in exts or any(x in f.parts for x in (".git", "build", "node_modules", ".gradle")):
             continue
@@ -640,7 +645,7 @@ def pc_procurar(texto: str, pasta: str = "", extensoes: str = ".kt,.java,.js,.ts
             for n, l in enumerate(f.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
                 if texto.lower() in l.lower():
                     res.append(f"{f}:{n}: {l.strip()[:160]}")
-                    if len(res) >= 80:
+                    if len(res) >= 40:
                         break
         except Exception:
             continue
