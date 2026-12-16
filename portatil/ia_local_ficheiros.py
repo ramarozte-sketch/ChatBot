@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.2
+version: 2.3
 """
 import json
 import re
@@ -26,6 +26,16 @@ EXT = {"html": "html", "htm": "html", "python": "py", "py": "py", "javascript": 
 CRIAR = re.compile(
     r"\b(cria|criar|faz|fazer|gera|gerar|escreve|escrever|d[aá]-?me|desenvolve|programa)\b.{0,60}\b(jogo|p[aá]gina|html|script|aplica[cç][aã]o|programa|calculadora|quiz|ficheiro|site|app|formul[aá]rio|painel)\b",
     re.IGNORECASE | re.DOTALL,
+)
+CAMINHO = re.compile(r"([A-Za-z]:[\\/]|~[\\/]|%USERPROFILE%|\\\\[A-Za-z0-9_.-]+\\)")
+MODIFICAR = re.compile(
+    r"\b(corrige|corrigir|altera|alterar|muda|mudar|adiciona|adicionar|acrescenta|acrescentar|melhora|melhorar|continua|continuar|completa|completar|"
+    r"refaz|refazer|atualiza|atualizar|remove|remover|tira|tirar|ajusta|ajustar|troca|trocar|n[aã]o (funciona|abre|corre)|com (um )?erro)\b",
+    re.IGNORECASE,
+)
+DICA_DISCO = (
+    "Tens ferramentas que acedem ao disco do portatil por caminho completo: pc_listar (listar pasta), pc_ler (ler ficheiro), "
+    "pc_escrever (gravar), pc_procurar. Usa o caminho exatamente como o utilizador o deu. Nao digas que nao tens acesso: usa a ferramenta."
 )
 GERAR = (
     "Escreve APENAS o ficheiro pedido, completo, do principio ao fim, sem explicacoes e sem texto antes ou depois. Se for uma pagina, "
@@ -113,7 +123,26 @@ class Filter:
                 continue
         return "\n\n".join(partes)[:40000]
 
-    async def _gerar(self, modelo: str, msgs: list, anexos: str = "") -> str:
+    def _base(self, chat: str, msgs: list) -> tuple[str, str]:
+        """Versao atual do ficheiro desta conversa (do disco ou do ultimo bloco de codigo, mesmo cortado): (nome, texto)."""
+        try:
+            d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat)
+            fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")] if d.is_dir() else []
+            if fs:
+                f = max(fs, key=lambda x: x.stat().st_mtime)
+                return f.name, f.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+        for m in reversed(msgs):
+            if m.get("role") == "assistant":
+                mm = re.findall(r"```[a-zA-Z0-9_+-]*[^\n]*\n(.*?)(?:```|$)", _texto(m), re.DOTALL)
+                if mm:
+                    c = max(mm, key=len)
+                    if c.count("\n") >= 15:
+                        return "", c
+        return "", ""
+
+    async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "") -> str:
         """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
         # Historico curto: o pedido original, o ultimo pedido e as respostas sem blocos de codigo (senao o contexto enche-se)
         us = [m for m in msgs if m.get("role") == "user"]
@@ -122,7 +151,12 @@ class Filter:
             escolhidas.append(us[0])
             if us[-1] is not us[0]:
                 escolhidas.append(us[-1])
-        conv = [{"role": "system", "content": GERAR + (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")}]
+        sis = GERAR + (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")
+        if base:
+            sis += ("\n\nFICHEIRO ATUAL. O utilizador pede uma alteracao, correcao ou continuacao deste ficheiro. Devolve o ficheiro INTEIRO ja alterado "
+                    "(nao so a parte nova; se o ficheiro atual estiver cortado, completa-o):\n" + base[:60000])
+            escolhidas = escolhidas[-1:]
+        conv = [{"role": "system", "content": sis}]
         for m in escolhidas:
             conv.append({"role": "user", "content": _texto(m)[:6000]})
         total = ""
@@ -154,16 +188,29 @@ class Filter:
             chat0, tok0, modelo0 = _chat_id(body), _token(), str(body.get("model") or "")
             tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
             anexos = self._anexos(body) if tem_anexos else ""
-            if (self.valves.guardar_codigo_longo and u0 and CRIAR.search(_texto(u0)) and chat0 and tok0 and (anexos or not tem_anexos)
+            txt0 = _texto(u0) if u0 else ""
+            if u0 and CAMINHO.search(txt0):
+                # Pedido com um caminho do disco: nada de gerar ficheiro em segundo plano; garante as ferramentas do portatil
+                ids = list(body.get("tool_ids") or [])
+                if self.valves.ferramenta_id not in ids:
+                    ids.append(self.valves.ferramenta_id)
+                body["tool_ids"] = ids
+                msgs0.insert(0, {"role": "system", "content": DICA_DISCO})
+                body["messages"] = msgs0
+                return body
+            nome_base, base = ("", "")
+            if u0 and chat0 and not CRIAR.search(txt0) and MODIFICAR.search(txt0):
+                nome_base, base = self._base(chat0, msgs0)
+            if (self.valves.guardar_codigo_longo and u0 and (CRIAR.search(txt0) or base) and chat0 and tok0 and (anexos or not tem_anexos)
                     and modelo0 and not modelo0.startswith(("IA Local", "ia_local"))):
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": "A gerar o ficheiro completo (pode demorar alguns minutos)...", "done": False}})
-                codigo = await self._gerar(modelo0, msgs0, anexos)
+                codigo = await self._gerar(modelo0, msgs0, anexos, base)
                 if codigo.count("\n") + 1 >= 8:
                     m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE)
-                    base = re.sub(r"[^a-z0-9]+", "-", (m.group(1) if m else "ficheiro").lower()).strip("-") or "ficheiro"
+                    base_nome = re.sub(r"[^a-z0-9]+", "-", (m.group(1) if m else "ficheiro").lower()).strip("-") or "ficheiro"
                     ext = "html" if re.search(r"<html|<!doctype", codigo[:400], re.IGNORECASE) else "txt"
-                    nome = f"{base}.{ext}"
+                    nome = nome_base or f"{base_nome}.{ext}"
                     async with httpx.AsyncClient(timeout=30) as c:
                         r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat0}", json={"nome": nome, "conteudo": codigo},
                                          headers={"Authorization": f"Bearer {tok0}"})

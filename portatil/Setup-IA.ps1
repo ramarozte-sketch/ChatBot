@@ -1192,6 +1192,9 @@ rem Anexos: embeddings pelo Ollama (o modelo predefinido descarrega-se da intern
 set RAG_EMBEDDING_ENGINE=ollama
 set RAG_EMBEDDING_MODEL=nomic-embed-text
 set RAG_OLLAMA_BASE_URL=http://127.0.0.1:11434
+rem Respostas longas (ficheiros inteiros): o tempo limite predefinido (5 min) cortava a geracao a meio
+set AIOHTTP_CLIENT_TIMEOUT=3600
+set AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=15
 "@
 if ($script:LlamaCfg) {
   # Qwen4 comprimido: servidor llama.cpp local (OpenAI-compativel) ligado ao Open WebUI

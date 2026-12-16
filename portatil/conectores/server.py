@@ -581,7 +581,21 @@ def _safe(caminho: str) -> Path:
     for r in _roots():
         if p == r or r in p.parents:
             return p
+    # Qualquer caminho completo dado pelo utilizador (ex.: D:\\Fotos\\a.txt) e aceite, salvo se "disco_todo" estiver a falso em config.json
+    if cfg().get("disco_todo", True) and Path(caminho).expanduser().is_absolute():
+        return p
     raise RuntimeError("Fora das pastas autorizadas: " + ", ".join(str(r) for r in _roots()))
+
+
+_ESCRITA_PROIBIDA = ("windows", "program files", "program files (x86)", "programdata")
+
+
+def _safe_escrita(caminho: str) -> Path:
+    p = _safe(caminho)
+    partes = [x.lower() for x in p.parts[1:3]]
+    if any(x in _ESCRITA_PROIBIDA for x in partes) and not any(r == p or r in p.parents for r in _roots()):
+        raise RuntimeError("Nao escrevo em pastas do sistema (Windows, Program Files).")
+    return p
 
 
 @mcp.tool(title="PC: pastas autorizadas", annotations=READ)
@@ -592,7 +606,7 @@ def pc_pastas() -> str:
 
 @mcp.tool(title="PC: listar pasta", annotations=READ)
 def pc_listar(pasta: str = "") -> str:
-    """Lista o conteudo de uma pasta do portatil (dentro das pastas autorizadas)."""
+    """Lista o conteudo de uma pasta do portatil. Aceita qualquer caminho completo (ex.: C:\\Users\\...\\Documentos ou D:\\)."""
     p = _safe(pasta) if pasta else _roots()[0]
     if not p.is_dir():
         return "Nao e uma pasta."
@@ -604,7 +618,7 @@ def pc_listar(pasta: str = "") -> str:
 
 @mcp.tool(title="PC: ler ficheiro", annotations=READ)
 def pc_ler(caminho: str) -> str:
-    """Le um ficheiro de texto do portatil (ate 200 KB)."""
+    """Le um ficheiro de texto do portatil a partir do caminho completo (ate 200 KB)."""
     p = _safe(caminho)
     if p.stat().st_size > 200_000:
         return "Ficheiro demasiado grande (mais de 200 KB)."
@@ -635,8 +649,8 @@ def pc_procurar(texto: str, pasta: str = "", extensoes: str = ".kt,.java,.js,.ts
 
 @mcp.tool(title="PC: escrever ficheiro", annotations=ACT)
 def pc_escrever(caminho: str, conteudo: str) -> str:
-    """Cria ou substitui um ficheiro de texto no portatil (guarda uma copia .bak do anterior)."""
-    p = _safe(caminho)
+    """Cria ou substitui um ficheiro de texto no portatil, em qualquer pasta (guarda uma copia .bak do anterior)."""
+    p = _safe_escrita(caminho)
     p.parent.mkdir(parents=True, exist_ok=True)
     if p.exists():
         p.with_suffix(p.suffix + ".bak").write_bytes(p.read_bytes())
