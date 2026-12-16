@@ -684,6 +684,21 @@ if ((Resp 'removerModelos' $false) -and -not $SemModeloGrande -and $okRapido -an
       if ($LASTEXITCODE -eq 0) { $libertado += $t.size; Ok "Modelo removido: $($t.name)" } else { Aviso "Nao consegui remover $($t.name)" }
     }
     if ($libertado -gt 0) { Ok ("Espaco libertado: {0:N1} GB" -f ($libertado / 1GB)) } else { Ok "Nao havia modelos a remover" }
+    # Qwen4 comprimido (llama.cpp): nao e do Ollama; se nao foi escolhido, para o servidor (porta 8081) e apaga a pasta com o modelo
+    $gsqEscolhido = (@($escolha.rapido, $escolha.grande) + @($escolha.extras)) -contains $script:GsqTag
+    $pastaGsq = Join-Path $HOME 'IA-Local-llamacpp'
+    if (-not $gsqEscolhido -and (Test-Path -LiteralPath $pastaGsq)) {
+      try {
+        foreach ($c in @(Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue)) {
+          $pr = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+          if ($pr -and $pr.ProcessName -match 'llama') { Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue }
+        }
+        Start-Sleep -Seconds 2
+        $tam = (Get-ChildItem -LiteralPath $pastaGsq -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum
+        Remove-Item -LiteralPath $pastaGsq -Recurse -Force -ErrorAction Stop
+        Ok ("Qwen4 comprimido (llama.cpp) removido: {0:N1} GB libertados" -f ($tam / 1GB))
+      } catch { Aviso "Nao consegui apagar a pasta do Qwen4 comprimido ($pastaGsq): $($_.Exception.Message)" }
+    }
   } catch { Aviso "Nao consegui limpar os modelos nao escolhidos: $($_.Exception.Message)" }
 }
 
