@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.4
+version: 3.5
 """
 import json
 import re
@@ -238,7 +238,8 @@ class Filter:
         if "qwen4-gsq" in modelo:
             r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
                              json={"model": "qwen4-gsq", "messages": conv, "max_tokens": 12000, "stream": False,
-                                   "chat_template_kwargs": {"enable_thinking": False}})
+                                   "chat_template_kwargs": {"enable_thinking": False},
+                                   "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0})
             j = r.json()["choices"][0]
             return j["message"].get("content") or "", j.get("finish_reason")
         r = await c.post("http://127.0.0.1:11434/api/chat",

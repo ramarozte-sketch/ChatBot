@@ -1255,6 +1255,8 @@ if ($script:LlamaCfg) {
   if ($ajuda -match '--reasoning-budget') { $a += @('--reasoning-budget', '512') }   # pensa pouco (max. 512 tokens) em vez de nada ou sem limite elseif ($ajuda -match '--reasoning ') { $a += @('--reasoning', 'off') }
   # Cache de especialistas na placa (llama.cpp recente): os mais usados ficam na VRAM em vez de irem sempre buscar a RAM (so acelera a geracao)
   if ($nMoe -ge 99 -and $ajuda -match '--moe-cache-mib') { $a += @('--moe-cache-mib', $(if ($vram -ge 10) { '4096' } else { '1536' })) }
+  # Amostragem recomendada pela Unsloth para o Qwen4 (sem isto o llama.cpp usa valores gerais e o modelo fica menos assertivo)
+  $a += @('--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0')
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
   $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
