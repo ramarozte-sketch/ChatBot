@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 2.7
+version: 2.8
 """
 import json
 import re
@@ -190,6 +190,12 @@ class Filter:
         # Ollama: nao ha limite possivel, por isso o raciocinio fica desligado (respostas diretas).
         if "qwen4-gsq" in str(body.get("model") or ""):
             body["messages"] = [{"role": "system", "content": LEVE}] + list(body.get("messages") or [])
+            # O Qwen4 (llama.cpp) nao le imagens ("image input is not supported"): tira-as do pedido em vez de falhar
+            for m in body["messages"]:
+                if isinstance(m.get("content"), list):
+                    m["content"] = [({"type": "text", "text": "[imagem omitida: este modelo nao ve imagens]"} if isinstance(p, dict) and p.get("type") == "image_url" else p)
+                                    for p in m["content"]]
+            body["files"] = [f for f in (body.get("files") or []) if not str(((f.get("file") or {}).get("meta") or {}).get("content_type") or f.get("type") or "").startswith("image")]
         else:
             body.setdefault("think", False)
         try:

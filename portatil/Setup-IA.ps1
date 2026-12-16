@@ -1622,6 +1622,32 @@ if (-not $owOk) {
       }
     }
 
+    # Todos os modelos: sem as ferramentas internas do Open WebUI (a "Habilidade lida", memorias, notas... gastavam tempo e tokens em cada pedido).
+    # Respeita as configuracoes que ja existam num modelo (so muda as ferramentas internas).
+    try {
+      $siTodos = @{ time = $false; memory = $false; chat = $false; notes = $false; knowledge = $false; channels = $false; web_search = $false; image_generation = $false; code_interpreter = $false; skills = $false; tasks = $false }
+      $todosM = @((Invoke-RestMethod 'http://127.0.0.1:8080/api/models' -Headers $h).data | Where-Object { $_.id -and $_.id -notmatch 'ia_local|IA Local' -and -not $_.pipe })
+      $nM = 0
+      foreach ($mo in $todosM) {
+        try {
+          $ex = $null
+          try { $ex = Invoke-RestMethod ('http://127.0.0.1:8080/api/v1/models/model?id=' + [uri]::EscapeDataString($mo.id)) -Headers $h } catch { }
+          if ($ex) {
+            $metaH = @{}; if ($ex.meta) { $ex.meta.PSObject.Properties | ForEach-Object { $metaH[$_.Name] = $_.Value } }
+            $capsH = @{}; if ($metaH.capabilities) { $metaH.capabilities.PSObject.Properties | ForEach-Object { $capsH[$_.Name] = $_.Value } }
+            $capsH.builtin_tools = $false; $metaH.capabilities = $capsH; $metaH.builtinTools = $siTodos
+            $corpoM = @{ id = $ex.id; base_model_id = $ex.base_model_id; name = $ex.name; params = $ex.params; meta = $metaH; is_active = $true } | ConvertTo-Json -Depth 8
+            Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/model/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoM)) | Out-Null
+          } else {
+            $corpoM = @{ id = $mo.id; base_model_id = $null; name = $mo.name; params = @{}; is_active = $true; meta = @{ builtinTools = $siTodos; capabilities = @{ builtin_tools = $false } } } | ConvertTo-Json -Depth 8
+            Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/create' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoM)) | Out-Null
+          }
+          $nM++
+        } catch { }
+      }
+      if ($nM -gt 0) { Ok "Ferramentas internas do Open WebUI desligadas em $nM modelos (so ficam os conectores)" }
+    } catch { Aviso "Nao consegui desligar as ferramentas internas nos modelos: $($_.Exception.Message)" }
+
     # Modelos "Imagem (ComfyUI)" e "Video (Wan 2.2)" no seletor do chat
     if (Test-Path $funcMedia) {
       try {
