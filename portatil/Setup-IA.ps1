@@ -1417,8 +1417,17 @@ if ($script:LlamaCfg) {
   if ($ajuda -match '--reasoning-budget') { $a += @('--reasoning-budget', '512') }   # pensa pouco (max. 512 tokens) em vez de nada ou sem limite elseif ($ajuda -match '--reasoning ') { $a += @('--reasoning', 'off') }
   # Cache de especialistas na placa (llama.cpp recente): os mais usados ficam na VRAM em vez de irem sempre buscar a RAM (so acelera a geracao)
   # Valores do afinador do llama.cpp para 8 GB (XDA: 3264 MiB a 32k); aqui o contexto e os lotes sao maiores, por isso um pouco menos
+  # Versao segura (sem as otimizacoes experimentais abaixo): usada se o servidor nao arrancar com elas
+  $aSeguro = @($a)
+  # Memoria do contexto em 8 bits (metade da VRAM, perda impercetivel): a VRAM libertada vai para a cache de especialistas
+  $kv8 = $false
+  if ($ajuda -match '--cache-type-k' -and $ajuda -match '--cache-type-v') {
+    if ($ajuda -match '--flash-attn[^\n]*(on|auto)') { $a += @('-fa', 'on') } elseif ($ajuda -match '--flash-attn') { $a += @('-fa') }
+    $a += @('-ctk', 'q8_0', '-ctv', 'q8_0')
+    $kv8 = $true
+  }
   if ($nMoe -ge 99 -and $ajuda -match '--moe-cache-mib') {
-    $a += @('--moe-cache-mib', $(if ($vram -ge 10) { '4096' } else { '2560' }))
+    $a += @('--moe-cache-mib', $(if ($vram -ge 10) { '4096' } elseif ($kv8) { '3072' } else { '2560' }))
     if ($ajuda -match '--moe-cache-cpu-share') { $a += @('--moe-cache-cpu-share', '0.9') }
     # Sem reajuste automatico da distribuicao (senao o llama.cpp pode desfazer o --n-cpu-moe e a cache)
     if ($ajuda -match '(?m)--fit[ ,=]') { $a += @('--fit', 'off') }
@@ -1432,9 +1441,24 @@ if ($script:LlamaCfg) {
     if ($ajuda -match '--lazy-mode') { $a += @('--lazy-mode', 'on') }
   }
   if ($ajuda -match 'draft-mtp') { $a += @('--spec-type', 'draft-mtp', '--spec-draft-n-max', '3') }
+  else {
+    # Descodificacao especulativa por n-gramas: ao corrigir um ficheiro o modelo reescreve linhas que ja existem; o llama.cpp
+    # adivinha-as a partir do texto anterior e confirma varias de uma vez (so usa um tipo que a ajuda desta versao liste)
+    $mt = [regex]::Match($ajuda, '--spec-type[^\n]*?(ngram[\w-]*)')
+    if ($mt.Success) { $a += @('--spec-type', $mt.Groups[1].Value) }
+  }
   $launcherLlama = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherLlama`"`r`n"
   $script:LlamaLauncher = $launcherLlama
+  # Lancador de reserva sem as otimizacoes novas (memoria de 8 bits, n-gramas): se o servidor nao arrancar, passa a usar-se este
+  $aSeguro += @('--temp', '1.0', '--top-p', '0.95', '--top-k', '20', '--min-p', '0.0')
+  if ($nMoe -ge 99 -and $ajuda -match '--moe-cache-mib') { $aSeguro += @('--moe-cache-mib', $(if ($vram -ge 10) { '4096' } else { '2560' })); if ($ajuda -match '(?m)--fit[ ,=]') { $aSeguro += @('--fit', 'off') } }
+  if ($lc.q4) { $aSeguro += @('-ot', 'per_layer_token_embd=CPU') }
+  # (gerado com o mesmo id, para usar o mesmo registo e a mesma verificacao da porta; depois guarda-se a parte e repoe-se o principal)
+  $tmpSeg = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($aSeguro -join ' '))
+  $script:LlamaLauncherSeguro = Join-Path $webDir 'Iniciar-qwen4-llamacpp-seguro.cmd'
+  Move-Item -LiteralPath $tmpSeg -Destination $script:LlamaLauncherSeguro -Force
+  $script:LlamaLauncher = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
 }
 if ($okImagens) {
   $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' '"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188'
@@ -1797,7 +1821,17 @@ if (-not $owOk) {
       if (-not $prontoL) {
         Write-Host "  A arrancar o Qwen4 comprimido (pode demorar 1-4 minutos a carregar)..."
         Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
-        for ($i = 0; $i -lt 50 -and -not $prontoL; $i++) { Start-Sleep 5; try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { } }
+        for ($i = 0; $i -lt 50 -and -not $prontoL; $i++) {
+          Start-Sleep 5
+          try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { }
+          # O servidor fechou-se (ex.: falta de memoria na placa com as otimizacoes novas): passa ao lancador seguro
+          if (-not $prontoL -and $i -ge 6 -and $script:LlamaLauncherSeguro -and -not (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)) {
+            Aviso "O Qwen4 nao arrancou com as otimizacoes novas; a usar a configuracao anterior (segura)."
+            Copy-Item -LiteralPath $script:LlamaLauncherSeguro -Destination $script:LlamaLauncher -Force
+            $script:LlamaLauncherSeguro = $null
+            Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
+          }
+        }
       }
       if ($prontoL) {
         Ok 'Qwen4 comprimido a responder na porta 8081'
