@@ -1,4 +1,4 @@
-#Requires -Version 5.1
+﻿#Requires -Version 5.1
 <#
   Setup-IA.ps1 - IA local completa no portatil (Lenovo Legion 5i, RTX 5070 8 GB, 32 GB RAM)
 
@@ -1939,8 +1939,12 @@ if (-not $owOk) {
           $faixa = @{ id = 'ia-local-ficheiros'; type = 'info'; title = ''; dismissible = $false; timestamp = [int][double]::Parse((Get-Date -UFormat %s))
                       content = "Ficheiros gerados pela IA: [abrir a seccao Ficheiros](http://localhost:8765/estado/aba-ficheiros?k=$tokB) (no portatil; tem o botao Abrir pasta)" }
           $outras = @()
-          try { $outras = @(Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/banners' -Headers $h | Where-Object { $_.id -ne 'ia-local-ficheiros' }) } catch { }
-          $corpoB = @{ banners = @($outras) + @($faixa) } | ConvertTo-Json -Depth 5
+          # (o PowerShell 5 devolve uma lista vazia como um objeto: desenrola-se e ficam so faixas verdadeiras)
+          try { $outras = @(Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/banners' -Headers $h | ForEach-Object { $_ } | Where-Object { $_ -and $_.id -and $_.id -ne 'ia-local-ficheiros' }) } catch { }
+          $faixas = New-Object System.Collections.ArrayList
+          foreach ($o in $outras) { [void]$faixas.Add($o) }
+          [void]$faixas.Add($faixa)
+          $corpoB = ConvertTo-Json -Depth 5 -InputObject @{ banners = $faixas.ToArray() }
           Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/banners' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoB)) | Out-Null
           Ok "Chat web: faixa 'Ficheiros gerados pela IA' no topo, com ligacao para a seccao Ficheiros"
         }
@@ -2084,10 +2088,19 @@ $qrPy = Join-Path $env:TEMP 'gerar_qr.py'
 Escrever-Utf8 $qrPy "import qrcode, sys`nimg = qrcode.make(open(sys.argv[1], encoding='utf-8').read(), box_size=10, border=3)`nimg.save(sys.argv[2])`n"
 $qrTmp = Join-Path $env:TEMP 'qr.txt'
 Escrever-Utf8 $qrTmp $qrTexto
-& $pyQr $qrPy $qrTmp $qrPng
+# Gera num ficheiro temporario e so depois substitui (o QR antigo pode estar aberto num visualizador)
+$qrJaExistia = Test-Path $qrPng
+$qrNovo = Join-Path $env:TEMP 'ia-local-qr.png'
+Remove-Item $qrNovo -Force -ErrorAction SilentlyContinue
+& $pyQr $qrPy $qrTmp $qrNovo 2>$null
+if (Test-Path $qrNovo) {
+  try { Copy-Item $qrNovo $qrPng -Force -ErrorAction Stop } catch { if (-not $qrJaExistia) { $qrPng = $qrNovo } }
+  Remove-Item $qrNovo -Force -ErrorAction SilentlyContinue
+}
 if (Test-Path $qrPng) {
   Ok "Codigo QR guardado na pasta 'IA Local' do ambiente de trabalho: 'Ligar telemovel.png'"
-  Start-Process $qrPng
+  # So abre o QR na primeira instalacao (nas seguintes nao aparece nenhuma janela)
+  if (-not $qrJaExistia) { Start-Process $qrPng }
 } else { Aviso "Nao consegui gerar o QR. Os teus dados estao no atalho 'Mostrar dados' da pasta 'IA Local' do ambiente de trabalho." }
 Remove-Item $qrTmp -ErrorAction SilentlyContinue
 
