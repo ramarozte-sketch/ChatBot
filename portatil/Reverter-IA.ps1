@@ -85,6 +85,7 @@ foreach ($n in 'IA Local.lnk', 'Painel IA Local.lnk', 'Configurar conectores.lnk
 }
 if (-not $s.arranqueExistia) { Remove-Item -LiteralPath (Join-Path ([Environment]::GetFolderPath('Startup')) 'IA Local (arranque).lnk') -Force -ErrorAction SilentlyContinue }
 if (-not $s.tarefaExistia) { Unregister-ScheduledTask -TaskName 'IA Local - copia semanal' -Confirm:$false -ErrorAction SilentlyContinue }
+if (-not $s.arranqueExistia) { Unregister-ScheduledTask -TaskName 'IA Local (ao ligar o PC)' -Confirm:$false -ErrorAction SilentlyContinue; Remove-Item (Join-Path $HOME 'IA-Local-tarefa.txt') -Force -ErrorAction SilentlyContinue }
 if (-not $s.copiasExistia) { Apagar-Pasta (Join-Path ([Environment]::GetFolderPath('MyDocuments')) 'IA-Local-copias') }
 Ok "Atalhos e tarefas removidos"
 if (-not $s.firewallExistia -and (Get-NetFirewallRule -DisplayName 'IA Local*' -ErrorAction SilentlyContinue)) {

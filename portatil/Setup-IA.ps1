@@ -1490,6 +1490,44 @@ wscript //B "%USERPROFILE%\open-webui\Oculto.vbs" "$launcherWeb"
 Escrever-Utf8 $launcher $cmd
 Escrever-Utf8 $oculto 'CreateObject("WScript.Shell").Run """" & WScript.Arguments(0) & """", 0, False'
 Ok "Lancador criado (registos em $regDir)"
+# Arranque sem sessao: a tarefa "IA Local (ao ligar o PC)" corre isto ao ligar o Windows (antes de alguem entrar na conta,
+# por exemplo depois de uma atualizacao que reiniciou o portatil) e a cada 2 minutos. Com a bandeja a correr nao faz nada.
+$arrPs1 = Join-Path $webDir 'Arranque-IA.ps1'
+$arrTxt = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$web = Join-Path $HOME 'open-webui'
+$reg = Join-Path $HOME 'IA-Local-registos'
+New-Item -ItemType Directory -Force $reg | Out-Null
+$log = Join-Path $reg 'arranque.log'
+function L($t) { try { $f = Get-Item $log; if ($f.Length -gt 1000000) { Move-Item $log "$log.antigo" -Force } } catch { }; Add-Content $log ('[' + (Get-Date -Format s) + '] ' + $t) }
+function Escuta($p) { $c = New-Object Net.Sockets.TcpClient; try { $i = $c.BeginConnect('127.0.0.1', $p, $null, $null); return ($i.AsyncWaitHandle.WaitOne(800) -and $c.Connected) } catch { return $false } finally { $c.Close() } }
+$procs = @(Get-CimInstance Win32_Process)
+# A bandeja (conta aberta) ja vigia e religa os servicos
+if ($procs | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -like '*Bandeja-IA.ps1*' }) { return }
+# Instalacao ou atualizacao em curso: nao mexe
+$lock = Join-Path $HOME 'IA-Local-instalacao.lock'
+if (Test-Path $lock) { try { if (Get-Process -Id ([int]((Get-Content $lock -Raw).Trim())) -ErrorAction Stop) { return } } catch { } }
+$desl = @(); $fd = Join-Path $HOME 'IA-Local-desligado.txt'; if (Test-Path $fd) { $desl = @(Get-Content $fd) }
+$lad = $env:LOCALAPPDATA; if (-not $lad) { $lad = Join-Path $HOME 'AppData\Local' }
+# Variaveis da conta (pasta dos modelos, contexto...) tambem antes de alguem entrar na conta
+foreach ($v in 'OLLAMA_MODELS', 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_FLASH_ATTENTION', 'OLLAMA_KV_CACHE_TYPE', 'OLLAMA_KEEP_ALIVE', 'OLLAMA_HOST', 'OLLAMA_NUM_PARALLEL', 'OLLAMA_MAX_LOADED_MODELS') {
+  $x = [Environment]::GetEnvironmentVariable($v, 'User'); if ($x) { Set-Item "env:$v" $x }
+}
+if (-not (Escuta 11434) -and ($desl -notcontains 'ollama')) {
+  $o = Join-Path $lad 'Programs\Ollama\ollama.exe'
+  if (Test-Path $o) { Start-Process $o -ArgumentList 'serve' -WindowStyle Hidden; L 'Ollama ligado (sem sessao aberta)' }
+}
+$lista = [ordered]@{ 'qwen4-llamacpp' = 8081; 'openwebui' = 8080; 'comfyui' = 8188; 'conectores' = 8765 }
+foreach ($k in $lista.Keys) {
+  if ($desl -contains $k) { continue }
+  $cmd = Join-Path $web "Iniciar-$k.cmd"
+  if (-not (Test-Path $cmd) -or (Escuta $lista[$k])) { continue }
+  if ($procs | Where-Object { $_.Name -eq 'cmd.exe' -and $_.CommandLine -like "*Iniciar-$k.cmd*" }) { continue }
+  Start-Process cmd.exe -ArgumentList '/c', ('"' + $cmd + '"') -WindowStyle Hidden
+  L "$k ligado (sem sessao aberta)"
+}
+'@
+Escrever-Utf8 $arrPs1 $arrTxt
 
 # Diagnostico: junta registos e estado do sistema num zip para analisar problemas
 $diag = Join-Path $webDir 'Diagnostico-IA.ps1'
@@ -1705,6 +1743,38 @@ try {
   powercfg /setactive SCHEME_CURRENT 2>$null | Out-Null
   if ((powercfg /a 2>$null) -join "`n" -match 'S0 Low Power Idle') { Ok "Rede ligada durante o sono (espera moderna): o telemovel consegue acordar o portatil na rede de casa" }
 } catch { }
+# A IA arranca ao ligar o Windows, mesmo sem ninguem entrar na conta (ex.: reinicio de uma atualizacao durante a noite).
+# Antes so arrancava ao entrar na conta: o portatil ficava ligado mas o telemovel recebia "ligacao recusada".
+$tarefaNome = 'IA Local (ao ligar o PC)'
+$tarefaMarca = Join-Path $HOME 'IA-Local-tarefa.txt'
+if ($SemArranqueAutomatico) {
+  if (Get-ScheduledTask -TaskName $tarefaNome -ErrorAction SilentlyContinue) { Executar-Admin "Unregister-ScheduledTask -TaskName '$tarefaNome' -Confirm:`$false" | Out-Null }
+  Remove-Item $tarefaMarca -Force -ErrorAction SilentlyContinue
+} else {
+  $utilizador = [Security.Principal.WindowsIdentity]::GetCurrent().Name -replace "'", "''"
+  $arrEsc = $arrPs1 -replace "'", "''"
+  $tsExe = (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe') -replace "'", "''"
+  $tarefaScript = @"
+`$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$arrEsc"'
+`$t1 = New-ScheduledTaskTrigger -AtStartup
+`$t2 = New-ScheduledTaskTrigger -Once -At (Get-Date).Date -RepetitionInterval (New-TimeSpan -Minutes 2) -RepetitionDuration (New-TimeSpan -Days 3650)
+`$p = New-ScheduledTaskPrincipal -UserId '$utilizador' -LogonType S4U -RunLevel Limited
+`$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
+Register-ScheduledTask -TaskName '$tarefaNome' -Action `$a -Trigger `$t1,`$t2 -Principal `$p -Settings `$s -Force | Out-Null
+if (Test-Path '$tsExe') { & '$tsExe' set --unattended=true 2>`$null | Out-Null }
+if (-not (Get-ScheduledTask -TaskName '$tarefaNome' -ErrorAction SilentlyContinue)) { exit 1 }
+"@
+  $tarefaHash = [BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($tarefaScript))) -replace '-', ''
+  $marcaT = if (Test-Path $tarefaMarca) { ([IO.File]::ReadAllText($tarefaMarca)).Trim() } else { '' }
+  if ($marcaT -eq $tarefaHash) {
+    Ok "A IA arranca ao ligar o portatil, mesmo antes de entrares na conta (ja configurado)"
+  } elseif (Executar-Admin $tarefaScript) {
+    Escrever-Utf8 $tarefaMarca $tarefaHash
+    Ok "A IA passa a arrancar ao ligar o portatil, mesmo antes de entrares na conta (e volta a ligar-se se parar)"
+  } else {
+    Aviso "Nao foi possivel criar a tarefa de arranque (permissao recusada?). Depois de um reinicio tens de entrar na conta do Windows."
+  }
+}
 if ($tampaFechada) {
   powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0 | Out-Null
   powercfg /setactive SCHEME_CURRENT | Out-Null
@@ -2082,6 +2152,14 @@ function TsRapido([string[]]$argumentos, [int]$segundos = 25) {
   if (Wait-Job $j -Timeout $segundos) { $r = [string](Receive-Job $j) } else { Stop-Job $j -ErrorAction SilentlyContinue }
   Remove-Job $j -Force -ErrorAction SilentlyContinue | Out-Null
   return $r
+}
+
+# Tailscale ligado mesmo sem ninguem na conta do Windows (por omissao desliga-se ate alguem entrar): "Fora" responde depois de um reinicio
+if ($tsIp) {
+  TsRapido @('set', '--unattended=true') | Out-Null
+  $prefs = TsRapido @('debug', 'prefs')
+  if ($prefs -match '"ForceDaemon"\s*:\s*true') { Ok "Tailscale ligado mesmo sem entrares na conta do Windows" }
+  else { Aviso "Nao consegui por o Tailscale a funcionar sem sessao aberta. No icone do Tailscale: Preferences > Run unattended." }
 }
 
 $publico = ''

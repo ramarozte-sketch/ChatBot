@@ -25,6 +25,8 @@ foreach ($n in 'IA Local.lnk', 'Painel IA Local.lnk', 'Configurar conectores.lnk
 Remove-Item (Join-Path $desk 'IA Local') -Recurse -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $arr 'IA Local (arranque).lnk') -Force -ErrorAction SilentlyContinue
 Unregister-ScheduledTask -TaskName 'IA Local - copia semanal' -Confirm:$false -ErrorAction SilentlyContinue
+Unregister-ScheduledTask -TaskName 'IA Local (ao ligar o PC)' -Confirm:$false -ErrorAction SilentlyContinue
+Remove-Item (Join-Path $HOME 'IA-Local-tarefa.txt') -Force -ErrorAction SilentlyContinue
 
 # 4. Regras de firewall (precisa de administrador; se nao tiver, fica para a proxima vez)
 Get-NetFirewallRule -DisplayName 'IA Local*' -ErrorAction SilentlyContinue | Remove-NetFirewallRule -ErrorAction SilentlyContinue

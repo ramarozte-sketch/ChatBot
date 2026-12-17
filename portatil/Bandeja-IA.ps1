@@ -23,6 +23,9 @@ $servicos = [ordered]@{
   comfyui    = @{ nome = 'Imagens (ComfyUI)';         letra = 'I'; porta = 8188;  cmd = (Join-Path $webDir 'Iniciar-comfyui.cmd') }
   conectores = @{ nome = 'Conectores e voz';          letra = 'V'; porta = 8765;  cmd = (Join-Path $webDir 'Iniciar-conectores.cmd') }
 }
+# Qwen4 comprimido (llama.cpp): antes so arrancava com o atalho "IA Local"; depois de reiniciar o Windows ficava parado
+$cmdLlama = Join-Path $webDir 'Iniciar-qwen4-llamacpp.cmd'
+if (Test-Path $cmdLlama) { $servicos['qwen4-llamacpp'] = @{ nome = 'Qwen4 rápido (llama.cpp)'; letra = 'Q'; porta = 8081; cmd = $cmdLlama } }
 
 function Escuta($porta) {
   $c = New-Object Net.Sockets.TcpClient
@@ -225,6 +228,21 @@ function Promover-Icones {
     }
   } catch { }
 }
+
+# Servicos ligados antes de entrares na conta (tarefa "IA Local (ao ligar o PC)") correm fora do ambiente de trabalho.
+# Os conectores abrem pastas e programas no ecra: passam para esta sessao. Os outros ficam como estao.
+try {
+  $minhaSessao = (Get-Process -Id $PID).SessionId
+  $con = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($con) {
+    $pc = Get-Process -Id $con.OwningProcess -ErrorAction SilentlyContinue
+    if ($pc -and $pc.SessionId -ne $minhaSessao) {
+      Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Iniciar-conectores.cmd*' -and $_.SessionId -ne $minhaSessao } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+      Stop-Process -Id $pc.Id -Force -ErrorAction SilentlyContinue
+      for ($i = 0; $i -lt 10 -and (Escuta 8765); $i++) { Start-Sleep -Milliseconds 500 }
+    }
+  }
+} catch { }
 
 # Arranque: liga o que estiver parado (sem duplicar)
 foreach ($k in $servicos.Keys) { Ligar $k }

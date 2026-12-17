@@ -246,11 +246,39 @@ class ChatViewModel(private val app: Application) {
 
     private var lastScan = 0L
 
-    private fun shortError(e: Exception): String = when {
-        e is java.net.SocketTimeoutException || e.message.orEmpty().contains("after", true) -> "sem resposta"
-        e is ConnectException -> "ligação recusada"
-        e is UnknownHostException -> "endereço desconhecido"
-        else -> e.message ?: e.toString()
+    /** Texto do erro com as causas (o Android poe ECONNREFUSED / EHOSTUNREACH na causa, nao na mensagem). */
+    private fun errorChain(e: Throwable): String {
+        val sb = StringBuilder()
+        var c: Throwable? = e
+        var n = 0
+        while (c != null && n < 6) { sb.append(c.javaClass.simpleName).append(' ').append(c.message.orEmpty()).append(" | "); c = c.cause; n++ }
+        e.suppressed.forEach { sb.append(it.message.orEmpty()).append(" | ") }
+        return sb.toString()
+    }
+
+    private fun shortError(e: Exception): String {
+        val t = errorChain(e)
+        return when {
+            // O portatil respondeu "nao ha nada nesta porta": esta ligado, mas a IA Local nao esta a correr
+            t.contains("ECONNREFUSED") || t.contains("Connection refused", true) -> "o portátil está ligado, mas a IA Local está parada"
+            // Ninguem responde a esse endereco na rede: a dormir, desligado ou noutra rede
+            t.contains("EHOSTUNREACH") || t.contains("No route to host", true) || t.contains("NoRouteToHost") || t.contains("ENETUNREACH") -> "não encontrado na rede (a dormir ou desligado)"
+            e is java.net.SocketTimeoutException || t.contains("timeout", true) || t.contains("after", true) -> "sem resposta"
+            e is ConnectException -> "ligação recusada"
+            e is UnknownHostException -> "endereço desconhecido"
+            else -> e.message ?: e.toString()
+        }
+    }
+
+    /** Estado do portatil na rede de casa, sem HTTP: 1 = ligado mas IA parada, 2 = a IA responde, 0 = nao encontrado. */
+    private suspend fun probeHome(host: String): Int = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        try {
+            java.net.Socket().use { it.connect(java.net.InetSocketAddress(host, 8080), 1500) }
+            2
+        } catch (e: Exception) {
+            val t = errorChain(e)
+            if (t.contains("ECONNREFUSED") || t.contains("Connection refused", true)) 1 else 0
+        }
     }
 
     fun refreshModels() {
@@ -1345,14 +1373,27 @@ class ChatViewModel(private val app: Application) {
         val diretos = listOf(ipCasa).filter { Regex("^(10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.)").containsMatchIn(it) }
         // A direcao da rede (ex.: 192.168.1.255) calcula-se a partir do IP se o QR nao a trouxe
         val bc = s.laptopBroadcast.ifBlank { diretos.firstOrNull()?.substringBeforeLast('.')?.plus(".255").orEmpty() }
+        // O portatil ja esta acordado mas a IA esta parada (ex.: o Windows reiniciou): nao adianta acordar, espera que a IA arranque
+        val casa = diretos.firstOrNull()
+        if (casa != null && probeHome(casa) == 1) {
+            _ui.update { it.copy(status = "O portátil está ligado; a IA Local está a arrancar…") }
+            try {
+                for (i in 0 until 36) {   // ate 3 minutos (a tarefa do instalador religa a IA a cada 2 minutos)
+                    kotlinx.coroutines.delay(5_000)
+                    if (probeHome(casa) == 2) return "A IA Local já está a responder."
+                }
+            } finally { _ui.update { it.copy(status = null) } }
+            return "O portátil está ligado, mas a IA Local não arrancou em 3 minutos. Se o Windows reiniciou e o instalador ainda não foi atualizado, entra na conta do Windows ou abre \"IA Local\" no portátil."
+        }
         WakeOnLan.send(macs, bc, diretos)
-        // Confirma se acordou (ate 60 s) e volta a enviar o sinal a meio
-        for (i in 0 until 12) {
+        // Confirma se acordou (ate 90 s) e volta a enviar o sinal a meio
+        for (i in 0 until 18) {
             kotlinx.coroutines.delay(5_000)
             if (laptopStatus().isSuccess) return "O portátil acordou e está a responder."
-            if (i == 3 || i == 7) runCatching { WakeOnLan.send(macs, bc, diretos) }
+            if (casa != null && probeHome(casa) >= 1) return "O portátil acordou; a IA Local está a ficar pronta."
+            if (i == 3 || i == 7 || i == 12) runCatching { WakeOnLan.send(macs, bc, diretos) }
         }
-        return "Enviei o sinal, mas o portátil não respondeu em 60 segundos. Só funciona com o telemóvel no Wi-Fi de casa (fora de casa o sinal não chega). Se o portátil estava hibernado, desligado ou sem bateria, tens de carregar no botão."
+        return "Enviei o sinal, mas o portátil não respondeu em 90 segundos. Só funciona com o telemóvel no Wi-Fi de casa (fora de casa o sinal não chega). Se o portátil estava hibernado, desligado ou sem bateria, tens de carregar no botão."
     }
 
     // ---------------- Rotinas ----------------
