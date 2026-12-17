@@ -206,7 +206,7 @@ async def _mostrar_ficheiros(emitter, chat: str) -> None:
 # Verificacao automatica do codigo gerado (o modelo nao ve o browser nem a consola):
 # erros de sintaxe do JavaScript (node --check), botoes sem codigo, ids inexistentes, funcoes repetidas.
 def _node() -> str:
-    for c in (shutil.which("node"), str(Path.home() / "IA-Local-node" / "node.exe"), str(Path.home() / "IA-Local-node" / "node")):
+    for c in (str(Path.home() / "IA-Local-node" / "node.exe"), str(Path.home() / "IA-Local-node" / "node"), shutil.which("node")):
         if c and Path(c).is_file():
             return c
     return ""
