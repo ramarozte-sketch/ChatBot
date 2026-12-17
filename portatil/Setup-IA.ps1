@@ -1549,6 +1549,10 @@ $funcFich = Join-Path $webDir 'ia_local_ficheiros.py'
 $funcFichLocal = Join-Path $aqui 'ia_local_ficheiros.py'
 if (Descarregar "$repoRaw/ia_local_ficheiros.py" "$funcFich.novo") { Move-Item "$funcFich.novo" $funcFich -Force }
 elseif (Test-Path $funcFichLocal) { Remove-Item "$funcFich.novo" -ErrorAction SilentlyContinue; Copy-Item $funcFichLocal $funcFich -Force }
+$funcPasta = Join-Path $webDir 'ia_local_pasta.py'
+$funcPastaLocal = Join-Path $aqui 'ia_local_pasta.py'
+if (Descarregar "$repoRaw/ia_local_pasta.py" "$funcPasta.novo") { Move-Item "$funcPasta.novo" $funcPasta -Force }
+elseif (Test-Path $funcPastaLocal) { Remove-Item "$funcPasta.novo" -ErrorAction SilentlyContinue; Copy-Item $funcPastaLocal $funcPasta -Force }
 if (Descarregar "$repoRaw/ia_local_auto.py" "$funcAuto.novo") { Move-Item "$funcAuto.novo" $funcAuto -Force }
 elseif (Test-Path $funcAutoLocal) { Remove-Item "$funcAuto.novo" -ErrorAction SilentlyContinue; Copy-Item $funcAutoLocal $funcAuto -Force }
 try { Escrever-Utf8 (Join-Path $webDir 'auto-modelos.json') ((@{ rapido = $escolha.rapido; grande = $modeloPrincipal }) | ConvertTo-Json) } catch { }
@@ -1892,6 +1896,35 @@ if (-not $owOk) {
       } catch {
         Aviso "Nao consegui ativar o filtro de ficheiros no Open WebUI: $($_.Exception.Message)"
       }
+    }
+
+    # Botao "Ficheiros" em cada resposta do chat web (abre a pasta da conversa no Explorador) + faixa "Ficheiros" no topo
+    if (Test-Path $funcPasta) {
+      try {
+        $codigoP = [IO.File]::ReadAllText($funcPasta, [Text.Encoding]::UTF8)
+        $fbP = @{ id = 'ia_local_pasta'; name = 'Ficheiros'; content = $codigoP
+                  meta = @{ description = 'Abre a pasta dos ficheiros gerados nesta conversa' } } | ConvertTo-Json -Depth 5
+        $existeP = $true
+        try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_pasta' -Headers $h | Out-Null } catch { $existeP = $false }
+        $uP = if ($existeP) { 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_pasta/update' } else { 'http://127.0.0.1:8080/api/v1/functions/create' }
+        Invoke-RestMethod $uP -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($fbP)) | Out-Null
+        $fP = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_pasta' -Headers $h
+        if (-not $fP.is_active) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_pasta/toggle' -Method Post -Headers $h | Out-Null }
+        if (-not $fP.is_global) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_pasta/toggle/global' -Method Post -Headers $h | Out-Null }
+        Ok "Chat web: botao 'Ficheiros' em cada resposta (abre a pasta da conversa no Explorador)"
+      } catch { Aviso "Nao consegui ativar o botao Ficheiros no Open WebUI: $($_.Exception.Message)" }
+      try {
+        $tokB = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token
+        if ($tokB) {
+          $faixa = @{ id = 'ia-local-ficheiros'; type = 'info'; title = ''; dismissible = $false; timestamp = [int][double]::Parse((Get-Date -UFormat %s))
+                      content = "Ficheiros gerados pela IA: [abrir a seccao Ficheiros](http://localhost:8765/estado/aba-ficheiros?k=$tokB) (no portatil; tem o botao Abrir pasta)" }
+          $outras = @()
+          try { $outras = @(Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/banners' -Headers $h | Where-Object { $_.id -ne 'ia-local-ficheiros' }) } catch { }
+          $corpoB = @{ banners = @($outras) + @($faixa) } | ConvertTo-Json -Depth 5
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/banners' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoB)) | Out-Null
+          Ok "Chat web: faixa 'Ficheiros gerados pela IA' no topo, com ligacao para a seccao Ficheiros"
+        }
+      } catch { Aviso "Nao consegui por a faixa Ficheiros no chat web: $($_.Exception.Message)" }
     }
 
     # Modelo "Automatico" no seletor do chat

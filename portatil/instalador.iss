@@ -42,6 +42,7 @@ Source: "Mostrar-Dados.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_media.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_auto.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_ficheiros.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "ia_local_pasta.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Desinstalar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Reverter-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Atualizar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion

@@ -881,6 +881,19 @@ def ficheiros_agrupados() -> list:
     return grupos
 
 
+def abrir_pasta(pasta: str = "") -> str:
+    """Abre no Explorador do Windows (no portatil) a pasta dos ficheiros de uma conversa, ou a pasta geral."""
+    FICHEIROS_DIR.mkdir(parents=True, exist_ok=True)
+    d = FICHEIROS_DIR
+    if pasta:
+        c = (FICHEIROS_DIR / pasta).resolve()
+        if FICHEIROS_DIR.resolve() in c.parents and c.is_dir():
+            d = c
+    if sys.platform == "win32":
+        subprocess.Popen(["explorer.exe", str(d)], creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return str(d)
+
+
 def ficheiro_caminho(pasta: str, nome: str) -> Path:
     p = (FICHEIROS_DIR / pasta / nome).resolve()
     if FICHEIROS_DIR.resolve() not in p.parents or not p.is_file() or p.name.startswith("_"):
@@ -1984,7 +1997,7 @@ main{padding:12px 16px 40px;max-width:900px;margin:auto}.g{margin:18px 0 6px;fon
 a.b{padding:9px 13px;border-radius:9px;text-decoration:none;font-weight:600;font-size:14px;border:1px solid var(--ac);color:var(--ac);white-space:nowrap}
 a.p{background:var(--ac);color:#fff}.v{color:var(--mut);text-align:center;margin-top:40px}
 </style></head><body>
-<header><h1>Ficheiros gerados pela IA</h1><input id="q" placeholder="Pesquisar por nome ou conversa" autocomplete="off"></header>
+<header><h1 style="display:flex;justify-content:space-between;align-items:center;gap:10px">Ficheiros gerados pela IA <a class="b p" href="#" onclick="return pasta('')">📂 Abrir pasta</a></h1><input id="q" placeholder="Pesquisar por nome ou conversa" autocomplete="off"></header>
 <main id="m"><div class="v">A carregar…</div></main>
 <script>
 var K=new URLSearchParams(location.search).get('k')||'';
@@ -1998,7 +2011,7 @@ function desenhar(){
   DADOS.forEach(function(g){
     var fs=g.ficheiros.filter(function(f){return !t||f.nome.toLowerCase().indexOf(t)>=0||String(g.titulo).toLowerCase().indexOf(t)>=0});
     if(!fs.length)return;
-    h+='<div class="g">'+esc(g.titulo)+'</div>';
+    h+='<div class="g" style="display:flex;justify-content:space-between;align-items:center">'+esc(g.titulo)+' <a class="b" href="#" data-p="'+esc(g.pasta)+'" onclick="return pasta(this.dataset.p)">📂 Pasta</a></div>';
     fs.forEach(function(f){
       var ext=(f.nome.split('.').pop()||'').toLowerCase(),base='/estado/ficheiro?c='+encodeURIComponent(g.pasta)+'&n='+encodeURIComponent(f.nome);
       var abre=(ext==='html'||ext==='txt'||ext==='md'||ext==='json'||ext==='csv'||ext==='py')?'<a class="b p" target="_blank" href="'+esc(q(base))+'">Abrir</a>':'';
@@ -2007,6 +2020,8 @@ function desenhar(){
   });
   document.getElementById('m').innerHTML=h||'<div class="v">Ainda não há ficheiros.</div>';
 }
+function pasta(p){fetch(q('/estado/abrir-pasta?c='+encodeURIComponent(p))).then(function(r){return r.json()}).then(function(d){aviso(d.aberta?'Pasta aberta no Explorador do portátil':'Não consegui abrir a pasta')}).catch(function(){aviso('Não consegui abrir a pasta')});return false}
+function aviso(t){var e=document.getElementById('av');if(!e){e=document.createElement('div');e.id='av';e.style.cssText='position:fixed;left:50%;bottom:20px;transform:translateX(-50%);background:var(--ac);color:#fff;padding:10px 16px;border-radius:10px;z-index:9';document.body.appendChild(e)}e.textContent=t;e.style.display='block';clearTimeout(e._t);e._t=setTimeout(function(){e.style.display='none'},3000)}
 document.getElementById('q').addEventListener('input',desenhar);
 function carregar(){fetch(q('/estado/ficheiros')).then(function(r){return r.json()}).then(function(d){DADOS=d;desenhar()}).catch(function(){document.getElementById('m').innerHTML='<div class="v">Não consegui ler os ficheiros (chave inválida?).</div>'})}
 carregar();setInterval(carregar,15000);
@@ -2242,6 +2257,13 @@ class ChaveDeAcesso:
                 await self._resp(send, 200, json.dumps({"nome": n, "bytes": tam}, ensure_ascii=False).encode())
             except Exception as e:
                 await self._resp(send, 400, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/abrir-pasta") and scope.get("method") in ("GET", "POST"):
+            try:
+                d = await asyncio.to_thread(abrir_pasta, (query.get("c") or [""])[0])
+                await self._resp(send, 200, json.dumps({"aberta": d}, ensure_ascii=False).encode())
+            except Exception as e:
+                await self._resp(send, 500, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
             return
         if path.rstrip("/").endswith("/estado/ficheiros") and scope.get("method") == "GET":
             await self._resp(send, 200, json.dumps(await asyncio.to_thread(ficheiros_agrupados), ensure_ascii=False).encode())
