@@ -847,6 +847,26 @@ foreach ($nomePasta in 'open-webui', 'conectores', 'IA-Local-registos', 'ComfyUI
 Titulo "4/9  Python e Open WebUI"
 Instalar-Winget 'Python.Python.3.11' 'Python 3.11' | Out-Null
 Atualizar-Path
+# Node.js portatil (sem instalador nem pedido de administrador): usado para verificar o JavaScript que a IA gera
+$nodeDir = Join-Path $HOME 'IA-Local-node'
+if ((Get-Command node -ErrorAction SilentlyContinue) -or (Test-Path (Join-Path $nodeDir 'node.exe'))) { Ok "Node.js disponivel (verificador de codigo)" }
+else {
+  try {
+    $idx = Invoke-RestMethod 'https://nodejs.org/dist/index.json' -TimeoutSec 30
+    $v = ($idx | Where-Object { $_.lts } | Select-Object -First 1).version
+    $zip = Join-Path $env:TEMP "node-$v-win-x64.zip"
+    if (Descarregar "https://nodejs.org/dist/$v/node-$v-win-x64.zip" $zip) {
+      $tmpN = Join-Path $env:TEMP 'ia-node-extr'
+      Remove-Item -LiteralPath $tmpN -Recurse -Force -ErrorAction SilentlyContinue
+      Expand-Archive -LiteralPath $zip -DestinationPath $tmpN -Force
+      $sub = Get-ChildItem -LiteralPath $tmpN -Directory | Select-Object -First 1
+      Remove-Item -LiteralPath $nodeDir -Recurse -Force -ErrorAction SilentlyContinue
+      Move-Item -LiteralPath $sub.FullName -Destination $nodeDir
+      Remove-Item -LiteralPath $zip, $tmpN -Recurse -Force -ErrorAction SilentlyContinue
+      Ok "Node.js $v instalado em $nodeDir (a IA passa a verificar o JavaScript que gera)"
+    } else { Aviso "Nao consegui descarregar o Node.js: a IA gera ficheiros sem verificar o JavaScript." }
+  } catch { Aviso "Nao consegui instalar o Node.js: $($_.Exception.Message)" }
+}
 $base = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'
 if (-not (Test-Path $base)) {
   try { $base = (& py -3.11 -c "import sys; print(sys.executable)").Trim() } catch { $base = $null }

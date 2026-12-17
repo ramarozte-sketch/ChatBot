@@ -2,11 +2,15 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 3.9
+version: 4.0
 """
 import asyncio
 import json
+import os
 import re
+import shutil
+import subprocess
+import tempfile
 import time
 import urllib.request
 
@@ -175,6 +179,163 @@ async def _mostrar_ficheiros(emitter, chat: str) -> None:
         }})
 
 
+# ---------------------------------------------------------------------------------------------
+# Verificacao automatica do codigo gerado (o modelo nao ve o browser nem a consola):
+# erros de sintaxe do JavaScript (node --check), botoes sem codigo, ids inexistentes, funcoes repetidas.
+def _node() -> str:
+    for c in (shutil.which("node"), str(Path.home() / "IA-Local-node" / "node.exe"), str(Path.home() / "IA-Local-node" / "node")):
+        if c and Path(c).is_file():
+            return c
+    return ""
+
+
+def _scripts(html: str) -> list:
+    """Scripts embutidos: (linha inicial no HTML, codigo, e_modulo)."""
+    out = []
+    for m in re.finditer(r"<script\b([^>]*)>(.*?)</script\s*>", html, re.IGNORECASE | re.DOTALL):
+        attrs = m.group(1)
+        if re.search(r"\bsrc\s*=", attrs, re.IGNORECASE):
+            continue
+        tipo = (re.search(r"\btype\s*=\s*[\"']?([^\"'\s>]+)", attrs, re.IGNORECASE) or [None, ""])[1].lower()
+        if tipo and tipo not in ("module", "text/javascript", "application/javascript"):
+            continue
+        linha = html.count("\n", 0, m.start(2)) + 1
+        out.append((linha, m.group(2), tipo == "module"))
+    return out
+
+
+def _sintaxe_js(codigo: str, modulo: bool, desvio: int = 0) -> list:
+    node = _node()
+    if not node or not codigo.strip():
+        return []
+    fd, tmp = tempfile.mkstemp(suffix=".mjs" if modulo else ".js")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(codigo)
+        r = subprocess.run([node, "--check", tmp], capture_output=True, text=True, timeout=30,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode == 0:
+            return []
+        err = (r.stderr or r.stdout or "")
+        lm = re.search(re.escape(Path(tmp).name) + r":(\d+)", err)
+        msg = next((l.strip() for l in err.splitlines() if re.match(r"\s*(SyntaxError|ReferenceError|TypeError)", l)), "erro de sintaxe")
+        linha = int(lm.group(1)) + desvio - 1 if lm else 0
+        return [f"Linha {linha}: {msg}" if linha else msg]
+    except Exception:
+        return []
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
+def _verificar(codigo: str, ext: str) -> list:
+    """Lista de problemas encontrados (vazia se estiver tudo bem)."""
+    probs = []
+    try:
+        if ext == "js":
+            return _sintaxe_js(codigo, "import " in codigo or "export " in codigo)
+        if ext != "html":
+            return []
+        scripts = _scripts(codigo)
+        for linha, js, mod in scripts:
+            probs += _sintaxe_js(js, mod, linha)
+        todo_js = "\n".join(js for _, js, _ in scripts)
+        sem_coment = re.sub(r"<!--.*?-->", "", codigo, flags=re.DOTALL)
+        ids = set(re.findall(r"\bid\s*=\s*[\"']([^\"']+)[\"']", sem_coment))
+        # Botoes com id que nenhum codigo usa (nem onclick)
+        for m in re.finditer(r"<button\b([^>]*)>(.*?)</button>", sem_coment, re.IGNORECASE | re.DOTALL):
+            a = m.group(1)
+            bid = re.search(r"\bid\s*=\s*[\"']([^\"']+)[\"']", a)
+            if not bid or re.search(r"\bon(click|pointerdown|touchstart)\s*=", a, re.IGNORECASE) or re.search(r"\btype\s*=\s*[\"']?submit", a, re.IGNORECASE):
+                continue
+            b = bid.group(1)
+            if not re.search(r"[\"'#]" + re.escape(b) + r"[\"'\]\s,)]", todo_js) and not re.search(r"\b" + re.escape(b) + r"\s*\.\s*(addEventListener|onclick)", todo_js):
+                texto = re.sub(r"<[^>]+>", "", m.group(2)).strip()[:30]
+                probs.append(f"O botao id=\"{b}\" ('{texto}') nao tem nenhum codigo ligado (falta addEventListener('click', ...))")
+        # getElementById de ids que nao existem no HTML (e que o codigo tambem nao cria)
+        for m in re.finditer(r"getElementById\(\s*[\"']([^\"']+)[\"']\s*\)", todo_js):
+            i = m.group(1)
+            if i not in ids and not re.search(r"\.id\s*=\s*[\"']" + re.escape(i) + r"[\"']", todo_js):
+                probs.append(f"getElementById('{i}'): nao existe nenhum elemento com id=\"{i}\" no HTML")
+        # Funcoes declaradas duas vezes (a segunda substitui a primeira sem aviso)
+        nomes = re.findall(r"^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(", todo_js, re.MULTILINE)
+        for n in sorted({n for n in nomes if nomes.count(n) > 1}):
+            probs.append(f"A funcao {n}() esta declarada {nomes.count(n)} vezes (so a ultima conta)")
+    except Exception:
+        pass
+    vistos = []
+    for p in probs:
+        if p not in vistos:
+            vistos.append(p)
+    return vistos[:12]
+
+
+def _trechos(codigo: str, probs: list) -> str:
+    """Excertos numerados a volta das linhas com erro, para o modelo corrigir so esse sitio."""
+    linhas = codigo.split("\n")
+    alvo = set()
+    for p in probs:
+        m = re.match(r"Linha (\d+)", p)
+        if m:
+            n = int(m.group(1))
+            alvo.update(range(max(1, n - 8), min(len(linhas), n + 8) + 1))
+        for i in re.findall(r"id=\"([^\"]+)\"|\('([^']+)'\)", p):
+            nome = i[0] or i[1]
+            for k, l in enumerate(linhas, 1):
+                if nome and nome in l:
+                    alvo.update(range(max(1, k - 2), min(len(linhas), k + 2) + 1))
+    if not alvo:
+        return ""
+    out, ant = [], 0
+    for n in sorted(alvo)[:260]:
+        if ant and n != ant + 1:
+            out.append("...")
+        out.append(f"{n:5d}| {linhas[n - 1]}")
+        ant = n
+    return "\n".join(out)
+
+
+def _aplicar_blocos(codigo: str, resposta: str) -> tuple:
+    """Aplica blocos PROCURAR/SUBSTITUIR devolvidos pelo modelo. Devolve (codigo, quantos aplicados)."""
+    n = 0
+    padrao = re.compile(r"<<<+\s*PROCURAR\s*\n(.*?)\n=+\s*\n(.*?)\n>>>+\s*FIM", re.DOTALL)
+    for m in padrao.finditer(resposta):
+        antes, depois = m.group(1), m.group(2)
+        antes = re.sub(r"^\s*\d+\|\s?", "", antes, flags=re.MULTILINE) if re.match(r"^\s*\d+\|", antes) else antes
+        if antes.strip() == "FIM_DO_SCRIPT":
+            k = codigo.lower().rfind("</script>")
+            if k >= 0:
+                codigo = codigo[:k] + depois.rstrip() + "\n" + codigo[k:]
+                n += 1
+            continue
+        if codigo.count(antes) == 1:
+            codigo = codigo.replace(antes, depois)
+            n += 1
+            continue
+        # tolerancia a espacos no fim/inicio das linhas
+        lin_a = [l.strip() for l in antes.strip("\n").split("\n")]
+        lin_c = codigo.split("\n")
+        achados = [i for i in range(len(lin_c) - len(lin_a) + 1)
+                   if [l.strip() for l in lin_c[i:i + len(lin_a)]] == lin_a]
+        if len(achados) == 1 and lin_a and any(lin_a):
+            i = achados[0]
+            lin_c[i:i + len(lin_a)] = depois.split("\n")
+            codigo = "\n".join(lin_c)
+            n += 1
+    return codigo, n
+
+
+CORRIGIR = (
+    "Es um revisor de codigo. Um verificador automatico (como a consola do browser) encontrou estes problemas no ficheiro. "
+    "Corrige SO o necessario, sem reescrever o ficheiro. Responde APENAS com blocos neste formato exato (um por alteracao):\n"
+    "<<<<<<< PROCURAR\n(linhas exatas do ficheiro atual, sem os numeros de linha)\n=======\n(linhas corrigidas)\n>>>>>>> FIM\n"
+    "Para acrescentar codigo novo no fim do script (por exemplo ligar um botao com addEventListener), usa PROCURAR com a unica linha FIM_DO_SCRIPT. "
+    "Usa os nomes de funcoes e variaveis que ja existem no ficheiro. Sem explicacoes."
+)
+
+
 class Filter:
     class Valves(BaseModel):
         guardar_codigo_longo: bool = True
@@ -229,6 +390,8 @@ class Filter:
         return "", ""
 
     ultimo_incompleto = False
+    ultima_verificacao: list | None = []
+    ultimas_correcoes = 0
 
     async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "", ext: str = "html") -> str:
         """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
@@ -246,6 +409,11 @@ class Filter:
         else:
             sis = f"Escreve APENAS o conteudo completo do ficheiro .{ext} pedido, sem explicacoes, sem markdown e sem texto antes ou depois. Nao abrevias nem deixas partes por fazer."
         sis += (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")
+        if base and ext in ("html", "js"):
+            erros_base = _verificar(base, ext)
+            if erros_base:
+                sis += ("\n\nERROS ENCONTRADOS AUTOMATICAMENTE NO FICHEIRO ATUAL (corrige-os obrigatoriamente, alem do que o utilizador pede):\n- "
+                        + "\n- ".join(erros_base))
         if base:
             sis += ("\n\nFICHEIRO ATUAL. O utilizador pede uma alteracao, correcao ou continuacao deste ficheiro. Devolve o ficheiro INTEIRO ja alterado "
                     "(nao so a parte nova; se o ficheiro atual estiver cortado, completa-o):\n" + base[:60000])
@@ -290,6 +458,39 @@ class Filter:
                 total += "\n</html>"
         self.ultimo_incompleto = incompleto
         return total
+
+    async def _rever(self, modelo: str, codigo: str, ext: str, emitter=None) -> str:
+        """Verifica o codigo gerado e pede ao modelo correcoes cirurgicas (ate 2 voltas)."""
+        self.ultima_verificacao, self.ultimas_correcoes = [], 0
+        if ext not in ("html", "js"):
+            return codigo
+        if not _node():
+            self.ultima_verificacao = None
+        try:
+            probs = await asyncio.to_thread(_verificar, codigo, ext)
+            inicial = len(probs)
+            for volta in range(2):
+                if not probs:
+                    break
+                if emitter:
+                    await emitter({"type": "status", "data": {"description": f"Verificador: {len(probs)} problema(s) encontrado(s); a corrigir (volta {volta + 1})...", "done": False}})
+                conv = [{"role": "system", "content": CORRIGIR},
+                        {"role": "user", "content": "PROBLEMAS:\n- " + "\n- ".join(probs) + "\n\nEXCERTOS DO FICHEIRO (numero de linha | codigo):\n"
+                         + (_trechos(codigo, probs) or codigo[-6000:])}]
+                async with httpx.AsyncClient(timeout=900) as c:
+                    resp, _ = await self._passo(c, modelo, conv)
+                novo, n = _aplicar_blocos(codigo, resp or "")
+                if not n:
+                    continue
+                novos = await asyncio.to_thread(_verificar, novo, ext)
+                if len(novos) <= len(probs):
+                    codigo, probs = novo, novos
+            self.ultimas_correcoes = max(0, inicial - len(probs))
+            if self.ultima_verificacao is not None:
+                self.ultima_verificacao = probs
+        except Exception:
+            pass
+        return codigo
 
     async def _passo(self, c, modelo: str, conv: list):
         if _e_llama(modelo):
@@ -377,6 +578,7 @@ class Filter:
                 if ext_pedido == "html" and not nome_base:
                     ext_pedido = _formato(" ".join(_texto(mm) for mm in msgs0 if mm.get("role") == "user"))
                 codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
+                codigo = await self._rever(modelo0, codigo, ext_pedido, __event_emitter__)
                 if codigo.count("\n") + 1 >= (2 if ext_pedido in ("xlsx", "csv", "json") else 8):
                     m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE)
                     if m:
@@ -395,6 +597,12 @@ class Filter:
                         await _mostrar_ficheiros(__event_emitter__, chat0)
                         # O modelo ve SO esta frase (sem o historico nem os pedidos anteriores): assim nao volta a escrever o codigo no chat
                         frase = f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
+                        if self.ultima_verificacao is None:
+                            frase += " (Nao consegui verificar o codigo automaticamente: falta o Node.js no portatil.)" if ext in ("html", "js") else ""
+                        elif self.ultima_verificacao:
+                            frase += " Atencao, o verificador automatico ainda encontrou: " + "; ".join(self.ultima_verificacao[:4]) + ". Escreve 'corrige' para tentar de novo."
+                        else:
+                            frase += " Verificado automaticamente: sem erros de JavaScript nem botoes sem codigo." + (f" (corrigi {self.ultimas_correcoes} problema(s) encontrados pelo verificador)" if self.ultimas_correcoes else "")
                         material = _alteracoes(base, codigo)
                         body["messages"] = [
                             {"role": "system", "content": (
