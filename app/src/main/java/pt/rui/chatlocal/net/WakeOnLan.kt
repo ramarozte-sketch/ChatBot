@@ -18,9 +18,11 @@ object WakeOnLan {
     fun parseMacs(text: String): List<String> =
         text.split(',', ';', ' ', '\n').map { it.trim() }.filter { it.replace(Regex("[^0-9A-Fa-f]"), "").length == 12 }
 
-    suspend fun send(macs: List<String>, broadcast: String) = withContext(Dispatchers.IO) {
+    /** [diretos]: IP do portatil na rede de casa. Na espera moderna a placa Wi-Fi responde ao ARP sozinha, por isso o pacote
+     *  enviado diretamente ao IP chega mesmo quando o router ou a rede Wi-Fi bloqueiam os pacotes para todos (broadcast). */
+    suspend fun send(macs: List<String>, broadcast: String, diretos: List<String> = emptyList()) = withContext(Dispatchers.IO) {
         if (macs.isEmpty()) throw IOException("Falta o endereço MAC do portátil (lê de novo o código QR do instalador).")
-        val targets = listOf(broadcast, "255.255.255.255").filter { it.isNotBlank() }.distinct()
+        val targets = (listOf(broadcast, "255.255.255.255") + diretos).filter { it.isNotBlank() }.distinct()
         DatagramSocket().use { sock ->
             sock.broadcast = true
             for (mac in macs) {

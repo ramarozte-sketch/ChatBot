@@ -1646,6 +1646,15 @@ if ($acordado) {
   powercfg /change hibernate-timeout-ac 0 | Out-Null
   Ok "Ligado a corrente, o portatil nao adormece"
 }
+# Espera moderna (S0): manter o Wi-Fi ligado enquanto o portatil dorme, para o "pacote magico" do telemovel o acordar.
+# Por omissao o Windows desliga a rede ao adormecer (sobretudo na bateria) e ai nenhum sinal chega a placa.
+try {
+  $subNone = 'fea3413e-7e05-4911-9a71-700331f1c294'; $conStby = 'f15576e8-98b7-4186-b944-eafa664402d9'
+  powercfg /setacvalueindex SCHEME_CURRENT $subNone $conStby 1 2>$null | Out-Null
+  powercfg /setdcvalueindex SCHEME_CURRENT $subNone $conStby 1 2>$null | Out-Null
+  powercfg /setactive SCHEME_CURRENT 2>$null | Out-Null
+  if ((powercfg /a 2>$null) -join "`n" -match 'S0 Low Power Idle') { Ok "Rede ligada durante o sono (espera moderna): o telemovel consegue acordar o portatil na rede de casa" }
+} catch { }
 if ($tampaFechada) {
   powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0 | Out-Null
   powercfg /setactive SCHEME_CURRENT | Out-Null

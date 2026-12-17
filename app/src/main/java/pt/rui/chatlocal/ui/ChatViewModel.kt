@@ -1340,14 +1340,19 @@ class ChatViewModel(private val app: Application) {
     suspend fun wakeLaptop(): String {
         val s = _ui.value.settings
         val macs = WakeOnLan.parseMacs(s.laptopMacs)
-        WakeOnLan.send(macs, s.laptopBroadcast)
+        // IP do portatil na rede de casa (do endereco da ligacao "Casa"): envia tambem diretamente para ele
+        val ipCasa = runCatching { java.net.URI(s.baseUrl.trim()).host.orEmpty() }.getOrDefault("")
+        val diretos = listOf(ipCasa).filter { Regex("^(10\\.|192\\.168\\.|172\\.(1[6-9]|2\\d|3[01])\\.)").containsMatchIn(it) }
+        // A direcao da rede (ex.: 192.168.1.255) calcula-se a partir do IP se o QR nao a trouxe
+        val bc = s.laptopBroadcast.ifBlank { diretos.firstOrNull()?.substringBeforeLast('.')?.plus(".255").orEmpty() }
+        WakeOnLan.send(macs, bc, diretos)
         // Confirma se acordou (ate 60 s) e volta a enviar o sinal a meio
         for (i in 0 until 12) {
             kotlinx.coroutines.delay(5_000)
             if (laptopStatus().isSuccess) return "O portátil acordou e está a responder."
-            if (i == 3 || i == 7) runCatching { WakeOnLan.send(macs, s.laptopBroadcast) }
+            if (i == 3 || i == 7) runCatching { WakeOnLan.send(macs, bc, diretos) }
         }
-        return "Enviei o sinal, mas o portátil não respondeu em 60 segundos. Só funciona na rede de casa, e se estava hibernado ou desligado tens de carregar no botão. Por Wi-Fi o Wake-on-LAN depende da placa do portátil (com cabo funciona quase sempre)."
+        return "Enviei o sinal, mas o portátil não respondeu em 60 segundos. Só funciona com o telemóvel no Wi-Fi de casa (fora de casa o sinal não chega). Se o portátil estava hibernado, desligado ou sem bateria, tens de carregar no botão."
     }
 
     // ---------------- Rotinas ----------------
