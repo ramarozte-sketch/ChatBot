@@ -1603,7 +1603,9 @@ class ChatViewModel(private val app: Application) {
                     setStatus("A editar a imagem no portátil…")
                     val bytes = Base64.decode(anexo.base64.orEmpty(), Base64.NO_WRAP)
                     val (w, h) = imageSize(bytes)
-                    val img = transformWith(bytes, "anexo.jpg", "", w, h, ultimo.content.trim(), 0.7f) { m -> setStatus(m) }
+                    // O editor segue melhor instrucoes com contexto: mantem a pessoa e o enquadramento e aplica o pedido (incluindo estilos)
+                    val instr = "Edit this photo as requested, keeping the same people, faces and composition. Request (Portuguese): " + ultimo.content.trim()
+                    val img = transformWith(bytes, "anexo.jpg", "", w, h, instr, 0.7f) { m -> setStatus(m) }
                     updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
                     synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
                     return@launch
@@ -1616,6 +1618,7 @@ class ChatViewModel(private val app: Application) {
                 var attempt = 0
                 var round = 0
                 var emptyRetry = false
+                var modelFallback = false
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
@@ -1655,6 +1658,18 @@ class ChatViewModel(private val app: Application) {
                         ) {
                             viaProxy = false
                             continue
+                        }
+                        // O modelo escolhido nao esta disponivel agora (ex.: Qwen4 rapido do llama.cpp parado ou em pausa
+                        // durante uma edicao de imagem): responde com o Automatico ou outro modelo local, em vez de dar erro
+                        if (!isCloud && firstAt == 0L && !modelFallback && Regex("(?i)model .*(not found|was not found)|modelo .*n[aã]o encontrado").containsMatchIn(msg)) {
+                            val alt = _ui.value.models.firstOrNull { it == "ia_local_auto.auto" && it != realModel }
+                                ?: _ui.value.models.firstOrNull { it != realModel && it != AUTO_MODEL && !it.startsWith(CLOUD_PREFIX) && !it.contains("embed", true) && !it.startsWith("ia_local_media") }
+                            if (alt != null) {
+                                modelFallback = true
+                                toast("O $realModel não está disponível agora: respondi com $alt")
+                                realModel = alt
+                                continue
+                            }
                         }
                         // Mudou de rede (casa <-> fora)? Tenta o outro endereco uma vez.
                         val retry = !isCloud && attempt == 0 && firstAt == 0L && !c.isCanceled() && isConnectionError(e)
@@ -2229,6 +2244,8 @@ class ChatViewModel(private val app: Application) {
         val x = t.trim()
         if (x.length < 4 || x.startsWith("/")) return false
         if (Regex("(?i)\\b(descreve|descri[cç][aã]o|analisa|an[aá]lise|explica|que\\s+\\w+\\s+(?:é|e)\\b|o\\s+que\\s+(?:é|e|vês|ves)|identifica|quantos|quantas|l[êe]\\s+o\\s+texto|traduz|resume|diz-?me|who|what|describe)\\b").containsMatchIn(x)) return false
+        // Pedido de estilo ("quero a fotografia ao estilo GTA 6", "em desenho animado", "como se fosse uma pintura")
+        if (Regex("(?i)\\b(ao\\s+estilo|em\\s+estilo|no\\s+estilo|estilo|style|ao\\s+jeito|[àa]\\s+maneira|como\\s+se\\s+fosse|vers[aã]o\\s+(em|de|ao|estilo)|em\\s+(desenho|cartoon|anime|pintura|aguarela|banda\\s+desenhada|pixel|lego|3d)|cartoon|anime|pixar|ghibli|gta|caricatura|aguarela)\\b").containsMatchIn(x)) return true
         return Regex("(?i)\\b(adiciona|adicionar|acrescenta|acrescentar|p[õo]e|p[õo]r|coloca|colocar|insere|inserir|remove|remover|tira|tirar|retira|apaga|elimina|muda|mudar|altera|alterar|troca|trocar|substitui|transforma|converte|edita|editar|aplica|torna|faz|fazer|add|remove|change|replace|make|turn)\\b").containsMatchIn(x)
     }
 
