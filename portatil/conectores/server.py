@@ -670,7 +670,145 @@ def pc_escrever(caminho: str, conteudo: str) -> str:
 # ======================================================================
 FICHEIROS_DIR = Path.home() / "IA-Local-ficheiros"
 _EXT_PROIBIDAS = {".exe", ".dll", ".bat", ".cmd", ".ps1", ".vbs", ".scr", ".msi", ".com", ".lnk", ".reg", ".jar", ".sh"}
-_FICH_MAX = 5_000_000
+_FICH_MAX = 25_000_000
+_INFO_FICH: dict = {}   # o que foi mesmo construido no ultimo ficheiro (diapositivos, imagens...), para a resposta nao inventar
+
+IMG_LINHA = re.compile(r"^\s*(?:!\[([^\]]*)\]\([^)]*\)|(?:imagem|image|img|foto)\s*:\s*(.+))\s*$", re.IGNORECASE)
+
+
+def _imagem_bytes(descricao: str, w: int = 1216, h: int = 832) -> bytes | None:
+    """Gera uma imagem no ComfyUI (portatil) e devolve os bytes PNG; None se o ComfyUI nao estiver ligado ou falhar."""
+    try:
+        if not descricao.strip() or not _comfy_ativo():
+            return None
+        wf = {
+            "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _ckpt_imagem()}},
+            "2": {"class_type": "CLIPTextEncode", "inputs": {"text": descricao + ", professional photography, high quality, no text", "clip": ["1", 1]}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry, low quality, watermark, text, letters, logo, distorted", "clip": ["1", 1]}},
+            "4": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
+            "5": {"class_type": "KSampler", "inputs": {
+                "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
+                "seed": _secrets.randbelow(2**31 - 1) + 1, "steps": 8, "cfg": 2.0,
+                "sampler_name": "dpmpp_sde", "scheduler": "karras", "denoise": 1.0}},
+            "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
+            "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "IA-Local-doc"}},
+        }
+        saida = _comfy_fila(wf, 240)
+        if not saida:
+            return None
+        item = saida[0]
+        params = {"filename": item["filename"], "subfolder": item.get("subfolder", ""), "type": item.get("type", "output")}
+        r = httpx.get(f"{COMFY}/view", params=params, timeout=60)
+        return r.content if r.status_code == 200 else None
+    except Exception:
+        return None
+
+
+def _pptx(texto: str) -> bytes:
+    """Apresentacao com design (fundo, barra de cor, titulo, pontos, imagem a direita, rodape). Linhas 'Imagem: descricao'
+    num diapositivo geram uma imagem no ComfyUI do portatil."""
+    import io
+    from pptx import Presentation
+    from pptx.util import Pt, Emu, Inches
+    from pptx.dml.color import RGBColor
+    from pptx.enum.shapes import MSO_SHAPE
+    from pptx.enum.text import PP_ALIGN, MSO_ANCHOR
+    escuro, acento, claro, texto_cor = RGBColor(0x0B, 0x2A, 0x4A), RGBColor(0xE0, 0x9B, 0x2D), RGBColor(0xF7, 0xF4, 0xEE), RGBColor(0x22, 0x2B, 0x36)
+    diapos, atual, titulo_geral = [], None, ""
+    for linha in texto.splitlines():
+        t = linha.rstrip()
+        mi = IMG_LINHA.match(t)
+        if re.match(r"^#{1,2} ", t):
+            atual = {"titulo": re.sub(r"^#+ ", "", t).replace("**", "").strip(), "pontos": [], "imagem": "", "sub": ""}
+            diapos.append(atual)
+        elif not t.strip():
+            continue
+        else:
+            if atual is None:
+                atual = {"titulo": "", "pontos": [], "imagem": "", "sub": ""}
+                diapos.append(atual)
+            if mi:
+                atual["imagem"] = (mi.group(1) or mi.group(2) or "").strip()
+            elif re.match(r"^\s*(subt[ií]tulo|subtitle)\s*:", t, re.IGNORECASE):
+                atual["sub"] = t.split(":", 1)[1].strip()
+            else:
+                atual["pontos"].append(((len(t) - len(t.lstrip())) // 2, re.sub(r"^\s*([-*\u2022]|\d+[.)])\s+", "", t).replace("**", "").strip()))
+    diapos = diapos or [{"titulo": "", "pontos": [], "imagem": "", "sub": ""}]
+    titulo_geral = diapos[0]["titulo"]
+    prs = Presentation()
+    prs.slide_width, prs.slide_height = Inches(13.333), Inches(7.5)
+    W, H = prs.slide_width, prs.slide_height
+    info = {"diapositivos": len(diapos), "imagens": 0, "imagens_pedidas": 0, "imagens_falhadas": 0}
+
+    def fundo(sl, cor):
+        f = sl.background.fill
+        f.solid()
+        f.fore_color.rgb = cor
+
+    def caixa(sl, x, y, w, h, txt, tam, cor, negrito=False, alinhar=PP_ALIGN.LEFT):
+        tb = sl.shapes.add_textbox(x, y, w, h)
+        tf = tb.text_frame
+        tf.word_wrap = True
+        p = tf.paragraphs[0]
+        p.text = txt
+        p.alignment = alinhar
+        p.font.size, p.font.bold, p.font.color.rgb = Pt(tam), negrito, cor
+        return tf
+
+    def imagem(sl, desc, x, y, w, h):
+        info["imagens_pedidas"] += 1
+        if info["imagens"] >= 8:
+            return False
+        b = _imagem_bytes(desc, 1216, 832)
+        if not b:
+            info["imagens_falhadas"] += 1
+            return False
+        sl.shapes.add_picture(io.BytesIO(b), x, y, w, h)
+        info["imagens"] += 1
+        return True
+
+    for i, d in enumerate(diapos):
+        sl = prs.slides.add_slide(prs.slide_layouts[6])
+        if i == 0:
+            fundo(sl, escuro)
+            if d["imagem"]:
+                imagem(sl, d["imagem"], 0, 0, W, H)
+                faixa = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, Emu(int(H * 0.58)), W, Emu(int(H * 0.30)))
+                faixa.fill.solid(); faixa.fill.fore_color.rgb = escuro; faixa.line.fill.background()
+            barra = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, Inches(0.8), Emu(int(H * 0.62)), Inches(0.12), Inches(1.6))
+            barra.fill.solid(); barra.fill.fore_color.rgb = acento; barra.line.fill.background()
+            caixa(sl, Inches(1.1), Emu(int(H * 0.60)), Inches(11), Inches(1.2), d["titulo"], 44, RGBColor(255, 255, 255), True)
+            sub = d["sub"] or (d["pontos"][0][1] if d["pontos"] else "")
+            if sub:
+                caixa(sl, Inches(1.1), Emu(int(H * 0.60)) + Inches(1.15), Inches(11), Inches(0.8), sub, 20, RGBColor(0xDD, 0xE6, 0xEE))
+            continue
+        fundo(sl, claro)
+        topo = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, 0, W, Inches(1.25))
+        topo.fill.solid(); topo.fill.fore_color.rgb = escuro; topo.line.fill.background()
+        linha_ac = sl.shapes.add_shape(MSO_SHAPE.RECTANGLE, 0, Inches(1.25), W, Inches(0.07))
+        linha_ac.fill.solid(); linha_ac.fill.fore_color.rgb = acento; linha_ac.line.fill.background()
+        tt = caixa(sl, Inches(0.6), Inches(0.25), Inches(12), Inches(0.9), d["titulo"], 32, RGBColor(255, 255, 255), True)
+        tt.vertical_anchor = MSO_ANCHOR.MIDDLE
+        tem_img = bool(d["imagem"]) and imagem(sl, d["imagem"], Inches(7.4), Inches(1.75), Inches(5.4), Inches(3.7))
+        larg = Inches(6.5) if tem_img else Inches(12)
+        tb = sl.shapes.add_textbox(Inches(0.7), Inches(1.75), larg, Inches(5))
+        tf = tb.text_frame
+        tf.word_wrap = True
+        for j, (nivel, txt) in enumerate(d["pontos"] or [(0, "")]):
+            par = tf.paragraphs[0] if j == 0 else tf.add_paragraph()
+            par.text = ("\u2022  " if nivel == 0 else "\u2013  ") + txt if txt else ""
+            par.level = min(nivel, 4)
+            par.font.size = Pt(22 if nivel == 0 else 18)
+            par.font.color.rgb = texto_cor
+            par.space_after = Pt(10)
+        caixa(sl, Inches(0.6), H - Inches(0.55), Inches(8), Inches(0.4), titulo_geral, 11, RGBColor(0x8A, 0x93, 0x9E))
+        caixa(sl, W - Inches(1.6), H - Inches(0.55), Inches(1), Inches(0.4), f"{i + 1}/{len(diapos)}", 11, RGBColor(0x8A, 0x93, 0x9E), alinhar=PP_ALIGN.RIGHT)
+    _INFO_FICH.clear()
+    _INFO_FICH.update(info)
+    buf = io.BytesIO()
+    prs.save(buf)
+    return buf.getvalue()
+
 
 
 from urllib.parse import quote as _quote
@@ -721,8 +859,9 @@ def _num(v):
 
 
 def _construir(nome: str, conteudo: str) -> bytes:
-    """Converte o conteudo escrito pela IA no formato do ficheiro (xlsx/docx); os restantes ficam como texto."""
+    """Converte o conteudo escrito pela IA no formato do ficheiro (xlsx/docx/pptx/pdf); os restantes ficam como texto."""
     ext = Path(nome).suffix.lower()
+    _INFO_FICH.clear()
     if ext == ".xlsx":
         import io
         import csv as _csv
@@ -755,9 +894,21 @@ def _construir(nome: str, conteudo: str) -> bytes:
         import io
         from docx import Document
         doc = Document()
+        from docx.shared import Cm
+        info = {"imagens": 0, "imagens_pedidas": 0, "imagens_falhadas": 0}
         for linha in _sem_cerca(conteudo).splitlines():
             t = linha.rstrip()
             if not t.strip():
+                continue
+            mi = IMG_LINHA.match(t)
+            if mi:
+                info["imagens_pedidas"] += 1
+                b = _imagem_bytes((mi.group(1) or mi.group(2) or "").strip()) if info["imagens"] < 8 else None
+                if b:
+                    doc.add_picture(io.BytesIO(b), width=Cm(15))
+                    info["imagens"] += 1
+                else:
+                    info["imagens_falhadas"] += 1
                 continue
             if t.startswith("### "):
                 doc.add_heading(t[4:], level=3)
@@ -771,42 +922,13 @@ def _construir(nome: str, conteudo: str) -> bytes:
                 doc.add_paragraph(re.sub(r"^\s*\d+[.)] ", "", t), style="List Number")
             else:
                 doc.add_paragraph(t.replace("**", ""))
+        _INFO_FICH.clear()
+        _INFO_FICH.update(info)
         buf = io.BytesIO()
         doc.save(buf)
         return buf.getvalue()
     if ext == ".pptx":
-        import io
-        from pptx import Presentation
-        from pptx.util import Pt
-        prs = Presentation()
-        diapos, atual = [], None
-        for linha in _sem_cerca(conteudo).splitlines():
-            t = linha.rstrip()
-            if re.match(r"^#{1,2} ", t):
-                atual = {"titulo": re.sub(r"^#+ ", "", t).replace("**", ""), "pontos": []}
-                diapos.append(atual)
-            elif t.strip():
-                if atual is None:
-                    atual = {"titulo": "", "pontos": []}
-                    diapos.append(atual)
-                atual["pontos"].append(((len(t) - len(t.lstrip())) // 2, re.sub(r"^\s*([-*]|\d+[.)])\s+", "", t).replace("**", "")))
-        for i, d in enumerate(diapos or [{"titulo": "", "pontos": []}]):
-            if i == 0 and not d["pontos"]:
-                sl = prs.slides.add_slide(prs.slide_layouts[0])
-                sl.shapes.title.text = d["titulo"]
-                continue
-            sl = prs.slides.add_slide(prs.slide_layouts[1])
-            sl.shapes.title.text = d["titulo"]
-            tf = sl.placeholders[1].text_frame
-            tf.clear()
-            for j, (nivel, txt) in enumerate(d["pontos"]):
-                par = tf.paragraphs[0] if j == 0 else tf.add_paragraph()
-                par.text = txt
-                par.level = min(nivel, 4)
-                par.font.size = Pt(20 if nivel == 0 else 16)
-        buf = io.BytesIO()
-        prs.save(buf)
-        return buf.getvalue()
+        return _pptx(_sem_cerca(conteudo))
     if ext == ".pdf":
         from fpdf import FPDF
         pdf = FPDF()
@@ -822,10 +944,25 @@ def _construir(nome: str, conteudo: str) -> bytes:
 
         def limpo(x: str) -> str:
             return x if fonte == "arial" else x.replace("\u20ac", "EUR").encode("latin-1", "replace").decode("latin-1")
+        import io
+        info = {"imagens": 0, "imagens_pedidas": 0, "imagens_falhadas": 0}
         for linha in _sem_cerca(conteudo).splitlines():
             t = linha.rstrip().replace("**", "")
             if not t.strip():
                 pdf.ln(4)
+                continue
+            mi = IMG_LINHA.match(t)
+            if mi:
+                info["imagens_pedidas"] += 1
+                b = _imagem_bytes((mi.group(1) or mi.group(2) or "").strip()) if info["imagens"] < 8 else None
+                if b:
+                    if pdf.get_y() > 170:
+                        pdf.add_page()
+                    pdf.image(io.BytesIO(b), w=170)
+                    pdf.ln(3)
+                    info["imagens"] += 1
+                else:
+                    info["imagens_falhadas"] += 1
                 continue
             m = re.match(r"^(#{1,3}) (.*)", t)
             if m:
@@ -839,6 +976,8 @@ def _construir(nome: str, conteudo: str) -> bytes:
             else:
                 pdf.set_font(fonte, "", 11)
                 pdf.multi_cell(0, 6, limpo(t), new_x="LMARGIN", new_y="NEXT")
+        _INFO_FICH.clear()
+        _INFO_FICH.update(info)
         return bytes(pdf.output())
     return conteudo.encode("utf-8")
 
@@ -2320,7 +2459,7 @@ class ChaveDeAcesso:
                     raise RuntimeError("falta o id da conversa")
                 n, tam, _f = await asyncio.to_thread(_gravar_ficheiro, str(d.get("nome") or ""), str(d.get("conteudo") or ""),
                                                      "web-" + _slug(chat), "", "web")
-                await self._resp(send, 200, json.dumps({"nome": n, "bytes": tam}, ensure_ascii=False).encode())
+                await self._resp(send, 200, json.dumps({"nome": n, "bytes": tam, "info": dict(_INFO_FICH)}, ensure_ascii=False).encode())
             except Exception as e:
                 await self._resp(send, 400, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
             return

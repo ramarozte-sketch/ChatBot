@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.4
+version: 4.5
 """
 import asyncio
 import json
@@ -75,20 +75,26 @@ def _sem_caminhos(txt: str) -> str:
     """Tira enderecos e caminhos (https://..., C:\\pasta\\a.py, /x/y.json): um ficheiro mencionado nao e um ficheiro pedido."""
     return re.sub(r"https?://\S+|\S*[\\/]\S*", " ", txt or "")
 PARADAS = {"quero", "criar", "cria", "faz", "fazer", "gera", "gerar", "para", "como", "esta", "este", "isso", "ficheiro", "excel", "folha", "calculo", "word",
-           "documento", "preciso", "podes", "gostava", "uma", "umas", "pode", "tenha", "seja", "mais", "muito", "ficheiros", "planilha", "docx", "xlsx"}
+           "documento", "preciso", "podes", "gostava", "sobre", "apresentação", "apresentacao", "powerpoint", "slides", "diapositivos",
+           "acrescenta", "imagens", "pdf", "word", "excel", "converte", "passa", "uma", "umas", "pode", "tenha", "seja", "mais", "muito", "ficheiros", "planilha", "docx", "xlsx"}
 GERAR_FMT = {
     "xlsx": ("Devolve APENAS um JSON valido (sem markdown nem explicacoes) com esta forma: "
              "{\"folhas\":[{\"nome\":\"Folha1\",\"linhas\":[[\"Cabecalho A\",\"Cabecalho B\"],[1,2]]}]}. A primeira linha de cada folha sao os cabecalhos. "
              "Numeros como numeros JSON. Usa formulas do Excel em texto a comecar por '=' (ex.: \"=SUM(B2:B10)\", \"=B2*C2\") sempre que fizer sentido calcular. "
              "O resultado sera um ficheiro .xlsx real. NAO faças HTML nem codigo."),
     "docx": ("Devolve APENAS o texto do documento Word, sem explicacoes: '# ' para titulos, '## ' para subtitulos, '- ' para listas, '1. ' para listas numeradas, "
-             "e paragrafos normais. O resultado sera um ficheiro .docx real. NAO faças HTML."),
+             "e paragrafos normais. Para incluir uma fotografia escreve uma linha 'Imagem: <descricao curta EM INGLES>'. "
+             "O resultado sera um ficheiro .docx real. NAO faças HTML."),
     "csv": "Devolve APENAS o conteudo CSV (primeira linha com cabecalhos, separador virgula), sem markdown nem explicacoes. NAO faças HTML.",
     "pptx": ("Devolve APENAS o conteudo da apresentacao PowerPoint, sem explicacoes: cada diapositivo comeca com '# Titulo do diapositivo' e tem "
-             "3 a 6 pontos curtos com '- ' (sub-pontos com 2 espacos antes de '- '). O primeiro diapositivo e so o titulo da apresentacao. "
-             "O resultado sera um ficheiro .pptx real. NAO faças HTML nem codigo."),
+             "3 a 6 pontos curtos com '- ' (sub-pontos com 2 espacos antes de '- '). O primeiro diapositivo tem so o titulo e uma linha "
+             "'Subtitulo: ...'. Em cada diapositivo podes pedir uma fotografia com uma linha 'Imagem: <descricao curta EM INGLES do que se ve>' "
+             "(ex.: 'Imagem: golden cliffs and turquoise sea in Lagos, Algarve'); o sistema gera-a e coloca-a com o design da apresentacao. "
+             "Se o utilizador pedir imagens, poe uma em cada diapositivo. Nao escrevas cores, tipos de letra nem instrucoes de design: o "
+             "design e automatico. O resultado sera um ficheiro .pptx real. NAO faças HTML nem codigo."),
     "pdf": ("Devolve APENAS o texto do documento, sem explicacoes: '# ' para titulos, '## ' para subtitulos, '- ' para listas, '1. ' para listas "
-            "numeradas, e paragrafos normais. O resultado sera um ficheiro PDF real. NAO faças HTML nem codigo."),
+            "numeradas, e paragrafos normais. Para incluir uma fotografia escreve uma linha 'Imagem: <descricao curta EM INGLES>'. "
+            "O resultado sera um ficheiro PDF real. NAO faças HTML nem codigo."),
     "json": "Devolve APENAS JSON valido, sem markdown nem explicacoes.",
     "svg": "Devolve APENAS o codigo SVG completo (a comecar por <svg e a acabar em </svg>), sem markdown nem explicacoes.",
 }
@@ -157,6 +163,13 @@ INSTRUCAO = (
     "ja tenhas respondido antes a um pedido igual: nunca digas que o ficheiro ja foi criado sem escreveres o codigo. Depois do bloco escreve "
     "so uma frase curta; o sistema grava o ficheiro no portatil e mostra o link."
 )
+
+
+def _slug(t: str) -> str:
+    """Nome de ficheiro legivel: sem acentos nem emojis ("Snake Natalício 🎄" -> "snake-natalicio")."""
+    import unicodedata
+    t = unicodedata.normalize("NFKD", t or "").encode("ascii", "ignore").decode("ascii")
+    return re.sub(r"[^a-z0-9]+", "-", t.lower()).strip("-")[:50]
 
 
 def _e_llama(modelo: str) -> str:
@@ -580,7 +593,7 @@ class Filter:
             fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")] if d.is_dir() else []
             if fs:
                 f = max(fs, key=lambda x: x.stat().st_mtime)
-                if f.suffix.lower() in (".xlsx", ".docx"):
+                if f.suffix.lower() in (".xlsx", ".docx", ".pptx", ".pdf"):
                     fonte = d / ("_fonte_" + f.name + ".txt")
                     return f.name, (fonte.read_text(encoding="utf-8", errors="replace") if fonte.is_file() else "")
                 return f.name, f.read_text(encoding="utf-8", errors="replace")
@@ -861,18 +874,27 @@ class Filter:
                     codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
                 codigo = await self._rever(modelo0, codigo, ext_pedido, __event_emitter__)
                 if codigo.count("\n") + 1 >= (2 if ext_pedido in ("xlsx", "csv", "json") else 8):
-                    m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE)
+                    m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE) or \
+                        (re.search(r"^#\s+(.{2,60}?)\s*$", codigo, re.MULTILINE) if ext_pedido in ("pptx", "docx", "pdf", "md") else None)
                     if m:
-                        base_nome = re.sub(r"[^a-z0-9]+", "-", m.group(1).lower()).strip("-") or "ficheiro"
+                        base_nome = _slug(m.group(1)) or "ficheiro"
                     else:
                         pal = [w for w in re.findall(r"[a-zà-ú0-9]+", txt0.lower()) if len(w) > 3 and w not in PARADAS]
-                        base_nome = "-".join(pal[:3]) or "ficheiro"
+                        base_nome = _slug("-".join(pal[:3])) or "ficheiro"
                     ext = ext_pedido
                     mexp = FICH_EXT.search(_sem_caminhos(txt0))
                     nome = (mexp.group(0) if mexp and mexp.group(1).lower() == ext else None) or nome_base or f"{base_nome}.{ext}"
-                    async with httpx.AsyncClient(timeout=30) as c:
+                    n_img = len(re.findall(r"^\s*(?:imagem|image|img|foto)\s*:|^\s*!\[", codigo, re.IGNORECASE | re.MULTILINE))
+                    if n_img and __event_emitter__ and ext in ("pptx", "docx", "pdf"):
+                        await __event_emitter__({"type": "status", "data": {"description": f"A gerar {min(n_img, 8)} imagem(ns) no portatil para o ficheiro (cerca de 15 s cada)...", "done": False}})
+                    async with httpx.AsyncClient(timeout=1200) as c:
                         r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat0}", json={"nome": nome, "conteudo": codigo},
                                          headers={"Authorization": f"Bearer {tok0}"})
+                    info_f = {}
+                    try:
+                        info_f = (r.json() or {}).get("info") or {}
+                    except Exception:
+                        pass
                     if r.status_code == 200:
                         if __event_emitter__:
                             await __event_emitter__({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
@@ -890,15 +912,31 @@ class Filter:
                             frase += " (Nao consegui verificar o codigo automaticamente: falta o Node.js no portatil.)" if ext in ("html", "js") else ""
                         elif self.ultima_verificacao:
                             frase += " Atencao, o verificador automatico ainda encontrou: " + "; ".join(self.ultima_verificacao[:4]) + ". Escreve 'corrige' para tentar de novo."
-                        else:
+                        elif ext in ("html", "js"):
                             frase += " Verificado automaticamente: sem erros de JavaScript nem botoes sem codigo." + (f" (corrigi {self.ultimas_correcoes} problema(s) encontrados pelo verificador)" if self.ultimas_correcoes else "")
                         material = _alteracoes(base, codigo)
+                        factos = ""
+                        if info_f:
+                            if "diapositivos" in info_f:
+                                factos += f"{info_f['diapositivos']} diapositivos. "
+                            if info_f.get("imagens_pedidas"):
+                                factos += f"Imagens geradas e colocadas: {info_f.get('imagens', 0)} de {info_f['imagens_pedidas']}. "
+                                if info_f.get("imagens_falhadas"):
+                                    frase += f" Atencao: {info_f['imagens_falhadas']} imagem(ns) nao foram geradas (o ComfyUI estava desligado ou falhou)."
+                            elif ext in ("pptx", "docx", "pdf"):
+                                factos += "O ficheiro NAO tem imagens. "
+                            if ext == "pptx":
+                                factos += "Design automatico: fundo creme, barra de titulo azul-escura com linha dourada, rodape com o titulo e numero do diapositivo. "
+                        if factos:
+                            material = "FACTOS DO FICHEIRO CRIADO (verdade absoluta): " + factos + "\n\n" + material
                         body["messages"] = [
                             {"role": "system", "content": (
                                 "Escreve em portugues de Portugal a resposta final ao utilizador, so em texto (NUNCA codigo nem blocos de codigo). "
                                 "Comeca exatamente com esta frase: \"" + frase + "\" "
                                 "Depois escreve 'O que foi feito:' e uma lista de 3 a 6 pontos curtos e concretos sobre o que foi corrigido, alterado ou criado "
-                                "(com base no pedido do utilizador e no material abaixo). No fim, uma linha com o que ele deve testar primeiro.")},
+                                "(com base no pedido do utilizador e no material abaixo). Descreve SO o que esta no material e nos factos: nao inventes "
+                                "imagens, cores, legendas, rodapes ou funcionalidades que la nao estejam; se o pedido pediu algo que os factos mostram que "
+                                "nao foi feito, diz claramente que nao foi feito. No fim, uma linha com o que ele deve testar primeiro.")},
                             {"role": "user", "content": "PEDIDO DO UTILIZADOR:\n" + txt0[:2000] + "\n\nMATERIAL (" + ("alteracoes face a versao anterior" if base else "resumo do ficheiro criado") + "):\n" + material}]
                         body["max_tokens"] = 500
                         body["temperature"] = 0.2
