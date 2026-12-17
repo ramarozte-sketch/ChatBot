@@ -158,8 +158,22 @@ function Juncoes-Elevadas($pares) {
     $l = $par[0] -replace "'", "''"; $d = $par[1] -replace "'", "''"
     $cmds += "New-Item -ItemType Directory -Force '$d' | Out-Null; if (Test-Path -LiteralPath '$l') { try { [IO.Directory]::Delete('$l') } catch { } }; if (-not (Test-Path -LiteralPath '$l')) { New-Item -ItemType Junction -Path '$l' -Target '$d' | Out-Null }"
   }
+  # Se a firewall ainda nao estiver configurada, vai no mesmo pedido de administrador (um so pedido em vez de dois)
+  $comFw = [bool]$script:FwPendente
+  if ($comFw) { $cmds += $script:FwScript }
+  $ok = Executar-Admin ($cmds -join "`n")
+  if ($comFw -and $ok) { $script:FwPendente = $false; $script:FwFeitoJunto = $true }
+  return $ok
+}
+function E-Admin {
+  try { return ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch { return $false }
+}
+# Corre comandos de administrador: sem janela nenhuma se o instalador ja tiver permissao; senao um unico pedido do Windows
+function Executar-Admin($comando) {
   try {
-    $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', ($cmds -join '; ')
+    $b64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($comando))
+    if (E-Admin) { $p = Start-Process powershell -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $b64 }
+    else { $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', $b64 }
     return ($p.ExitCode -eq 0)
   } catch { return $false }
 }
@@ -219,6 +233,40 @@ if (-not $snapAnterior -or $snapAnterior.concluido) {
   } catch { Write-Host "  (nao consegui guardar o estado anterior: $($_.Exception.Message))" -ForegroundColor DarkGray }
 }
 
+$portas = @(8080, 8188, 8765)
+$lista = ($portas -join ',')
+$fw = @"
+Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' -and `$_.InterfaceAlias -notmatch 'Tailscale' } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'IA Local (Open WebUI)' -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -ErrorAction SilentlyContinue
+Remove-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -ErrorAction SilentlyContinue
+New-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
+New-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress 100.64.0.0/10 -Action Allow -Profile Any | Out-Null
+# Acordar pela rede (Wake-on-LAN): liga a opcao nas placas de rede, se existir
+Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
+  `$n = `$_.Name
+  Get-NetAdapterAdvancedProperty -Name `$n -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName -match 'Magic|Wake on|WoL|Acordar' } | ForEach-Object {
+    `$v = `$_.ValidDisplayValues | Where-Object { `$_ -match 'Enabl|Ativ|On' } | Select-Object -First 1
+    if (`$v) { Set-NetAdapterAdvancedProperty -Name `$n -DisplayName `$_.DisplayName -DisplayValue `$v -ErrorAction SilentlyContinue }
+  }
+  try { Set-NetAdapterPowerManagement -Name `$n -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue } catch { }
+  powercfg /deviceenablewake "`$(`$_.InterfaceDescription)" 2>`$null | Out-Null
+}
+"@
+$script:FwScript = $fw
+# Ja configurado numa instalacao anterior (regras com as mesmas portas e o mesmo script): nao volta a pedir permissao
+$fwMarca = Join-Path $HOME 'IA-Local-admin.txt'
+$fwHash = [BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($fw))) -replace '-', ''
+$fwOk = $false
+try {
+  $marca = if (Test-Path $fwMarca) { ([IO.File]::ReadAllText($fwMarca)).Trim() } else { '' }
+  $r1 = Get-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -ErrorAction SilentlyContinue | Get-NetFirewallPortFilter -ErrorAction SilentlyContinue | Select-Object -First 1
+  $r2 = Get-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -ErrorAction SilentlyContinue
+  # Regras ja existentes com as mesmas portas chegam (instalacoes anteriores ja as criaram com permissao)
+  $fwOk = [bool]($r1 -and $r2 -and ((@($r1.LocalPort) -join ',') -eq $lista))
+} catch { }
+$script:FwPendente = -not $fwOk
+$script:FwFeitoJunto = $false
 if ($pastaCentral) {
   New-Item -ItemType Directory -Force $pastaCentral | Out-Null
   Escrever-Utf8 (Join-Path $HOME 'IA-Local-pasta.txt') $pastaCentral
@@ -231,11 +279,11 @@ if ($pastaCentral) {
     elseif (-not (Pasta-Escreve $lig)) { $pares += ,@($lig, $dst) }
   }
   if ($pares.Count -gt 0) {
-    Write-Host "  A ligar as pastas a $pastaCentral (o Windows vai pedir permissao de administrador)..."
+    Write-Host "  A ligar as pastas a $pastaCentral..."
     [void](Juncoes-Elevadas $pares)
     foreach ($par in $pares) {
       if (Pasta-Escreve $par[0]) { Ok "Ligacao $($par[0]) -> $($par[1])" }
-      else { Falha "Nao consegui ligar $($par[0]) a $($par[1]). Aceita o pedido de administrador do Windows e volta a correr, ou escolhe 'Por defeito' na pasta central." }
+      else { Falha "Nao consegui ligar $($par[0]) a $($par[1]). Volta a correr o instalador e aceita o pedido do Windows, ou escolhe 'Por defeito' na pasta central." }
     }
   }
   $modelosOllama = Join-Path $pastaCentral 'ollama-modelos'
@@ -419,32 +467,16 @@ Ok "Obrigado! A partir daqui e tudo automatico (pode demorar 30-90 minutos)."
 Titulo "A preparar a atualizacao"
 # Se a IA ja estiver a correr, para o chat, as imagens e os conectores (os ficheiros ficam bloqueados enquanto correm).
 # No fim do instalador volta tudo a arrancar.
-Titulo "Permissoes de administrador (aceita a janela do Windows que vai aparecer)"
-$portas = @(8080, 8188, 8765)
-$lista = ($portas -join ',')
-$fw = @"
-Get-NetConnectionProfile | Where-Object { `$_.NetworkCategory -eq 'Public' -and `$_.InterfaceAlias -notmatch 'Tailscale' } | Set-NetConnectionProfile -NetworkCategory Private -ErrorAction SilentlyContinue
-Remove-NetFirewallRule -DisplayName 'IA Local (Open WebUI)' -ErrorAction SilentlyContinue
-Remove-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -ErrorAction SilentlyContinue
-Remove-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -ErrorAction SilentlyContinue
-New-NetFirewallRule -DisplayName 'IA Local (rede de casa)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress LocalSubnet -Action Allow -Profile Any | Out-Null
-New-NetFirewallRule -DisplayName 'IA Local (Tailscale)' -Direction Inbound -Protocol TCP -LocalPort $lista -RemoteAddress 100.64.0.0/10 -Action Allow -Profile Any | Out-Null
-# Acordar pela rede (Wake-on-LAN): liga a opcao nas placas de rede, se existir
-Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
-  `$n = `$_.Name
-  Get-NetAdapterAdvancedProperty -Name `$n -ErrorAction SilentlyContinue | Where-Object { `$_.DisplayName -match 'Magic|Wake on|WoL|Acordar' } | ForEach-Object {
-    `$v = `$_.ValidDisplayValues | Where-Object { `$_ -match 'Enabl|Ativ|On' } | Select-Object -First 1
-    if (`$v) { Set-NetAdapterAdvancedProperty -Name `$n -DisplayName `$_.DisplayName -DisplayValue `$v -ErrorAction SilentlyContinue }
-  }
-  try { Set-NetAdapterPowerManagement -Name `$n -WakeOnMagicPacket Enabled -ErrorAction SilentlyContinue } catch { }
-  powercfg /deviceenablewake "`$(`$_.InterfaceDescription)" 2>`$null | Out-Null
-}
-"@
-try {
-  $p = Start-Process powershell -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $fw
-  if ($p.ExitCode -eq 0) { Ok "Firewall: portas $lista abertas na rede de casa e no Tailscale (pedido de administrador feito agora, so uma vez)" }
-  else { Aviso "Nao foi possivel configurar a firewall." }
-} catch { Aviso "Permissao de administrador recusada. O telemovel pode nao conseguir ligar." }
+Titulo "Firewall e rede"
+if ($script:FwFeitoJunto) {
+  Ok "Firewall: portas $lista abertas (feito no mesmo pedido de administrador das pastas)"
+  Escrever-Utf8 $fwMarca $fwHash
+} elseif (-not $script:FwPendente) {
+  Ok "Firewall ja configurada (portas $lista): nao e preciso pedir permissao de administrador"
+} elseif (Executar-Admin $fw) {
+  Ok "Firewall: portas $lista abertas na rede de casa e no Tailscale (feito so desta vez)"
+  Escrever-Utf8 $fwMarca $fwHash
+} else { Aviso "Nao foi possivel configurar a firewall (permissao recusada?). O telemovel pode nao conseguir ligar." }
 
 # Aviso para a bandeja: enquanto este ficheiro existir (e este processo estiver vivo) nao religa os servicos parados
 $script:bloqueio = Join-Path $HOME 'IA-Local-instalacao.lock'
@@ -785,11 +817,16 @@ foreach ($nomePasta in 'open-webui', 'conectores', 'IA-Local-registos', 'ComfyUI
     if ($item -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) { $ehLink = $true }
     $escreve = $true
     try { $sonda = Join-Path $pp '.sonda.tmp'; [IO.File]::WriteAllText($sonda, 'x'); Remove-Item -LiteralPath $sonda -Force -ErrorAction SilentlyContinue } catch { $escreve = $false }
-    if (($ehLink -or -not $escreve) -and $pastaCentral) {
+    $alvoOk = $true
+    if ($ehLink -and $pastaCentral) {
+      try { $alvoOk = ((@($item.Target) | Select-Object -First 1).TrimEnd('\') -ieq (Join-Path $pastaCentral $nomePasta).TrimEnd('\')) } catch { $alvoOk = $true }
+    }
+    if ($ehLink -and $escreve -and $alvoOk -and $pastaCentral) { }
+    elseif (($ehLink -or -not $escreve) -and $pastaCentral) {
       # O utilizador escolheu uma pasta central: nunca a abandonamos; religa-se com elevacao
       [void](Juncoes-Elevadas @(,@($pp, (Join-Path $pastaCentral $nomePasta))))
       if (Pasta-Escreve $pp) { Ok "Ligacao $nomePasta reposta para $pastaCentral" }
-      else { Falha "A pasta $pp (ligada a $pastaCentral) continua sem aceitar escrita. Aceita o pedido de administrador do Windows e volta a correr." }
+      else { Falha "A pasta $pp (ligada a $pastaCentral) continua sem aceitar escrita. Volta a correr o instalador e aceita o pedido do Windows." }
     }
     elseif ($ehLink -or -not $escreve) {
       $alvo = ''
