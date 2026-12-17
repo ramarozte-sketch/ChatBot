@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.3
+version: 4.4
 """
 import asyncio
 import json
@@ -429,9 +429,12 @@ def _trechos(codigo: str, probs: list) -> str:
 def _aplicar_blocos(codigo: str, resposta: str) -> tuple:
     """Aplica blocos PROCURAR/SUBSTITUIR devolvidos pelo modelo. Devolve (codigo, quantos aplicados)."""
     n = 0
-    padrao = re.compile(r"<<<+\s*PROCURAR\s*\n(.*?)\n=+\s*\n(.*?)\n>>>+\s*FIM", re.DOTALL)
-    for m in padrao.finditer(resposta):
+    padrao = re.compile(r"<<<+\s*(?:PROCURAR|SEARCH)\s*\n(.*?)\n=+\s*\n(.*?)\n>>>+\s*(?:FIM|REPLACE)", re.DOTALL)
+    for m in padrao.finditer(resposta or ""):
         antes, depois = m.group(1), m.group(2)
+        # cercas ``` que o modelo poe a volta das linhas
+        antes = re.sub(r"^\s*```[\w-]*\s*\n|\n\s*```\s*$", "", antes)
+        depois = re.sub(r"^\s*```[\w-]*\s*\n|\n\s*```\s*$", "", depois)
         antes = re.sub(r"^\s*\d+\|\s?", "", antes, flags=re.MULTILINE) if re.match(r"^\s*\d+\|", antes) else antes
         if antes.strip() == "FIM_DO_SCRIPT":
             k = codigo.lower().rfind("</script>")
@@ -454,6 +457,80 @@ def _aplicar_blocos(codigo: str, resposta: str) -> tuple:
             codigo = "\n".join(lin_c)
             n += 1
     return codigo, n
+
+
+def _fim_declaracao(js: str, i: int) -> int:
+    """Fim (indice exclusivo) da declaracao de topo que comeca em i: chavetas equilibradas, ignorando texto e comentarios."""
+    prof, j, n, viu = 0, i, len(js), False
+    while j < n:
+        c = js[j]
+        if c in "\"'`":
+            q = c
+            j += 1
+            while j < n and js[j] != q:
+                j += 2 if js[j] == "\\" else 1
+        elif js.startswith("//", j):
+            j = js.find("\n", j)
+            j = n if j < 0 else j
+            continue
+        elif js.startswith("/*", j):
+            j = js.find("*/", j + 2)
+            j = n if j < 0 else j + 1
+        elif c in "{([":
+            prof += 1
+            viu = True
+        elif c in "})]":
+            prof -= 1
+            if prof == 0 and viu and c == "}":
+                k = j + 1
+                while k < n and js[k] in " \t":
+                    k += 1
+                if k < n and js[k] == ";":
+                    k += 1
+                # function/class acabam no "}"; const x = {...}; acaba no ";"
+                if not re.match(r"\s*[.,?(:+\-*/&|]", js[k:k + 3]):
+                    return k
+        elif c == ";" and prof == 0:
+            return j + 1
+        j += 1
+    return n
+
+
+def _sem_duplicados(codigo: str) -> tuple:
+    """Remove declaracoes de topo repetidas no JavaScript (function/class/const/let/var com o mesmo nome): o modelo,
+    ao reescrever, cola por vezes uma segunda versao. Fica a ULTIMA (a mais recente). Devolve (codigo, nomes removidos)."""
+    removidos = []
+    blocos = list(re.finditer(r"(<script\b(?![^>]*\bsrc=)[^>]*>)(.*?)(</script\s*>)", codigo, re.IGNORECASE | re.DOTALL)) or []
+    if not blocos and not re.search(r"<html|<!doctype", codigo[:300], re.IGNORECASE):
+        blocos = [None]
+    novo = codigo
+    for b in reversed(blocos):
+        js = b.group(2) if b else codigo
+        decl = re.compile(r"^(?:export\s+)?(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|class\s+([A-Za-z_$][\w$]*)\b|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=)", re.MULTILINE)
+        vistos = {}
+        for m in decl.finditer(js):
+            nome = m.group(1) or m.group(2) or m.group(3)
+            vistos.setdefault(nome, []).append((m.start(), _fim_declaracao(js, m.start())))
+        cortes = []
+        for nome, ocs in vistos.items():
+            if len(ocs) > 1:
+                cortes += ocs[:-1]
+                removidos.append(nome)
+        if not cortes:
+            continue
+        for a, z in sorted(cortes, reverse=True):
+            js = js[:a] + js[z:]
+        novo = (novo[:b.start(2)] + js + novo[b.end(2):]) if b else js
+    return novo, sorted(set(removidos))
+
+
+EDITAR = (
+    "Es um programador a alterar um ficheiro que ja existe. NAO reescrevas o ficheiro: devolve APENAS as alteracoes, em blocos neste formato exato "
+    "(um bloco por sitio alterado, o menor possivel, com 2-3 linhas de contexto para ser unico):\n"
+    "<<<<<<< PROCURAR\n(linhas exatas copiadas do ficheiro atual)\n=======\n(as mesmas linhas ja alteradas)\n>>>>>>> FIM\n"
+    "Para acrescentar codigo no fim do script usa PROCURAR com a unica linha FIM_DO_SCRIPT. Para apagar, deixa a parte de baixo vazia. "
+    "Nao dupliques funcoes nem variaveis que ja existem: altera-as no sitio. Usa os nomes que ja existem no ficheiro. Sem explicacoes."
+)
 
 
 CORRIGIR = (
@@ -521,6 +598,8 @@ class Filter:
     ultimo_incompleto = False
     ultima_verificacao: list | None = []
     formato_problema = ""
+    duplicados_removidos: list = []
+    editado = False
     ultimas_correcoes = 0
 
     async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "", ext: str = "html") -> str:
@@ -609,14 +688,47 @@ class Filter:
                 pass
         return total
 
+    async def _editar(self, modelo: str, base: str, pedido: str, ext: str, emitter=None):
+        """Alteracao de um ficheiro que ja existe: o modelo devolve so as partes a mudar (muito mais rapido e sem estragar o resto).
+        Devolve o ficheiro alterado, ou None se nao conseguir (passa-se a reescrita completa)."""
+        try:
+            if emitter:
+                await emitter({"type": "status", "data": {"description": "A alterar so as partes necessarias do ficheiro...", "done": False}})
+            erros = await asyncio.to_thread(_verificar, base, ext) if ext in ("html", "js") else []
+            conv = [{"role": "system", "content": EDITAR},
+                    {"role": "user", "content": "FICHEIRO ATUAL:\n" + base[:60000]
+                     + ("\n\nERROS QUE O VERIFICADOR ENCONTROU NO FICHEIRO (corrige-os tambem):\n- " + "\n- ".join(erros) if erros else "")
+                     + "\n\nPEDIDO DO UTILIZADOR:\n" + pedido[:4000]}]
+            async with httpx.AsyncClient(timeout=1500) as c:
+                resp, _ = await self._passo(c, modelo, conv)
+            novo, n = _aplicar_blocos(base, resp or "")
+            if not n or novo == base:
+                return None
+            if ext in ("html", "js"):
+                novo, _ = _sem_duplicados(novo)
+                depois = await asyncio.to_thread(_verificar, novo, ext)
+                # So aceita se nao estragou: os erros de sintaxe tem de diminuir ou ficar iguais
+                sint = lambda l: len([p for p in l if "SyntaxError" in p or p.startswith("Linha")])
+                if sint(depois) > sint(erros):
+                    return None
+            self.editado = True
+            return novo
+        except Exception:
+            return None
+
     async def _rever(self, modelo: str, codigo: str, ext: str, emitter=None) -> str:
         """Verifica o codigo gerado e pede ao modelo correcoes cirurgicas (ate 2 voltas)."""
         self.ultima_verificacao, self.ultimas_correcoes = [], 0
+        self.duplicados_removidos = []
         if ext not in ("html", "js"):
             return codigo
         if not _node():
             self.ultima_verificacao = None
         try:
+            # Primeiro o que se corrige sem o modelo: declaracoes repetidas (a causa de "Identifier ... has already been declared")
+            if ext in ("html", "js"):
+                codigo, dup = _sem_duplicados(codigo)
+                self.duplicados_removidos = dup
             probs = await asyncio.to_thread(_verificar, codigo, ext)
             inicial = len(probs)
             for volta in range(2):
@@ -624,9 +736,12 @@ class Filter:
                     break
                 if emitter:
                     await emitter({"type": "status", "data": {"description": f"Verificador: {len(probs)} problema(s) encontrado(s); a corrigir (volta {volta + 1})...", "done": False}})
+                funcs = sorted(set(re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)", codigo)))[:80]
                 conv = [{"role": "system", "content": CORRIGIR},
-                        {"role": "user", "content": "PROBLEMAS:\n- " + "\n- ".join(probs) + "\n\nEXCERTOS DO FICHEIRO (numero de linha | codigo):\n"
-                         + (_trechos(codigo, probs) or codigo[-6000:])}]
+                        {"role": "user", "content": "PROBLEMAS:\n- " + "\n- ".join(probs)
+                         + ("\n\nFUNCOES QUE JA EXISTEM (usa estas, nao cries outras iguais): " + ", ".join(funcs) if funcs else "")
+                         + "\n\nEXCERTOS DO FICHEIRO (numero de linha | codigo):\n"
+                         + (_trechos(codigo, probs) or codigo[-6000:]) + "\n\nFIM DO SCRIPT ATUAL:\n" + codigo[-1500:]}]
                 async with httpx.AsyncClient(timeout=900) as c:
                     resp, _ = await self._passo(c, modelo, conv)
                 novo, n = _aplicar_blocos(codigo, resp or "")
@@ -735,7 +850,15 @@ class Filter:
                     ext_pedido = ext_base or fmt_msg
                 if ext_pedido == "html" and not nome_base:
                     ext_pedido = _formato(" ".join(_texto(mm) for mm in msgs0 if mm.get("role") == "user"))
-                codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
+                self.editado = False
+                codigo = None
+                # Ficheiro que ja existe e o mesmo formato: altera so o necessario; senao (ou se falhar) escreve o ficheiro inteiro
+                if base and nome_base and ext_pedido in ("html", "js", "py", "css", "json", "md", "txt", "kt", "java", "ps1", "sh", "sql") \
+                        and not re.search(r"\b(do zero|de raiz|reescreve tudo|novo ficheiro|outra vez de raiz)\b", txt0, re.IGNORECASE):
+                    base_limpa = _so_documento(base) if ext_pedido == "html" else base
+                    codigo = await self._editar(modelo0, base_limpa, txt0, ext_pedido, __event_emitter__)
+                if codigo is None:
+                    codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
                 codigo = await self._rever(modelo0, codigo, ext_pedido, __event_emitter__)
                 if codigo.count("\n") + 1 >= (2 if ext_pedido in ("xlsx", "csv", "json") else 8):
                     m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE)
@@ -757,6 +880,10 @@ class Filter:
                         # O modelo ve SO esta frase (sem o historico nem os pedidos anteriores): assim nao volta a escrever o codigo no chat
                         tipo = f" ({NOMES_FMT[ext]}, como pediste)" if ext in NOMES_FMT and ext != "html" else ""
                         frase = f"Criei o ficheiro {nome}{tipo} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
+                        if self.editado:
+                            frase += " Alterei so as partes necessarias (o resto do ficheiro ficou igual)."
+                        if self.duplicados_removidos:
+                            frase += " Removi codigo repetido: " + ", ".join(self.duplicados_removidos[:6]) + "."
                         if self.formato_problema:
                             frase += f" Atencao: o conteudo pode nao estar bem no formato {NOMES_FMT.get(ext, ext)} ({self.formato_problema})."
                         if self.ultima_verificacao is None:
