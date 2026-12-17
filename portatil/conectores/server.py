@@ -1603,8 +1603,36 @@ def reiniciar_servico(nome: str) -> str:
     return f"{sv.get('nome', nome)} a reiniciar (pode demorar até 1 minuto)."
 
 
-def libertar_gpu() -> str:
+PAUSA_LLAMA = Path.home() / "IA-Local-pausa-llama.txt"
+
+
+def pausar_llama(minutos: int = 20) -> bool:
+    """Para o llama-server (Qwen4 rapido) e impede a bandeja de o religar durante `minutos` (ou ate retomar_llama).
+    Ele fica com a memoria da placa ocupada o tempo todo; para o Qwen-Image-Edit (20B) a placa de 8 GB tem de estar livre,
+    senao o ComfyUI passa tudo para a RAM e uma edicao de 1-3 minutos nunca mais acaba."""
+    if os.name != "nt":
+        return False
+    try:
+        PAUSA_LLAMA.write_text(str(int(time.time()) + minutos * 60), encoding="utf-8")
+    except Exception:
+        return False
+    r = subprocess.run(["taskkill", "/IM", "llama-server.exe", "/F"], capture_output=True,
+                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return r.returncode == 0
+
+
+def retomar_llama() -> str:
+    try:
+        PAUSA_LLAMA.unlink(missing_ok=True)
+    except Exception:
+        pass
+    return "O Qwen4 rápido volta a ligar-se dentro de segundos."
+
+
+def libertar_gpu(pesado: bool = False) -> str:
     out = []
+    if pesado and pausar_llama():
+        out.append("Qwen4 rápido em pausa")
     try:
         r = httpx.get("http://127.0.0.1:11434/api/ps", timeout=3).json()
         for m in r.get("models") or []:
@@ -2574,6 +2602,10 @@ class ChaveDeAcesso:
                     res = await asyncio.to_thread(reiniciar_servico, sv)
                 elif a == "gpu":
                     res = await asyncio.to_thread(libertar_gpu)
+                elif a == "gpu-pesado":
+                    res = await asyncio.to_thread(libertar_gpu, True)
+                elif a == "retomar-llama":
+                    res = retomar_llama()
                 elif a == "dormir":
                     res = dormir()
                 elif a == "atualizar":

@@ -315,6 +315,9 @@ fun ImagesScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                             Text("Gerar imagem")
                         }
                     }
+                    if (st.imageBusy) {
+                        TextButton(onClick = { vm.cancelImage() }, modifier = Modifier.fillMaxWidth()) { Text("Cancelar") }
+                    }
                     st.imageError?.let { e ->
                         Surface(
                             shape = RoundedCornerShape(10.dp),
@@ -457,7 +460,8 @@ private fun ImageViewer(
                     Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
-                        Text(status ?: "A trabalhar…", color = Color.White, style = MaterialTheme.typography.bodySmall)
+                        Text(status ?: "A trabalhar…", color = Color.White, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                        TextButton(onClick = { vm.cancelImage() }) { Text("Cancelar") }
                     }
                 }
                 Text(

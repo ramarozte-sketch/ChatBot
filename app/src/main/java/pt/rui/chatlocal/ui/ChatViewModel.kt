@@ -2120,11 +2120,19 @@ class ChatViewModel(private val app: Application) {
     }
 
     /** Corre uma tarefa de imagem com o indicador de progresso e a notificacao. */
+    private var imageJobHandle: kotlinx.coroutines.Job? = null
+
+    /** Cancela a imagem em curso (o ComfyUI tambem e interrompido). */
+    fun cancelImage() {
+        imageJobHandle?.cancel()
+        toast("Imagem cancelada")
+    }
+
     private fun imageJob(title: String, block: suspend () -> GeneratedImage) {
         if (_ui.value.imageBusy) return
         _ui.update { it.copy(imageBusy = true, imageError = null, imageStatus = "A preparar…") }
         GenerationService.start(app, title)
-        viewModelScope.launch {
+        imageJobHandle = viewModelScope.launch {
             var ok = false
             try {
                 block()
@@ -2236,8 +2244,18 @@ class ChatViewModel(private val app: Application) {
         // Preferido: Qwen-Image-Edit (segue instrucoes). Senao img2img classico com a instrucao em primeiro lugar.
         val qwen = runCatching { imageApi.qwenEditConfig(comfy) }.getOrNull()
         val bytes = if (qwen != null) {
-            status("A editar com o Qwen-Image-Edit (1–3 min)…")
-            imageApi.editQwen(comfy, qwen, source, sourceName, instruction, strength.toDouble(), seed, status)
+            // O Qwen4 rapido (llama.cpp) fica com a placa ocupada: em pausa durante a edicao, senao o ComfyUI passa
+            // o modelo de 20B para a RAM e a edicao nunca mais acaba. Retoma sempre no fim (mesmo com erro ou cancelamento).
+            status("A libertar a placa gráfica para a edição…")
+            val pausou = runCatching { laptopTarget()?.let { (b, k) -> laptop.action(b, k, "gpu-pesado") } }.isSuccess
+            try {
+                status("A editar com o Qwen-Image-Edit (1–3 min)…")
+                imageApi.editQwen(comfy, qwen, source, sourceName, instruction, strength.toDouble(), seed, status)
+            } finally {
+                if (pausou) kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                    runCatching { laptopTarget()?.let { (b, k) -> laptop.action(b, k, "retomar-llama") } }
+                }
+            }
         } else {
             val ckpt = localCheckpoint(comfy)
             val prompt = "($instruction:1.4)" + if (basePrompt.isNotBlank()) ", $basePrompt" else ""

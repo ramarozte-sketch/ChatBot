@@ -87,14 +87,33 @@ class ImageClient {
 
         onProgress("A gerar no portátil…")
         val started = System.currentTimeMillis()
+        var voltas = 0
+        var perdido = 0
+        var terminou = false
+        try {
         while (true) {
             delay(1500)
+            voltas++
             val secs = (System.currentTimeMillis() - started) / 1000
-            onProgress("A gerar no portátil… ${secs}s")
-            if (secs > maxSegundos) throw IOException("O ComfyUI demorou demasiado (mais de ${maxSegundos / 60} minutos)")
+            if (secs > maxSegundos) throw IOException("O ComfyUI demorou demasiado (mais de ${maxSegundos / 60} minutos). A placa gráfica pode estar ocupada por outro modelo: usa \"Libertar a placa\" e tenta de novo.")
             val hist = http.newCall(Request.Builder().url("$comfy/history/$promptId").get().build())
                 .execute().use { r -> JSONObject(r.body?.string().orEmpty().ifBlank { "{}" }) }
-            val entry = hist.optJSONObject(promptId) ?: continue
+            val entry = hist.optJSONObject(promptId)
+            if (entry == null) {
+                // Ainda na fila ou a correr? Se o ComfyUI ja nao o conhece (reiniciou, ficou sem memoria), para de esperar.
+                if (voltas % 4 == 0) {
+                    val fila = estadoFila(comfy, promptId)
+                    when {
+                        fila == null -> {}
+                        fila < 0 -> { perdido++; if (perdido >= 2) throw IOException("O ComfyUI deixou de ter o pedido (reiniciou ou ficou sem memória). Tenta de novo.") }
+                        fila > 0 -> { perdido = 0; onProgress("Na fila do ComfyUI ($fila à frente)… ${secs}s"); continue }
+                        else -> perdido = 0
+                    }
+                }
+                onProgress("A gerar no portátil… ${secs}s")
+                continue
+            }
+            onProgress("A gerar no portátil… ${secs}s")
             val status = entry.optJSONObject("status")
             if (status?.optString("status_str") == "error") {
                 val msgs = status.optJSONArray("messages")?.toString()?.take(400).orEmpty()
@@ -106,11 +125,45 @@ class ImageClient {
             val img = images.getJSONObject(0)
             val url = "$comfy/view?filename=" + enc(img.optString("filename")) +
                 "&subfolder=" + enc(img.optString("subfolder")) + "&type=" + enc(img.optString("type", "output"))
+            terminou = true
             return withContext(Dispatchers.IO) {
                 http.newCall(Request.Builder().url(url).get().build()).execute().use { r ->
                     if (!r.isSuccessful) throw IOException("Não foi possível descarregar a imagem (${r.code})")
                     r.body?.bytes() ?: throw IOException("Imagem vazia")
                 }
+            }
+        }
+        } finally {
+            // Cancelado, erro ou tempo esgotado: tira o pedido da fila e interrompe-o, para nao ficar a ocupar a placa
+            if (!terminou) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { cancelarNoComfy(comfy, promptId) }
+        }
+    }
+
+    /** Posicao na fila: 0 = a correr, n = n pedidos a frente, -1 = o ComfyUI nao o conhece, null = nao foi possivel ver. */
+    private fun estadoFila(comfy: String, promptId: String): Int? = runCatching {
+        http.newCall(Request.Builder().url("$comfy/queue").get().build()).execute().use { r ->
+            if (!r.isSuccessful) return@use null
+            val q = JSONObject(r.body?.string().orEmpty())
+            fun ids(a: org.json.JSONArray?) = (0 until (a?.length() ?: 0)).map { a!!.optJSONArray(it)?.optString(1).orEmpty() }
+            val running = ids(q.optJSONArray("queue_running"))
+            val pending = q.optJSONArray("queue_pending")
+            if (promptId in running) return@use 0
+            // queue_pending: [numero, id, ...]; os de numero menor correm primeiro
+            val lista = (0 until (pending?.length() ?: 0)).mapNotNull { pending!!.optJSONArray(it) }
+            val meu = lista.firstOrNull { it.optString(1) == promptId } ?: return@use -1
+            running.size + lista.count { it.optDouble(0) < meu.optDouble(0) }
+        }
+    }.getOrNull()
+
+    private fun cancelarNoComfy(comfy: String, promptId: String) {
+        runCatching {
+            val del = JSONObject().put("delete", org.json.JSONArray().put(promptId))
+            http.newCall(Request.Builder().url("$comfy/queue").post(del.toString().toRequestBody(json)).build()).execute().close()
+        }
+        runCatching {
+            if (estadoFila(comfy, promptId) == 0) {
+                val body = JSONObject().put("prompt_id", promptId)
+                http.newCall(Request.Builder().url("$comfy/interrupt").post(body.toString().toRequestBody(json)).build()).execute().close()
             }
         }
     }
@@ -180,7 +233,7 @@ class ImageClient {
                 .put("seed", seed).put("steps", 4).put("cfg", 1.0).put("sampler_name", "euler").put("scheduler", "simple").put("denoise", denoise)))
             .put("30", node("VAEDecode", JSONObject().put("samples", link("10", 0)).put("vae", link("6", 0))))
             .put("31", node("SaveImage", JSONObject().put("filename_prefix", "ChatLocal_edit").put("images", link("30", 0))))
-        runWorkflow(comfy, wf, onProgress, outNode = "31", maxSegundos = 1800)
+        runWorkflow(comfy, wf, onProgress, outNode = "31", maxSegundos = 900)
     }
 
     /** Edita uma imagem a partir de uma descricao (img2img). strength 0.2 = pouco, 0.8 = muito. */

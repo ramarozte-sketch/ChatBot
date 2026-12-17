@@ -56,7 +56,16 @@ $ficheiroDesligado = Join-Path $HOME 'IA-Local-desligado.txt'
 function Lista-Desligados { if (Test-Path $ficheiroDesligado) { @(Get-Content $ficheiroDesligado -ErrorAction SilentlyContinue | Where-Object { $_ }) } else { @() } }
 function Marcar-Desligado($k) { $l = @(Lista-Desligados) + $k | Select-Object -Unique; Set-Content -Path $ficheiroDesligado -Value $l -Encoding ASCII }
 function Limpar-Desligado($k) { $l = @(Lista-Desligados | Where-Object { $_ -ne $k }); if ($l.Count) { Set-Content -Path $ficheiroDesligado -Value $l -Encoding ASCII } else { Remove-Item $ficheiroDesligado -Force -ErrorAction SilentlyContinue } }
+# Pausa do llama.cpp (Qwen4 rapido): a app pede-a antes de uma edicao de imagem pesada, para a placa ficar livre.
+# O ficheiro tem a hora (segundos Unix) em que a pausa acaba; sem retoma da app, acaba sozinha.
+$pausaLlama = Join-Path $HOME 'IA-Local-pausa-llama.txt'
+function LlamaPausado {
+  if (-not (Test-Path $pausaLlama)) { return $false }
+  try { return ([long]((Get-Content $pausaLlama -Raw).Trim()) -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) } catch { return $false }
+}
+
 function Ligar($k) {
+  if ($k -eq 'qwen4-llamacpp' -and (LlamaPausado)) { return }
   Limpar-Desligado $k
   if ($k -eq 'ollama') {
     if ((Test-Path $ollamaApp) -and -not (Escuta 11434)) { Start-Process $ollamaApp }
@@ -145,6 +154,7 @@ function Actualizar {
     # Reinicio automatico: so se ja esteve a correr, nao foi desligado por mim e nao ha uma atualizacao em curso
     if ($ligado) { $i.visto = $true; $i.falhas = 0 }
     elseif ($emInstalacao) { $i.falhas = 0 }
+    elseif ($k -eq 'qwen4-llamacpp' -and (LlamaPausado)) { $i.falhas = 0; $i.visto = $true }   # em pausa para uma imagem: volta a ligar-se quando a pausa acabar
     elseif ((Lista-Desligados) -contains $k) { $i.falhas = 0; $i.visto = $false }   # desligado no Painel: nao voltar a ligar
     elseif ($i.visto -and -not $i.manual -and -not $script:atualizando) {
       $i.falhas++

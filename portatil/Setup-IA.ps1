@@ -1520,6 +1520,10 @@ if (-not (Escuta 11434) -and ($desl -notcontains 'ollama')) {
 $lista = [ordered]@{ 'qwen4-llamacpp' = 8081; 'openwebui' = 8080; 'comfyui' = 8188; 'conectores' = 8765 }
 foreach ($k in $lista.Keys) {
   if ($desl -contains $k) { continue }
+  if ($k -eq 'qwen4-llamacpp') {
+    $pf = Join-Path $HOME 'IA-Local-pausa-llama.txt'
+    if (Test-Path $pf) { try { if ([long]((Get-Content $pf -Raw).Trim()) -gt [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()) { continue } } catch { } }
+  }
   $cmd = Join-Path $web "Iniciar-$k.cmd"
   if (-not (Test-Path $cmd) -or (Escuta $lista[$k])) { continue }
   if ($procs | Where-Object { $_.Name -eq 'cmd.exe' -and $_.CommandLine -like "*Iniciar-$k.cmd*" }) { continue }
