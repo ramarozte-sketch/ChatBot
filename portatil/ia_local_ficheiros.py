@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.2
+version: 4.3
 """
 import asyncio
 import json
@@ -29,7 +29,7 @@ EXT = {"html": "html", "htm": "html", "python": "py", "py": "py", "javascript": 
        "kotlin": "kt", "java": "java", "bash": "sh", "sh": "sh", "powershell": "ps1", "ps1": "ps1", "markdown": "md", "md": "md",
        "csv": "csv", "xml": "xml", "sql": "sql", "txt": "txt", "text": "txt", "c": "c", "cpp": "cpp", "yaml": "yml", "yml": "yml"}
 CRIAR = re.compile(
-    r"\b(cria|criar|faz|fazer|gera|gerar|escreve|escrever|d[aá]-?me|desenvolve|programa|quero|preciso|gostava|monta|prepara)\b(?!\s+(?:saber|perceber|entender|ver)\b).{0,60}\b(jogo|p[aá]gina|html|script|aplica[cç][aã]o|programa|calculadora|quiz|ficheiro|site|app|formul[aá]rio|painel|excel|xlsx|folha de c[aá]lculo|planilha|word|docx|csv|relat[oó]rio|documento)\b",
+    r"\b(cria|criar|faz|fazer|gera|gerar|escreve|escrever|d[aá]-?me|desenvolve|programa|quero|preciso|gostava|monta|prepara)\b(?!\s+(?:saber|perceber|entender|ver)\b).{0,60}\b(jogo|p[aá]gina|html|script|aplica[cç][aã]o|programa|calculadora|quiz|ficheiro|site|app|formul[aá]rio|painel|excel|xlsx|folha de c[aá]lculo|planilha|word|docx|csv|relat[oó]rio|documento|apresenta[cç][aã]o|power ?point|pptx|slides|diapositivos|pdf|svg|json|or[cç]amento|tabela|lista)\b",
     re.IGNORECASE | re.DOTALL,
 )
 CAMINHO = re.compile(r"([A-Za-z]:[\\/]|~[\\/]|%USERPROFILE%|\\\\[A-Za-z0-9_.-]+\\)")
@@ -44,15 +44,36 @@ DICA_DISCO = (
     "Tens ferramentas que acedem ao disco do portatil por caminho completo: pc_listar (listar pasta), pc_ler (ler ficheiro), "
     "pc_escrever (gravar), pc_procurar. Usa o caminho exatamente como o utilizador o deu. Nao digas que nao tens acesso: usa a ferramenta."
 )
+# Extensoes que se podem pedir pelo nome do ficheiro (ex.: "cria o orcamento.xlsx")
+EXTS = r"xlsx|docx|pptx|pdf|csv|json|md|txt|py|js|ts|html?|css|svg|xml|sql|sh|ps1|bat|kt|java|c|cpp|yml|yaml"
+FICH_EXT = re.compile(r"\b[\w\-]{1,60}\.(" + EXTS + r")\b", re.IGNORECASE)
 FORMATOS = [
-    ("xlsx", re.compile(r"\b(excel|xlsx|folha de c[aá]lculo|planilha|spreadsheet)\b", re.IGNORECASE)),
+    ("xlsx", re.compile(r"\b(excel|xlsx|folhas? de c[aá]lculo|planilha|spreadsheet)\b", re.IGNORECASE)),
     ("docx", re.compile(r"\b(word|docx)\b", re.IGNORECASE)),
+    ("pptx", re.compile(r"\b(power ?point|pptx|apresenta[cç](?:[aã]o|[oõ]es)|diapositivos|slides)\b", re.IGNORECASE)),
+    ("pdf", re.compile(r"\bpdf\b", re.IGNORECASE)),
     ("csv", re.compile(r"\bcsv\b", re.IGNORECASE)),
     ("json", re.compile(r"\bjson\b", re.IGNORECASE)),
-    ("md", re.compile(r"\bmarkdown\b|\.md\b", re.IGNORECASE)),
-    ("txt", re.compile(r"\.txt\b|ficheiro de texto", re.IGNORECASE)),
-    ("py", re.compile(r"\bpython\b|\.py\b|\b(script|programa)\b", re.IGNORECASE)),
+    ("svg", re.compile(r"\bsvg\b", re.IGNORECASE)),
+    ("xml", re.compile(r"\bxml\b", re.IGNORECASE)),
+    ("sql", re.compile(r"\bsql\b", re.IGNORECASE)),
+    ("ps1", re.compile(r"\bpowershell\b", re.IGNORECASE)),
+    ("sh", re.compile(r"\b(bash|shell script)\b", re.IGNORECASE)),
+    ("kt", re.compile(r"\bkotlin\b", re.IGNORECASE)),
+    ("js", re.compile(r"\b(javascript|node\.?js)\b", re.IGNORECASE)),
+    ("md", re.compile(r"\bmarkdown\b", re.IGNORECASE)),
+    ("txt", re.compile(r"ficheiro de texto|texto simples|\btxt\b", re.IGNORECASE)),
+    ("py", re.compile(r"\bpython\b|\b(script|programa)\b", re.IGNORECASE)),
 ]
+NOMES_FMT = {"xlsx": "Excel", "docx": "Word", "pptx": "PowerPoint", "pdf": "PDF", "csv": "CSV", "json": "JSON", "py": "Python",
+             "md": "Markdown", "txt": "texto", "svg": "SVG", "js": "JavaScript", "html": "HTML", "sql": "SQL", "ps1": "PowerShell"}
+# Pedido explicito de formato ("em Excel", "no formato PDF", "um ficheiro .docx"): conta como pedido de ficheiro mesmo sem "cria/faz"
+PEDE_FMT = re.compile(r"\b(em|no|num|numa|para|formato|ficheiro|documento|exporta\w*|converte\w*|guarda\w*|passa\w*)\s+(de\s+|em\s+|o\s+|a\s+)?\.?(excel|xlsx|word|docx|power ?point|pptx|pdf|csv|json|markdown|svg)\b", re.IGNORECASE)
+
+
+def _sem_caminhos(txt: str) -> str:
+    """Tira enderecos e caminhos (https://..., C:\\pasta\\a.py, /x/y.json): um ficheiro mencionado nao e um ficheiro pedido."""
+    return re.sub(r"https?://\S+|\S*[\\/]\S*", " ", txt or "")
 PARADAS = {"quero", "criar", "cria", "faz", "fazer", "gera", "gerar", "para", "como", "esta", "este", "isso", "ficheiro", "excel", "folha", "calculo", "word",
            "documento", "preciso", "podes", "gostava", "uma", "umas", "pode", "tenha", "seja", "mais", "muito", "ficheiros", "planilha", "docx", "xlsx"}
 GERAR_FMT = {
@@ -63,11 +84,63 @@ GERAR_FMT = {
     "docx": ("Devolve APENAS o texto do documento Word, sem explicacoes: '# ' para titulos, '## ' para subtitulos, '- ' para listas, '1. ' para listas numeradas, "
              "e paragrafos normais. O resultado sera um ficheiro .docx real. NAO faças HTML."),
     "csv": "Devolve APENAS o conteudo CSV (primeira linha com cabecalhos, separador virgula), sem markdown nem explicacoes. NAO faças HTML.",
+    "pptx": ("Devolve APENAS o conteudo da apresentacao PowerPoint, sem explicacoes: cada diapositivo comeca com '# Titulo do diapositivo' e tem "
+             "3 a 6 pontos curtos com '- ' (sub-pontos com 2 espacos antes de '- '). O primeiro diapositivo e so o titulo da apresentacao. "
+             "O resultado sera um ficheiro .pptx real. NAO faças HTML nem codigo."),
+    "pdf": ("Devolve APENAS o texto do documento, sem explicacoes: '# ' para titulos, '## ' para subtitulos, '- ' para listas, '1. ' para listas "
+            "numeradas, e paragrafos normais. O resultado sera um ficheiro PDF real. NAO faças HTML nem codigo."),
+    "json": "Devolve APENAS JSON valido, sem markdown nem explicacoes.",
+    "svg": "Devolve APENAS o codigo SVG completo (a comecar por <svg e a acabar em </svg>), sem markdown nem explicacoes.",
 }
 
 
+def _valido(codigo: str, ext: str) -> str:
+    """Confirma que o conteudo esta mesmo no formato pedido. Devolve o problema ('' se estiver bem)."""
+    c = (codigo or "").strip()
+    if not c:
+        return "a resposta veio vazia"
+    e_html = bool(re.match(r"(<!doctype html|<html)", c[:200], re.IGNORECASE))
+    if ext != "html" and e_html:
+        return f"escreveste uma pagina HTML em vez de um ficheiro {NOMES_FMT.get(ext, ext)}"
+    try:
+        if ext == "xlsx":
+            try:
+                spec = json.loads(c)
+                if not (isinstance(spec, list) or spec.get("folhas") or spec.get("sheets")):
+                    return "o JSON nao tem a lista 'folhas'"
+            except ValueError:
+                if "," not in c.split("\n")[0] and ";" not in c.split("\n")[0]:
+                    return "nao e o JSON das folhas do Excel (nem um CSV)"
+        elif ext == "json":
+            json.loads(c)
+        elif ext == "py":
+            compile(c, "ficheiro.py", "exec")
+        elif ext == "csv":
+            if "," not in c.split("\n")[0] and ";" not in c.split("\n")[0]:
+                return "a primeira linha nao tem colunas separadas por virgulas"
+        elif ext == "svg":
+            if not re.search(r"<svg\b", c[:500], re.IGNORECASE):
+                return "nao comeca por <svg"
+        elif ext in ("docx", "pdf", "pptx", "md", "txt"):
+            if re.search(r"<(div|body|script|style)\b", c, re.IGNORECASE):
+                return "tem codigo HTML em vez de texto do documento"
+            if ext == "pptx" and not re.search(r"^# ", c, re.MULTILINE):
+                return "falta um titulo '# ' em cada diapositivo"
+    except SyntaxError as e:
+        return f"erro de sintaxe Python na linha {e.lineno}: {e.msg}"
+    except ValueError as e:
+        return f"JSON invalido: {e}"
+    return ""
+
+
 def _formato(txt: str) -> str:
-    """Formato pedido pelo utilizador (xlsx, docx, csv, py...); html por omissao (jogos, paginas, aplicacoes)."""
+    """Formato pedido pelo utilizador (xlsx, docx, csv, py...); html por omissao (jogos, paginas, aplicacoes).
+    O nome de ficheiro com extensao ganha sempre ("orcamento.xlsx")."""
+    txt = _sem_caminhos(txt)
+    m = FICH_EXT.search(txt or "")
+    if m:
+        e = m.group(1).lower()
+        return "html" if e == "htm" else ("yml" if e == "yaml" else e)
     for ext, rx in FORMATOS:
         if rx.search(txt or ""):
             return ext
@@ -447,6 +520,7 @@ class Filter:
 
     ultimo_incompleto = False
     ultima_verificacao: list | None = []
+    formato_problema = ""
     ultimas_correcoes = 0
 
     async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "", ext: str = "html") -> str:
@@ -464,6 +538,9 @@ class Filter:
             sis = "Escreve o ficheiro pedido, completo, sem explicacoes. " + GERAR_FMT[ext] + " Nao abrevias nem deixas partes por fazer."
         else:
             sis = f"Escreve APENAS o conteudo completo do ficheiro .{ext} pedido, sem explicacoes, sem markdown e sem texto antes ou depois. Nao abrevias nem deixas partes por fazer."
+        if ext != "html":
+            sis = (f"FORMATO OBRIGATORIO: o utilizador pediu um ficheiro {NOMES_FMT.get(ext, ext)} (.{ext}). Respeita isto acima de tudo: "
+                   f"nunca respondas noutro formato (nada de HTML, nem pagina web, nem explicacoes).\n" + sis)
         sis += (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")
         if base and ext == "html":
             base = _so_documento(base)
@@ -515,6 +592,21 @@ class Filter:
             if "</html>" not in total:
                 total += "\n</html>"
         self.ultimo_incompleto = incompleto
+        # Formato errado (ex.: pediu Excel e veio HTML): pede de novo, uma vez, a dizer exatamente o que falhou
+        self.formato_problema = _valido(total, ext) if ext != "html" else ""
+        if self.formato_problema:
+            try:
+                conv2 = [{"role": "system", "content": sis},
+                         {"role": "user", "content": pedido or "Cria o ficheiro pedido."},
+                         {"role": "user", "content": f"A tua resposta anterior estava errada: {self.formato_problema}. Responde de novo SO com o "
+                                                     f"conteudo do ficheiro .{ext}, exatamente no formato descrito nas instrucoes."}]
+                async with httpx.AsyncClient(timeout=1500) as c2:
+                    parte, _ = await self._passo(c2, modelo, conv2)
+                novo = _limpar(parte, primeira=True).strip("\n")
+                if not _valido(novo, ext):
+                    total, self.formato_problema = novo, ""
+            except Exception:
+                pass
         return total
 
     async def _rever(self, modelo: str, codigo: str, ext: str, emitter=None) -> str:
@@ -627,12 +719,20 @@ class Filter:
             # e um pedido de alteracao: gera o ficheiro completo outra vez, nunca codigo no chat
             if u0 and chat0 and not CRIAR.search(txt0) and (MODIFICAR.search(txt0) or not PERGUNTA.search(txt0)):
                 nome_base, base = self._base(chat0, msgs0)
-            if (self.valves.guardar_codigo_longo and u0 and (CRIAR.search(txt0) or base) and chat0 and tok0 and (anexos or not tem_anexos)
+            if (self.valves.guardar_codigo_longo and u0 and (CRIAR.search(txt0) or PEDE_FMT.search(_sem_caminhos(txt0)) or base) and chat0 and tok0 and (anexos or not tem_anexos)
                     and modelo0 and not modelo0.startswith(("IA Local", "ia_local"))):
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": "A gerar o ficheiro completo (pode demorar alguns minutos)...", "done": False}})
                 # Formato: o do ficheiro que ja existe na conversa; senao o que o utilizador pediu (Excel, Word, CSV, Python...); senao HTML
-                ext_pedido = (Path(nome_base).suffix.lstrip(".").lower() if nome_base else "") or _formato(txt0)
+                # Formato: o que o utilizador pede AGORA, se o disser ("em PDF", "orcamento.xlsx"); senao o do ficheiro que ja existe
+                # na conversa; senao o que pediu antes; senao HTML. Pedir outro formato cria um ficheiro novo (o atual serve de base).
+                fmt_msg = _formato(txt0)
+                explicito = fmt_msg != "html" and (PEDE_FMT.search(_sem_caminhos(txt0)) or fmt_msg != "py" or re.search(r"python|\.py\b", txt0, re.IGNORECASE))
+                ext_base = Path(nome_base).suffix.lstrip(".").lower() if nome_base else ""
+                if explicito and fmt_msg != ext_base:
+                    ext_pedido, nome_base = fmt_msg, ""
+                else:
+                    ext_pedido = ext_base or fmt_msg
                 if ext_pedido == "html" and not nome_base:
                     ext_pedido = _formato(" ".join(_texto(mm) for mm in msgs0 if mm.get("role") == "user"))
                 codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
@@ -645,7 +745,8 @@ class Filter:
                         pal = [w for w in re.findall(r"[a-zà-ú0-9]+", txt0.lower()) if len(w) > 3 and w not in PARADAS]
                         base_nome = "-".join(pal[:3]) or "ficheiro"
                     ext = ext_pedido
-                    nome = nome_base or f"{base_nome}.{ext}"
+                    mexp = FICH_EXT.search(_sem_caminhos(txt0))
+                    nome = (mexp.group(0) if mexp and mexp.group(1).lower() == ext else None) or nome_base or f"{base_nome}.{ext}"
                     async with httpx.AsyncClient(timeout=30) as c:
                         r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat0}", json={"nome": nome, "conteudo": codigo},
                                          headers={"Authorization": f"Bearer {tok0}"})
@@ -654,7 +755,10 @@ class Filter:
                             await __event_emitter__({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
                         await _mostrar_ficheiros(__event_emitter__, chat0)
                         # O modelo ve SO esta frase (sem o historico nem os pedidos anteriores): assim nao volta a escrever o codigo no chat
-                        frase = f"Criei o ficheiro {nome} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
+                        tipo = f" ({NOMES_FMT[ext]}, como pediste)" if ext in NOMES_FMT and ext != "html" else ""
+                        frase = f"Criei o ficheiro {nome}{tipo} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
+                        if self.formato_problema:
+                            frase += f" Atencao: o conteudo pode nao estar bem no formato {NOMES_FMT.get(ext, ext)} ({self.formato_problema})."
                         if self.ultima_verificacao is None:
                             frase += " (Nao consegui verificar o codigo automaticamente: falta o Node.js no portatil.)" if ext in ("html", "js") else ""
                         elif self.ultima_verificacao:

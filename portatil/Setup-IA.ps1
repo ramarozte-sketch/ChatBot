@@ -1188,7 +1188,7 @@ if ($SemConectores) {
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
-  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil numpy faster-whisper openpyxl python-docx | Out-Host
+  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil numpy faster-whisper openpyxl python-docx python-pptx fpdf2 | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
 
   # Voz natural em portugues de Portugal (Piper)

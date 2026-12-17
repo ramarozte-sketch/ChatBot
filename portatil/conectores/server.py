@@ -774,6 +774,72 @@ def _construir(nome: str, conteudo: str) -> bytes:
         buf = io.BytesIO()
         doc.save(buf)
         return buf.getvalue()
+    if ext == ".pptx":
+        import io
+        from pptx import Presentation
+        from pptx.util import Pt
+        prs = Presentation()
+        diapos, atual = [], None
+        for linha in _sem_cerca(conteudo).splitlines():
+            t = linha.rstrip()
+            if re.match(r"^#{1,2} ", t):
+                atual = {"titulo": re.sub(r"^#+ ", "", t).replace("**", ""), "pontos": []}
+                diapos.append(atual)
+            elif t.strip():
+                if atual is None:
+                    atual = {"titulo": "", "pontos": []}
+                    diapos.append(atual)
+                atual["pontos"].append(((len(t) - len(t.lstrip())) // 2, re.sub(r"^\s*([-*]|\d+[.)])\s+", "", t).replace("**", "")))
+        for i, d in enumerate(diapos or [{"titulo": "", "pontos": []}]):
+            if i == 0 and not d["pontos"]:
+                sl = prs.slides.add_slide(prs.slide_layouts[0])
+                sl.shapes.title.text = d["titulo"]
+                continue
+            sl = prs.slides.add_slide(prs.slide_layouts[1])
+            sl.shapes.title.text = d["titulo"]
+            tf = sl.placeholders[1].text_frame
+            tf.clear()
+            for j, (nivel, txt) in enumerate(d["pontos"]):
+                par = tf.paragraphs[0] if j == 0 else tf.add_paragraph()
+                par.text = txt
+                par.level = min(nivel, 4)
+                par.font.size = Pt(20 if nivel == 0 else 16)
+        buf = io.BytesIO()
+        prs.save(buf)
+        return buf.getvalue()
+    if ext == ".pdf":
+        from fpdf import FPDF
+        pdf = FPDF()
+        pdf.set_auto_page_break(True, margin=15)
+        pdf.add_page()
+        fonte = "helvetica"
+        win = Path(os.environ.get("WINDIR", "C:/Windows")) / "Fonts"
+        if (win / "arial.ttf").is_file():
+            pdf.add_font("arial", "", str(win / "arial.ttf"))
+            if (win / "arialbd.ttf").is_file():
+                pdf.add_font("arial", "B", str(win / "arialbd.ttf"))
+            fonte = "arial"
+
+        def limpo(x: str) -> str:
+            return x if fonte == "arial" else x.replace("\u20ac", "EUR").encode("latin-1", "replace").decode("latin-1")
+        for linha in _sem_cerca(conteudo).splitlines():
+            t = linha.rstrip().replace("**", "")
+            if not t.strip():
+                pdf.ln(4)
+                continue
+            m = re.match(r"^(#{1,3}) (.*)", t)
+            if m:
+                pdf.set_font(fonte, "B" if fonte == "helvetica" or (win / "arialbd.ttf").is_file() else "", {1: 18, 2: 15, 3: 13}[len(m.group(1))])
+                pdf.multi_cell(0, 9, limpo(m.group(2)), new_x="LMARGIN", new_y="NEXT")
+                pdf.ln(1)
+            elif re.match(r"^\s*([-*]|\d+[.)]) ", t):
+                pdf.set_font(fonte, "", 11)
+                marca = "- " if re.match(r"^\s*[-*] ", t) else re.match(r"^\s*(\d+[.)]) ", t).group(1) + " "
+                pdf.multi_cell(0, 6, limpo("   " + marca + re.sub(r"^\s*([-*]|\d+[.)]) ", "", t)), new_x="LMARGIN", new_y="NEXT")
+            else:
+                pdf.set_font(fonte, "", 11)
+                pdf.multi_cell(0, 6, limpo(t), new_x="LMARGIN", new_y="NEXT")
+        return bytes(pdf.output())
     return conteudo.encode("utf-8")
 
 
@@ -791,7 +857,7 @@ def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: 
     if f.exists():
         f.with_name(f.name + ".anterior").write_bytes(f.read_bytes())
     f.write_bytes(b)
-    if Path(n).suffix.lower() in (".xlsx", ".docx"):
+    if Path(n).suffix.lower() in (".xlsx", ".docx", ".pptx", ".pdf"):
         (d / ("_fonte_" + n + ".txt")).write_text(conteudo, encoding="utf-8")   # texto de origem, para a IA poder alterar o ficheiro depois
     return n, len(b), f
 
@@ -847,7 +913,7 @@ def _espelhar(texto: str, cwd: Path | None = None) -> str:
 
 @mcp.tool(title="Ficheiros: criar", annotations=READ)  # so escreve na pasta IA-Local-ficheiros (nao destrutivo), por isso nao pede confirmacao
 def ficheiros_criar(nome: str, conteudo: str) -> str:
-    """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Para Excel (.xlsx) usa conteudo em JSON {"folhas":[{"nome":"Folha1","linhas":[["A","B"],[1,"=A2*2"]]}]}; para Word (.docx) usa texto com # titulos e - listas; para CSV usa texto CSV. Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
+    """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Para Excel (.xlsx) usa conteudo em JSON {"folhas":[{"nome":"Folha1","linhas":[["A","B"],[1,"=A2*2"]]}]}; para Word (.docx) ou PDF (.pdf) usa texto com # titulos e - listas; para PowerPoint (.pptx) usa '# Titulo' por diapositivo e '- ' para os pontos; para CSV usa texto CSV. Usa SEMPRE a extensao do formato que o utilizador pediu. Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
     pasta, titulo, origem = _contexto_conversa()
     n, tam, f = _gravar_ficheiro(nome, conteudo, pasta, titulo, origem)
     return f"Ficheiro criado: {n} ({tam} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}."
