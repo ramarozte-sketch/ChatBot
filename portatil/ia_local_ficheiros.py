@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.0
+version: 4.1
 """
 import asyncio
 import json
@@ -128,8 +128,30 @@ def _limpar(t: str, primeira: bool) -> str:
     return t
 
 
+def _so_documento(t: str) -> str:
+    """HTML: tira o texto que o modelo escreve antes de <!DOCTYPE> ou depois de </html>, e, se o modelo recomecou o ficheiro
+    varias vezes (varios <!DOCTYPE>), fica so com o ultimo documento completo."""
+    if not re.search(r"<!doctype html|<html[\s>]", t, re.IGNORECASE):
+        return t
+    inicios = [m.start() for m in re.finditer(r"<!doctype html", t, re.IGNORECASE)] or [m.start() for m in re.finditer(r"<html[\s>]", t, re.IGNORECASE)]
+    docs = []
+    for i, a in enumerate(inicios):
+        b = inicios[i + 1] if i + 1 < len(inicios) else len(t)
+        seg = t[a:b]
+        f = seg.lower().rfind("</html>")
+        if f >= 0:
+            docs.append(seg[:f + 7])
+    if docs:
+        return docs[-1]
+    return t[inicios[0]:] if inicios else t
+
+
 def _juntar(total: str, parte: str) -> str:
     """Junta a continuacao ao ficheiro, removendo texto repetido na fronteira."""
+    # O modelo recomecou o ficheiro do zero em vez de continuar: fica a versao nova
+    if re.search(r"<!doctype html|<html[\s>]", total[:400], re.IGNORECASE) and re.search(r"<!doctype html|<html[\s>]", parte[:3000], re.IGNORECASE):
+        m = re.search(r"<!doctype html|<html[\s>]", parte, re.IGNORECASE)
+        return parte[m.start():]
     for k in range(min(600, len(parte), len(total)), 7, -1):
         if total.endswith(parte[:k]):
             return total + parte[k:]
@@ -137,6 +159,7 @@ def _juntar(total: str, parte: str) -> str:
 
 
 def _completo(t: str) -> bool:
+    t = _so_documento(t)
     if re.search(r"<html|<!doctype", t[:400], re.IGNORECASE):
         return "</html>" in t[-300:].lower() and t.lower().count("<script") <= t.lower().count("</script>")
     return True
@@ -230,6 +253,30 @@ def _sintaxe_js(codigo: str, modulo: bool, desvio: int = 0) -> list:
             pass
 
 
+def _teste_execucao(codigo: str) -> list:
+    """Abre a pagina num browser simulado (jsdom, se o instalador o pos), carrega no botao de iniciar e nas setas,
+    e devolve os erros de JavaScript que aparecerem (como a consola do browser)."""
+    node = _node()
+    corredor = Path.home() / "IA-Local-node" / "verificador" / "testar.js"
+    if not node or not corredor.is_file():
+        return []
+    fd, tmp = tempfile.mkstemp(suffix=".html")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(codigo)
+        r = subprocess.run([node, str(corredor), tmp], capture_output=True, text=True, timeout=60, cwd=str(corredor.parent),
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        out = json.loads((r.stdout or "").strip().splitlines()[-1]) if (r.stdout or "").strip() else {}
+        return [str(e) for e in out.get("erros", [])][:6]
+    except Exception:
+        return []
+    finally:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+
+
 def _verificar(codigo: str, ext: str) -> list:
     """Lista de problemas encontrados (vazia se estiver tudo bem)."""
     probs = []
@@ -259,6 +306,9 @@ def _verificar(codigo: str, ext: str) -> list:
             i = m.group(1)
             if i not in ids and not re.search(r"\.id\s*=\s*[\"']" + re.escape(i) + r"[\"']", todo_js):
                 probs.append(f"getElementById('{i}'): nao existe nenhum elemento com id=\"{i}\" no HTML")
+        # Teste a correr (so se nao houver erros de sintaxe; senao nada chega a correr)
+        if not any(p.startswith("Linha") or "SyntaxError" in p for p in probs):
+            probs += _teste_execucao(codigo)
         # Funcoes declaradas duas vezes (a segunda substitui a primeira sem aviso)
         nomes = re.findall(r"^\s*(?:async\s+)?function\s+([A-Za-z_$][\w$]*)\s*\(", todo_js, re.MULTILINE)
         for n in sorted({n for n in nomes if nomes.count(n) > 1}):
@@ -281,6 +331,12 @@ def _trechos(codigo: str, probs: list) -> str:
         if m:
             n = int(m.group(1))
             alvo.update(range(max(1, n - 8), min(len(linhas), n + 8) + 1))
+        nomes_ref = re.findall(r"(\w+) is not defined|Cannot read propert\w* of \w+ \(reading '(\w+)'\)", p)
+        for a, b in nomes_ref:
+            nome = a or b
+            for k, l in enumerate(linhas, 1):
+                if re.search(r"\b" + re.escape(nome) + r"\b", l):
+                    alvo.update(range(max(1, k - 2), min(len(linhas), k + 2) + 1))
         for i in re.findall(r"id=\"([^\"]+)\"|\('([^']+)'\)", p):
             nome = i[0] or i[1]
             for k, l in enumerate(linhas, 1):
@@ -409,6 +465,8 @@ class Filter:
         else:
             sis = f"Escreve APENAS o conteudo completo do ficheiro .{ext} pedido, sem explicacoes, sem markdown e sem texto antes ou depois. Nao abrevias nem deixas partes por fazer."
         sis += (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")
+        if base and ext == "html":
+            base = _so_documento(base)
         if base and ext in ("html", "js"):
             erros_base = _verificar(base, ext)
             if erros_base:
@@ -448,7 +506,7 @@ class Filter:
                 conv = [{"role": "system", "content": sis[:4000] + "\n\nEstas a CONTINUAR um ficheiro que foi cortado. Responde so com o que falta, sem markdown."},
                         {"role": "user", "content": pedido},
                         {"role": "user", "content": "FICHEIRO ATE AGORA (termina aqui):\n```\n" + total[-6000:] + "\n```\nContinua EXATAMENTE a seguir ao ultimo carater, sem repetir nada e sem markdown. Se ja estiver completo, fecha o que falta."}]
-        total = total.strip("\n")
+        total = _so_documento(total).strip("\n")
         if incompleto and re.search(r"<html|<!doctype", total[:400], re.IGNORECASE):
             if total.count("<script") > total.count("</script>"):
                 total += "\n</script>"

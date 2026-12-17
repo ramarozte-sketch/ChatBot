@@ -867,6 +867,23 @@ else {
     } else { Aviso "Nao consegui descarregar o Node.js: a IA gera ficheiros sem verificar o JavaScript." }
   } catch { Aviso "Nao consegui instalar o Node.js: $($_.Exception.Message)" }
 }
+# Verificador de paginas: abre o HTML gerado num browser simulado (jsdom) e apanha os erros de JavaScript ao carregar nos botoes
+$verDir = Join-Path $nodeDir 'verificador'
+try {
+  New-Item -ItemType Directory -Force $verDir | Out-Null
+  $tj = Join-Path $verDir 'testar.js'
+  if (-not (Descarregar "$repoRaw/verificador/testar.js" $tj)) { $tjl = Join-Path $aqui 'verificador\testar.js'; if (Test-Path $tjl) { Copy-Item $tjl $tj -Force } }
+  $npm = Join-Path $nodeDir 'npm.cmd'
+  if (-not (Test-Path $npm)) { $c = Get-Command npm.cmd -ErrorAction SilentlyContinue; if ($c) { $npm = $c.Source } }
+  if ((Test-Path $tj) -and -not (Test-Path (Join-Path $verDir 'node_modules\jsdom')) -and (Test-Path $npm)) {
+    $env:Path = "$nodeDir;$env:Path"
+    Push-Location $verDir
+    & $npm install --no-audit --no-fund --silent jsdom@24 2>&1 | Out-Null
+    Pop-Location
+  }
+  if (Test-Path (Join-Path $verDir 'node_modules\jsdom')) { Ok "Verificador de paginas pronto (a IA testa os jogos e paginas que gera antes de tos entregar)" }
+  else { Aviso "Nao consegui preparar o verificador de paginas (jsdom). A IA verifica so a sintaxe." }
+} catch { Aviso "Nao consegui preparar o verificador de paginas: $($_.Exception.Message)" }
 $base = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'
 if (-not (Test-Path $base)) {
   try { $base = (& py -3.11 -c "import sys; print(sys.executable)").Trim() } catch { $base = $null }
