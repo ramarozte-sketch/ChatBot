@@ -875,14 +875,22 @@ try {
   if (-not (Descarregar "$repoRaw/verificador/testar.js" $tj)) { $tjl = Join-Path $aqui 'verificador\testar.js'; if (Test-Path $tjl) { Copy-Item $tjl $tj -Force } }
   $npm = Join-Path $nodeDir 'npm.cmd'
   if (-not (Test-Path $npm)) { $c = Get-Command npm.cmd -ErrorAction SilentlyContinue; if ($c) { $npm = $c.Source } }
-  if ((Test-Path $tj) -and -not (Test-Path (Join-Path $verDir 'node_modules\jsdom')) -and (Test-Path $npm)) {
-    $env:Path = "$nodeDir;$env:Path"
-    Push-Location $verDir
-    & $npm install --no-audit --no-fund --silent jsdom@24 2>&1 | Out-Null
-    Pop-Location
+  $npmLog = Join-Path $verDir 'npm-instalacao.log'
+  if ((Test-Path $tj) -and -not (Test-Path (Join-Path $verDir 'node_modules\jsdom\package.json')) -and (Test-Path $npm)) {
+    Write-Host "  A preparar o verificador de paginas (jsdom, 1-2 minutos)..."
+    # O npm precisa do node.exe no caminho; corre pelo cmd (o PowerShell 5 trata os avisos do npm como erros) e guarda o registo
+    if (-not ((Test-Path (Join-Path $verDir 'package.json')))) { Escrever-Utf8 (Join-Path $verDir 'package.json') '{"name":"ia-local-verificador","private":true}' }
+    $nodeBin = Split-Path -Parent $npm
+    $cmdNpm = "set `"PATH=$nodeBin;$nodeDir;%PATH%`" && cd /d `"$verDir`" && call `"$npm`" install jsdom@24 --no-audit --no-fund --loglevel=error > `"$npmLog`" 2>&1"
+    $pn = Start-Process cmd.exe -ArgumentList '/d', '/c', $cmdNpm -WindowStyle Hidden -Wait -PassThru
   }
-  if (Test-Path (Join-Path $verDir 'node_modules\jsdom')) { Ok "Verificador de paginas pronto (a IA testa os jogos e paginas que gera antes de tos entregar)" }
-  else { Aviso "Nao consegui preparar o verificador de paginas (jsdom). A IA verifica so a sintaxe." }
+  if (Test-Path (Join-Path $verDir 'node_modules\jsdom\package.json')) { Ok "Verificador de paginas pronto (a IA testa os jogos e paginas que gera antes de tos entregar)" }
+  else {
+    $ult = ''
+    try { $ult = ((Get-Content $npmLog -ErrorAction Stop | Where-Object { $_.Trim() } | Select-Object -Last 3) -join ' | ') } catch { }
+    if (-not (Test-Path $npm)) { $ult = "npm nao encontrado em $nodeDir" }
+    Aviso "Nao consegui preparar o verificador de paginas (jsdom). A IA verifica so a sintaxe. $ult"
+  }
 } catch { Aviso "Nao consegui preparar o verificador de paginas: $($_.Exception.Message)" }
 $base = Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'
 if (-not (Test-Path $base)) {
@@ -1819,7 +1827,7 @@ if (-not $owOk) {
       $prontoL = $false
       try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { }
       if (-not $prontoL) {
-        Write-Host "  A arrancar o Qwen4 comprimido (pode demorar 1-4 minutos a carregar)..."
+        Write-Host "  A arrancar o Qwen4 do llama.cpp (pode demorar 1-4 minutos a carregar)..."
         Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
         for ($i = 0; $i -lt 50 -and -not $prontoL; $i++) {
           Start-Sleep 5
@@ -1834,12 +1842,12 @@ if (-not $owOk) {
         }
       }
       if ($prontoL) {
-        Ok 'Qwen4 comprimido a responder na porta 8081'
+        Ok "Qwen4 ($($script:LlamaCfg.alias)) a responder na porta 8081"
         # Pedido de aquecimento: a primeira resposta real nao paga o arranque dos kernels e da cache
         try {
           $aq = @{ model = $script:LlamaCfg.alias; messages = @(@{ role = 'user'; content = 'Diz apenas: ok' }); max_tokens = 4; stream = $false } | ConvertTo-Json -Depth 4
           Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $aq -TimeoutSec 180 | Out-Null
-          Ok 'Qwen4 comprimido aquecido'
+          Ok 'Qwen4 (llama.cpp) aquecido'
         } catch { }
       }
       else {
@@ -1888,7 +1896,7 @@ if (-not $owOk) {
             $corpoQ = [Text.Encoding]::UTF8.GetBytes($mq)
             try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/create' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $corpoQ | Out-Null }
             catch { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/model/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body $corpoQ | Out-Null }
-            Ok "Qwen4 comprimido: ferramentas internas do Open WebUI desligadas (so os conectores)"
+            Ok "Qwen4 (llama.cpp): ferramentas internas do Open WebUI desligadas (so os conectores)"
           } catch { Aviso "Nao consegui desligar as ferramentas internas do Open WebUI no $($script:LlamaCfg.alias): $($_.Exception.Message). Faz em Administracao > Modelos > $($script:LlamaCfg.alias) > Ferramentas internas." }
         }
         else { Aviso "Ligacao criada, mas o Open WebUI ainda nao lista o '$($script:LlamaCfg.alias)' (o servidor pode ainda estar a carregar). Carrega em Ctrl+F5 no chat daqui a 1-2 minutos." }
@@ -2154,7 +2162,7 @@ $qrNovo = Join-Path $env:TEMP 'ia-local-qr.png'
 Remove-Item $qrNovo -Force -ErrorAction SilentlyContinue
 & $pyQr $qrPy $qrTmp $qrNovo 2>$null
 if (Test-Path $qrNovo) {
-  try { Copy-Item $qrNovo $qrPng -Force -ErrorAction Stop } catch { if (-not $qrJaExistia) { $qrPng = $qrNovo } }
+  try { Copy-Item $qrNovo $qrPng -Force -ErrorAction Stop } catch { if (-not $qrJaExistia) { $qrPng = $qrNovo } else { Write-Host "  (o QR esta aberto num visualizador: fica o anterior, que serve na mesma)" } }
   Remove-Item $qrNovo -Force -ErrorAction SilentlyContinue
 }
 if (Test-Path $qrPng) {
