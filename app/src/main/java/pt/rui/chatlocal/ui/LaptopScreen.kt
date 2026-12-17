@@ -286,7 +286,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         AlertDialog(
             onDismissRequest = { confirmSleep = false },
             title = { Text("Pôr o portátil a dormir?") },
-            text = { Text("O chat, as imagens e os conectores deixam de responder até o acordares.") },
+            text = { Text("Ligado à corrente: só desliga o ecrã e liberta a placa gráfica (a IA continua a responder). Na bateria: adormece, e o chat, as imagens e os conectores deixam de responder até o acordares.") },
             confirmButton = { TextButton(onClick = { confirmSleep = false; act("dormir") }) { Text("Pôr a dormir") } },
             dismissButton = { TextButton(onClick = { confirmSleep = false }) { Text("Cancelar") } },
         )

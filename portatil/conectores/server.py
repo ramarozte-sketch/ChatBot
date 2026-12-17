@@ -1619,9 +1619,43 @@ def libertar_gpu() -> str:
     return "Memória da placa gráfica libertada" + (f" ({', '.join(out)})." if out else ".")
 
 
-def dormir() -> str:
+def _a_corrente() -> bool:
+    """True se o portatil esta ligado ao carregador (GetSystemPowerStatus)."""
+    try:
+        import ctypes
+
+        class _SPS(ctypes.Structure):
+            _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte), ("BatteryLifePercent", ctypes.c_ubyte),
+                        ("SystemStatusFlag", ctypes.c_ubyte), ("BatteryLifeTime", ctypes.c_ulong), ("BatteryFullLifeTime", ctypes.c_ulong)]
+        s = _SPS()
+        if ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(s)):
+            return s.ACLineStatus == 1
+    except Exception:
+        pass
+    return False
+
+
+def _desligar_ecra() -> None:
+    import ctypes
+    import time
+    time.sleep(3)  # para o toque no telemovel / rato nao voltar a acender o ecra
+    # WM_SYSCOMMAND / SC_MONITORPOWER = 2 (desligado), para todas as janelas
+    ctypes.windll.user32.PostMessageW(0xFFFF, 0x0112, 0xF170, 2)
+
+
+def dormir(forcar: bool = False) -> str:
     if os.name != "nt":
         return "So funciona no Windows."
+    # Ligado a corrente: o Wi-Fi deste portatil nem sempre o acorda da espera moderna. Em vez de adormecer, desliga o ecra e
+    # liberta a placa grafica: gasta pouco e a IA continua acessivel (o telemovel nunca fica sem resposta)
+    if not forcar and _a_corrente():
+        try:
+            libertar_gpu()
+        except Exception:
+            pass
+        threading.Thread(target=_desligar_ecra, daemon=True).start()
+        return ("Ligado à corrente: em vez de adormecer, desliguei o ecrã e libertei a placa gráfica. "
+                "Gasta pouco e a IA continua a responder. (Na bateria, adormece mesmo.)")
     # Suspensao a serio (S3 / espera moderna). O antigo "rundll32 ... SetSuspendState" HIBERNA quando a
     # hibernacao esta ativa, e do estado de hibernacao o Wake-on-LAN nao acorda o portatil.
     # Espera 5 s para a resposta chegar ao telemovel antes de adormecer.

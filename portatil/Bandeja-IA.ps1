@@ -247,9 +247,29 @@ try {
 # Arranque: liga o que estiver parado (sem duplicar)
 foreach ($k in $servicos.Keys) { Ligar $k }
 
+# Ligado a corrente nao adormece (escolha do instalador): o Legion Space / Vantage mudam o plano de energia e voltavam a pôr a suspensao.
+# A cada 5 minutos repoe-se no plano ativo; tambem a rede ligada durante o sono, para o telemovel conseguir acordar o portatil.
+$energiaMarca = Join-Path $HOME 'IA-Local-energia.txt'
+$script:ticksEnergia = 74
+function Manter-Energia {
+  $script:ticksEnergia++
+  if ($script:ticksEnergia -lt 75) { return }
+  $script:ticksEnergia = 0
+  if (-not (Test-Path $energiaMarca)) { return }
+  try {
+    $m = Get-Content $energiaMarca -ErrorAction SilentlyContinue
+    & powercfg /change standby-timeout-ac 0 2>$null | Out-Null
+    & powercfg /change hibernate-timeout-ac 0 2>$null | Out-Null
+    & powercfg /setacvalueindex SCHEME_CURRENT fea3413e-7e05-4911-9a71-700331f1c294 f15576e8-98b7-4186-b944-eafa664402d9 1 2>$null | Out-Null
+    & powercfg /setdcvalueindex SCHEME_CURRENT fea3413e-7e05-4911-9a71-700331f1c294 f15576e8-98b7-4186-b944-eafa664402d9 1 2>$null | Out-Null
+    if ($m -contains 'tampa') { & powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0 2>$null | Out-Null }
+    & powercfg /setactive SCHEME_CURRENT 2>$null | Out-Null
+  } catch { }
+}
+
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 4000
-$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones })
+$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia })
 $timer.Start()
 Actualizar
 Start-Sleep -Milliseconds 800

@@ -1729,11 +1729,14 @@ else {
 
 # ---------------------------------------------------------------
 Titulo "Energia"
+$energiaMarca = Join-Path $HOME 'IA-Local-energia.txt'
 if ($acordado) {
   powercfg /change standby-timeout-ac 0 | Out-Null
   powercfg /change hibernate-timeout-ac 0 | Out-Null
-  Ok "Ligado a corrente, o portatil nao adormece"
-}
+  # A bandeja volta a aplicar isto a cada 5 minutos (o Legion Space / Lenovo Vantage trocam o plano de energia e voltavam a por suspensao)
+  Escrever-Utf8 $energiaMarca $(if ($tampaFechada) { "acordado`r`ntampa" } else { 'acordado' })
+  Ok "Ligado a corrente, o portatil nao adormece (a bandeja mantem isto mesmo que outro programa mude o plano de energia)"
+} else { Remove-Item $energiaMarca -Force -ErrorAction SilentlyContinue }
 # Espera moderna (S0): manter o Wi-Fi ligado enquanto o portatil dorme, para o "pacote magico" do telemovel o acordar.
 # Por omissao o Windows desliga a rede ao adormecer (sobretudo na bateria) e ai nenhum sinal chega a placa.
 try {
@@ -1762,6 +1765,18 @@ if ($SemArranqueAutomatico) {
 `$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
 Register-ScheduledTask -TaskName '$tarefaNome' -Action `$a -Trigger `$t1,`$t2 -Principal `$p -Settings `$s -Force | Out-Null
 if (Test-Path '$tsExe') { & '$tsExe' set --unattended=true 2>`$null | Out-Null }
+# Acordar pela rede na espera moderna (S0ix): Wi-Fi e cabo, todas as opcoes de "acordar" ligadas e poupanca de energia do cabo desligada
+Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
+  `$n = `$_.Name
+  Get-NetAdapterAdvancedProperty -Name `$n -ErrorAction SilentlyContinue | ForEach-Object {
+    `$d = `$_.DisplayName; `$v = `$null
+    if (`$d -match 'Magic|Wake|WoL|WOL|Pattern|Acordar|Reativ|S0ix|ARP Offload|NS Offload|GTK') { `$v = `$_.ValidDisplayValues | Where-Object { `$_ -match '^(Enabl|Ativ|On|Lig)' } | Select-Object -First 1 }
+    elseif (`$d -match 'Energy.Efficient|Green Ethernet|EEE|Power Saving Mode|Advanced EEE|Gigabit Lite|Ethernet verde') { `$v = `$_.ValidDisplayValues | Where-Object { `$_ -match '^(Disabl|Desativ|Off|Deslig)' } | Select-Object -First 1 }
+    if (`$v -and `$_.DisplayValue -ne `$v) { Set-NetAdapterAdvancedProperty -Name `$n -DisplayName `$d -DisplayValue `$v -ErrorAction SilentlyContinue }
+  }
+  try { Set-NetAdapterPowerManagement -Name `$n -WakeOnMagicPacket Enabled -WakeOnPattern Enabled -ErrorAction SilentlyContinue } catch { }
+  powercfg /deviceenablewake "`$(`$_.InterfaceDescription)" 2>`$null | Out-Null
+}
 if (-not (Get-ScheduledTask -TaskName '$tarefaNome' -ErrorAction SilentlyContinue)) { exit 1 }
 "@
   $tarefaHash = [BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($tarefaScript))) -replace '-', ''
