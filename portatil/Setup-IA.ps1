@@ -537,10 +537,44 @@ function Esperar-Ollama($segundos) {
   }
   return $false
 }
+# O Ollama descarrega atualizacoes sozinho e instala-as quando volta a arrancar, com uma janela propria (e sem responder
+# entretanto). Se houver uma atualizacao a espera, instala-a ja, sem janela, e espera que acabe; se o instalador do Ollama
+# ja estiver a correr, espera por ele.
+function Esperar-AtualizacaoOllama {
+  $t0 = Get-Date
+  $avisou = $false
+  while (((Get-Date) - $t0).TotalMinutes -lt 10) {
+    $inst = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'OllamaSetup*' -or $_.ProcessName -like 'Ollama*Setup*' -or ($_.ProcessName -like 'unins*' -and $_.Path -like '*Ollama*') }
+    if (-not $inst) { return }
+    if (-not $avisou) { Write-Host "  O Ollama esta a atualizar-se sozinho; a aguardar que termine..."; $avisou = $true }
+    Start-Sleep -Seconds 3
+  }
+}
+Esperar-AtualizacaoOllama
+$pendente = Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Ollama\updates') -Recurse -Filter 'OllamaSetup*.exe' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+if ($pendente) {
+  Parar-Ollama
+  Write-Host "  A instalar a atualizacao do Ollama que estava a espera (sem janela)..."
+  try {
+    $pa = Start-Process $pendente.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-' -PassThru -WindowStyle Hidden
+    if (-not $pa.WaitForExit(600000)) { Aviso "A atualizacao do Ollama esta a demorar; continuo." }
+    Esperar-AtualizacaoOllama
+    Remove-Item $pendente.Directory.FullName -Recurse -Force -ErrorAction SilentlyContinue
+    Ok "Ollama atualizado"
+  } catch { Aviso "Nao consegui instalar a atualizacao do Ollama agora ($($_.Exception.Message)); fica para depois." }
+  Atualizar-Path
+  if (-not (Test-Path $ollama)) { $ollama = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe' }
+}
 Parar-Ollama
 Start-Sleep -Seconds 1
 if (Test-Path $ollamaApp) { Start-Process $ollamaApp } else { Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden }
 $pronto = Esperar-Ollama 60
+if (-not $pronto -and (Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -like 'OllamaSetup*' })) {
+  # A app do Ollama decidiu atualizar-se agora: espera pela atualizacao e da-lhe mais tempo
+  Esperar-AtualizacaoOllama
+  if (-not (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue)) { Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden }
+  $pronto = Esperar-Ollama 90
+}
 if (-not $pronto) {
   # Plano B: sem a app do Ollama (que as vezes fica presa a arrancar), so o servidor, escondido
   $quem = Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; "$($p.ProcessName) pid $($_.OwningProcess) sessao $($p.SessionId)" }
