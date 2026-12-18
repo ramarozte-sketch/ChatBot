@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 5.0
+version: 5.1
 """
 import asyncio
 import json
@@ -253,6 +253,12 @@ def _completo(t: str) -> bool:
     if re.search(r"<html|<!doctype", t[:400], re.IGNORECASE):
         return "</html>" in t[-300:].lower() and t.lower().count("<script") <= t.lower().count("</script>")
     return True
+
+
+async def _talvez(x):
+    """O Open WebUI 0.14 passou varias funcoes (Files.get_file_by_id...) a async: aceita as duas formas."""
+    import inspect
+    return (await x) if inspect.isawaitable(x) else x
 
 
 def _log(msg: str) -> None:
@@ -725,7 +731,7 @@ class Filter:
     def __init__(self):
         self.valves = self.Valves()
 
-    def _anexos(self, body: dict) -> str:
+    async def _anexos(self, body: dict) -> str:
         """Texto dos ficheiros anexados ao pedido (PDF, etc.), tal como o Open WebUI o extraiu no carregamento."""
         itens = list(body.get("files") or []) + list((body.get("metadata") or {}).get("files") or [])
         vistos, partes = set(), []
@@ -739,7 +745,9 @@ class Filter:
                 continue
             vistos.add(fid)
             try:
-                f = Files.get_file_by_id(fid)
+                f = await _talvez(Files.get_file_by_id(fid))
+                if not f:
+                    continue
                 txt = ((f.data or {}).get("content") or "").strip()
                 if txt:
                     partes.append(f"--- {(f.meta or {}).get('name', 'ficheiro')} ---\n{txt[:14000]}")
@@ -747,7 +755,7 @@ class Filter:
                 continue
         return "\n\n".join(partes)[:40000]
 
-    def _anexo_codigo(self, body: dict) -> tuple[str, str]:
+    async def _anexo_codigo(self, body: dict) -> tuple[str, str]:
         """Primeiro ficheiro de codigo/texto anexado (html, js, py, csv...), lido TAL COMO ESTA no disco (o texto extraido pelo
         Open WebUI tira as etiquetas do HTML e nao serve para o corrigir). Devolve (nome, conteudo) ou ("", "")."""
         itens = list(body.get("files") or []) + list((body.get("metadata") or {}).get("files") or [])
@@ -763,7 +771,9 @@ class Filter:
                 continue
             vistos.add(fid)
             try:
-                f = Files.get_file_by_id(fid)
+                f = await _talvez(Files.get_file_by_id(fid))
+                if not f:
+                    continue
                 nome = str((f.meta or {}).get("name") or f.filename or "ficheiro")
                 if not nome.lower().endswith(exts):
                     continue
@@ -771,11 +781,17 @@ class Filter:
                 caminho = getattr(f, "path", "") or ""
                 try:
                     from open_webui.storage.provider import Storage
-                    caminho = Storage.get_file(caminho) if caminho else ""
+                    caminho = (await _talvez(Storage.get_file(caminho))) if caminho else ""
                 except Exception:
                     pass
                 if caminho and Path(caminho).is_file():
                     conteudo = Path(caminho).read_text(encoding="utf-8", errors="replace")
+                if not conteudo:
+                    for pasta in (Path.home() / "open-webui" / "data" / "uploads", Path(os.environ.get("DATA_DIR", ".")) / "uploads"):
+                        achados = list(pasta.glob(f"{fid}_*")) if pasta.is_dir() else []
+                        if achados:
+                            conteudo = achados[0].read_text(encoding="utf-8", errors="replace")
+                            break
                 if not conteudo:
                     conteudo = ((f.data or {}).get("content") or "")
                 if conteudo.strip():
@@ -1039,7 +1055,7 @@ class Filter:
             u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)
             chat0, tok0, modelo0 = _chat_id(body), _token(), str(body.get("model") or "")
             tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
-            anexos = self._anexos(body) if tem_anexos else ""
+            anexos = (await self._anexos(body)) if tem_anexos else ""
             txt0 = _texto(u0) if u0 else ""
             # O caminho pode ter sido dado numa mensagem anterior ("analisa a performance" a seguir a "analisa a pasta C:\\..."):
             # enquanto a conversa tiver um caminho, as ferramentas do disco continuam ligadas
@@ -1066,7 +1082,7 @@ class Filter:
                 # Ficheiro de codigo ANEXADO a esta mensagem ("poe este site a funcionar" + noticias.html): e esse o ficheiro a
                 # alterar (o modelo nao o via: o Open WebUI so lhe passava pedacos, ou nada, e ele respondia "nao recebi ficheiro")
                 if tem_anexos:
-                    n_anx, c_anx = self._anexo_codigo(body)
+                    n_anx, c_anx = await self._anexo_codigo(body)
                     if c_anx:
                         nome_base, base = n_anx, c_anx
                         anexos = anexos or c_anx[:2000]
@@ -1196,7 +1212,7 @@ class Filter:
         # em vez de depender dos pedacos que o Open WebUI escolhe (que no Qwen4 nao chegavam)
         try:
             if body.get("files") or (body.get("metadata") or {}).get("files"):
-                n_anx, c_anx = self._anexo_codigo(body)
+                n_anx, c_anx = await self._anexo_codigo(body)
                 msgs = body.get("messages") or []
                 ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
                 if c_anx and ultima is not None:

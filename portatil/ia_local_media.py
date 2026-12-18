@@ -2,10 +2,11 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 1.3
+version: 1.4
 """
 import base64
 import json
+import os
 import re
 import secrets
 import time
@@ -214,7 +215,12 @@ def _imagens_anexadas(body: dict, msgs: list, maximo: int = 3) -> list:
     saida = []
     for fid in ids:
         try:
-            f = Files.get_file_by_id(fid)
+            f = _sinc(Files.get_file_by_id(fid))
+            if not f:
+                dados = _carregado(fid)
+                if dados and dados[:4] in (b"\x89PNG", b"\xff\xd8\xff\xe0", b"\xff\xd8\xff\xe1", b"\xff\xd8\xff\xdb", b"RIFF", b"GIF8") or (dados and dados[:3] == b"\xff\xd8\xff"):
+                    saida.append(dados)
+                continue
             ct = ((f.meta or {}).get("content_type") or "")
             if ct and not ct.startswith("image/"):
                 continue
@@ -222,6 +228,30 @@ def _imagens_anexadas(body: dict, msgs: list, maximo: int = 3) -> list:
         except Exception:
             continue
     return saida[:maximo]
+
+
+def _sinc(x):
+    """O Open WebUI 0.14 passou Files.get_file_by_id a async; aqui (codigo sincrono) nao se pode esperar por ela:
+    devolve None e quem chama le o ficheiro diretamente da pasta de carregamentos."""
+    import inspect
+    if inspect.isawaitable(x):
+        try:
+            x.close()
+        except Exception:
+            pass
+        return None
+    return x
+
+
+def _carregado(fid: str) -> bytes | None:
+    """Ficheiro carregado no chat, lido da pasta do Open WebUI (data/uploads/<id>_<nome>)."""
+    for pasta in (Path.home() / "open-webui" / "data" / "uploads", Path(os.environ.get("DATA_DIR", "")) / "uploads"):
+        try:
+            for f in pasta.glob(f"{fid}_*"):
+                return f.read_bytes()
+        except Exception:
+            continue
+    return None
 
 
 def _carregar_comfy(dados: bytes) -> str:
