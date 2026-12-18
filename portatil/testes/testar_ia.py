@@ -418,6 +418,35 @@ def t_chat_qwen4(res):
         pass
 
 
+@teste("velocidade", "Velocidade do Qwen4 rapido (tokens por segundo, motor llama.cpp ou Basalt)")
+def t_velocidade(res):
+    try:
+        h = httpx.get(LLAMA + "/health", timeout=5)
+    except Exception:
+        res["detalhe"] = "Qwen4 rapido desligado"
+        return "saltado"
+    motor = "basalt" if ("loaded" in h.text or "basalt" in h.text.lower()) else "llama.cpp"
+    res["dados"]["motor"] = motor
+    pedido = {"model": "qwen4-q4", "stream": False, "max_tokens": 500, "temperature": 0.7,
+              "reasoning_effort": "none", "chat_template_kwargs": {"enable_thinking": False}}
+    medidas = []
+    for i, texto in enumerate(["Escreve uma lista numerada de 25 cidades portuguesas, uma por linha, com uma frase curta sobre cada uma.",
+                               "Escreve em Python uma funcao que ordena uma lista de dicionarios por uma chave, com docstring e 3 exemplos."]):
+        t0 = time.time()
+        r = httpx.post(LLAMA + "/v1/chat/completions", json={**pedido, "messages": [{"role": "user", "content": texto}]}, timeout=300)
+        dur = time.time() - t0
+        assert r.status_code == 200, f"HTTP {r.status_code}: {r.text[:150]}"
+        n = int(((r.json().get("usage") or {}).get("completion_tokens")) or 0)
+        tm = r.json().get("timings") or {}
+        vel = tm.get("predicted_per_second") or (n / dur if dur else 0)
+        medidas.append({"tipo": ["lista", "codigo"][i], "tokens": n, "segundos": round(dur, 1), "tok_s": round(float(vel), 1)})
+    res["dados"]["medidas"] = medidas
+    media = sum(m["tok_s"] for m in medidas) / len(medidas)
+    res["dados"]["tok_s_media"] = round(media, 1)
+    res["detalhe"] = f"{motor}: {media:.0f} tok/s em media"
+    assert media >= 20, f"Lento: {media:.0f} tok/s (esperado >= 20)"
+
+
 @teste("contexto_longo", "Conversa muito longa (~120 mil tokens) nao da erro de contexto")
 def t_contexto(res):
     m = "qwen4-q4" if "qwen4-q4" in MODELOS else "ia_local_auto.auto"
@@ -623,7 +652,7 @@ def t_imagem(res):
     assert re.search(r"!\[|\.png|\.jpg|/files/|data:image", txt), "Resposta sem imagem: " + txt[:200]
 
 
-TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar, t_anexo,
+TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_velocidade, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar, t_anexo,
           t_excel, t_word, t_pptx, t_pdf, t_csv, t_web, t_imagem]
 
 

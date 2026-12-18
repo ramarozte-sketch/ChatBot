@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.2
+version: 1.3
 """
 import json
 import re
@@ -143,11 +143,13 @@ class Pipe:
                 # Pergunta simples: sem raciocinio longo (a resposta chega em segundos em vez de meio minuto)
                 if llama:
                     pedido["chat_template_kwargs"] = {"enable_thinking": False}
+                    pedido["reasoning_effort"] = "none"   # motor Basalt
                 else:
                     pedido["think"] = False
             if tentativa == 1:
                 if llama:
                     pedido["chat_template_kwargs"] = {"enable_thinking": False}
+                    pedido["reasoning_effort"] = "none"   # motor Basalt
                 else:
                     pedido["think"] = False
                 pedido["messages"] = msgs + [{"role": "user", "content": "Responde agora, de forma direta, ao que te pedi."}]

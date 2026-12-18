@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 5.1
+version: 5.2
 """
 import asyncio
 import json
@@ -995,7 +995,7 @@ class Filter:
         if _e_llama(modelo):
             r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
                              json={"model": _e_llama(modelo), "messages": conv, "max_tokens": 16000, "stream": False,
-                                   "chat_template_kwargs": {"enable_thinking": False},
+                                   "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none",
                                    "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0})
             if r.status_code != 200:
                 raise RuntimeError(f"llama.cpp {r.status_code}: {r.text[:200]}")
@@ -1193,6 +1193,7 @@ class Filter:
                         body["temperature"] = 0.2
                         body["options"] = {"num_predict": 500, "temperature": 0.2, "num_ctx": 32768}
                         body["chat_template_kwargs"] = {"enable_thinking": False}
+                        body["reasoning_effort"] = "none"   # motor Basalt
                         body["think"] = False
                         body["tool_ids"] = []
                         body["files"] = []   # o material ja foi usado: evita nova pesquisa nos anexos

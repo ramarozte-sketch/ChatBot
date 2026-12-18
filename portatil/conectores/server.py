@@ -1616,9 +1616,12 @@ def pausar_llama(minutos: int = 20) -> bool:
         PAUSA_LLAMA.write_text(str(int(time.time()) + minutos * 60), encoding="utf-8")
     except Exception:
         return False
-    r = subprocess.run(["taskkill", "/IM", "llama-server.exe", "/F"], capture_output=True,
-                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    return r.returncode == 0
+    ok = False
+    for exe in ("llama-server.exe", "basalt.exe"):   # o motor do Qwen4 pode ser o llama.cpp ou o Basalt
+        r = subprocess.run(["taskkill", "/IM", exe, "/F", "/T"], capture_output=True,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        ok = ok or r.returncode == 0
+    return ok
 
 
 def retomar_llama() -> str:

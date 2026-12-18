@@ -467,6 +467,7 @@ $querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segund
 $querFlux = [bool](Resp 'flux' (PerguntarSimNao "Instalar tambem o Flux.1 schnell (imagens de muito melhor qualidade e que percebem melhor o pedido, ~12 GB; mais lento)?" $false))
 $querQwenEdit = [bool](Resp 'qwenedit' (PerguntarSimNao "Instalar tambem o editor de imagens Qwen-Image-Edit 2511 (equivalente aberto ao Nano Banana: edita fotos por instrucoes, ~24 GB; 1-3 min por imagem)?" $false))
 $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de videos Wan 2.2 TI2V-5B (~18 GB; lento numa placa de 8 GB)?" $false))
+$UsarBasalt = [bool](Resp 'basalt' $false)
 $acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
 $tampaFechada = [bool](Resp 'tampa' (PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false))
 $querWhisper = [bool](Resp 'whisper' $true)
@@ -735,6 +736,101 @@ function Obter-Gsq {
   }
   $script:LlamaCfg = @{ exe = $srv.FullName; modelo = $dest1; ngram = $destN; pasta = $pasta; alias = 'qwen4-gsq'; q4 = $false }
   Ok "Qwen4 comprimido (llama.cpp) descarregado. O servidor arranca na porta 8081."
+  return $true
+}
+
+# ---------------------------------------------------------------- Motor Basalt (opcional, experimental)
+# Basalt: motor de inferencia feito para placas NVIDIA Blackwell (RTX 50), com rascunho DFlash 2 (propoe varias palavras de uma vez
+# e o modelo confirma: mesma resposta, mais depressa). Serve o Qwen4 na MESMA porta (8081) e com o MESMO nome (qwen4-q4): o chat,
+# a app e o Automatico nao mudam. Se nao arrancar, o instalador volta ao llama.cpp.
+$script:BasaltCfg = $null
+function Obter-Basalt {
+  $pasta = Join-Path $HOME 'IA-Local-basalt'
+  $mod = Join-Path $pasta 'modelos'
+  New-Item -ItemType Directory -Force -Path $pasta, $mod | Out-Null
+  $regB = Join-Path $regDir 'basalt-instalacao.log'
+  $exe = Get-ChildItem -LiteralPath $pasta -Recurse -Filter 'basalt.exe' -ErrorAction SilentlyContinue | Where-Object { $_.FullName -notmatch '\\\.venv\\' -and $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+  $tagF = Join-Path $pasta 'versao.txt'
+  # 1) Motor (ultima versao para Windows x64)
+  try {
+    $rel = Invoke-RestMethod 'https://api.github.com/repos/jesdga95/basalt/releases/latest' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 30
+    $zipA = $rel.assets | Where-Object { $_.name -match 'windows-x64\.zip$' } | Select-Object -First 1
+    $tagAtual = if (Test-Path $tagF) { (Get-Content $tagF -Raw).Trim() } else { '' }
+    if (-not $zipA) { throw "a versao $($rel.tag_name) nao tem o pacote para Windows" }
+    if (-not $exe -or $tagAtual -ne $rel.tag_name) {
+      Get-Process -Name 'basalt' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      $z = Join-Path $pasta $zipA.name
+      Write-Host "  A descarregar o motor Basalt $($rel.tag_name)..."
+      if (-not (Baixar-Ficheiro $zipA.browser_download_url $z "Basalt $($rel.tag_name)")) { throw 'o download do motor falhou' }
+      $destM = Join-Path $pasta ("motor-" + ($rel.tag_name -replace '[^\w.-]', ''))
+      Remove-Item -LiteralPath $destM -Recurse -Force -ErrorAction SilentlyContinue
+      Expand-Archive -LiteralPath $z -DestinationPath $destM -Force
+      Remove-Item -LiteralPath $z -Force -ErrorAction SilentlyContinue
+      $exe = Get-ChildItem -LiteralPath $destM -Recurse -Filter 'basalt.exe' | Where-Object { $_.Directory.Name -eq 'bin' } | Select-Object -First 1
+      if (-not $exe) { throw 'basalt.exe nao encontrado no pacote' }
+      Set-Content -Path $tagF -Value $rel.tag_name -Encoding ASCII
+      Get-ChildItem -LiteralPath $pasta -Directory -Filter 'motor-*' | Where-Object { $_.FullName -ne $destM } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    } else { Ok "Motor Basalt ja instalado ($tagAtual)" }
+  } catch { if (-not $exe) { Aviso "Nao consegui obter o motor Basalt: $($_.Exception.Message). Fica o llama.cpp."; return $false } }
+  $raiz = $exe.Directory.Parent.FullName
+  $binB = $exe.Directory.FullName
+  # 2) cuBLAS 13 (o Basalt carrega-o ao arrancar): do pacote do llama.cpp, se la estiver; senao do pacote oficial da NVIDIA (pip)
+  foreach ($dll in 'cublas64_13.dll', 'cublasLt64_13.dll') {
+    if (Test-Path (Join-Path $binB $dll)) { continue }
+    $c = Get-ChildItem -LiteralPath (Join-Path $HOME 'IA-Local-llamacpp') -Recurse -Filter $dll -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($c) { Copy-Item -LiteralPath $c.FullName -Destination $binB -Force }
+  }
+  if (-not (Test-Path (Join-Path $binB 'cublasLt64_13.dll'))) {
+    try {
+      $tmpW = Join-Path $pasta 'cublas-tmp'
+      Remove-Item -LiteralPath $tmpW -Recurse -Force -ErrorAction SilentlyContinue
+      & $base -m pip download 'nvidia-cublas>=13,<14' --no-deps --only-binary=:all: --platform win_amd64 -d $tmpW -q 2>&1 | Out-File -Append $regB
+      $whl = Get-ChildItem -LiteralPath $tmpW -Filter '*.whl' -ErrorAction SilentlyContinue | Select-Object -First 1
+      if ($whl) {
+        $zw = Join-Path $tmpW 'w.zip'; Copy-Item -LiteralPath $whl.FullName $zw
+        Expand-Archive -LiteralPath $zw -DestinationPath (Join-Path $tmpW 'x') -Force
+        Get-ChildItem -LiteralPath (Join-Path $tmpW 'x') -Recurse -Filter 'cublas*64_13.dll' | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $binB -Force }
+      }
+      Remove-Item -LiteralPath $tmpW -Recurse -Force -ErrorAction SilentlyContinue
+    } catch { }
+  }
+  if (-not (Test-Path (Join-Path $binB 'cublasLt64_13.dll'))) { Aviso "Falta o cuBLAS 13 para o Basalt (ver $regB). Fica o llama.cpp."; return $false }
+  # 3) Ambiente Python do servidor do Basalt (uv sync na pasta do motor)
+  if (-not (Test-Path (Join-Path $raiz '.venv'))) {
+    Write-Host "  A preparar o servidor do Basalt (Python, 1-3 minutos)..."
+    & $base -m pip install -q --upgrade uv 2>&1 | Out-File -Append $regB
+    Push-Location $raiz
+    try { & $base -m uv sync 2>&1 | Out-File -Append $regB } finally { Pop-Location }
+    if (-not (Test-Path (Join-Path $raiz '.venv'))) { Aviso "Nao consegui preparar o servidor do Basalt (ver $regB). Fica o llama.cpp."; return $false }
+  }
+  # 4) Verificacao do proprio Basalt (placa, driver, cuBLAS, Python)
+  $doc = (& $exe.FullName doctor 2>&1 | Out-String)
+  $doc | Out-File -Append $regB
+  if ($LASTEXITCODE -ne 0) { Aviso ("O Basalt diz que falta algo nesta maquina: " + (($doc -split "`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' | ') + ". Fica o llama.cpp."); return $false }
+  # 5) Modelo: o pacote oficial NVFP4 do Qwen4-35B-A3B (mesma qualidade que o UD-IQ4_XS; ~39 GB)
+  $repo = 'jesdga/Qwen4-35B-A3B-Basalt'; $nomeF = 'Qwen4-35B-A3B-NVFP4.basalt'
+  $destF = Join-Path $mod $nomeF
+  $tam = 0
+  try { $tam = [int64](@((Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30).siblings | Where-Object { $_.rfilename -eq $nomeF })[0].size) } catch { }
+  $tem = if (Test-Path -LiteralPath $destF) { (Get-Item -LiteralPath $destF).Length } else { 0 }
+  if (-not $tam -or $tem -lt $tam) {
+    $livre = 0; try { $livre = (Get-PSDrive ((Split-Path -Qualifier $HOME).TrimEnd(':'))).Free / 1GB } catch { }
+    $precisa = ([Math]::Max($tam, 42GB) - $tem) / 1GB + 3
+    if ($livre -gt 0 -and $livre -lt $precisa) { Aviso ("Espaco insuficiente para o modelo do Basalt ({0:N0} GB livres; preciso de {1:N0} GB). Fica o llama.cpp." -f $livre, $precisa); return $false }
+    Write-Host "  A descarregar o Qwen4 para o Basalt (~39 GB; continua de onde parou se for interrompido)..."
+    if (-not (Baixar-Ficheiro "https://huggingface.co/$repo/resolve/main/$nomeF" $destF 'Qwen4 para o Basalt (NVFP4)')) { Aviso "Download do modelo do Basalt incompleto: volta a correr o instalador para continuar. Fica o llama.cpp."; return $false }
+  }
+  # 6) Configuracao: porta 8081, nome qwen4-q4 (o mesmo do llama.cpp), contexto 64k com a cache em 4 bits (cabe numa placa de 8 GB)
+  $cfgB = Join-Path $pasta 'basalt_config.json'
+  $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = 65536 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
+  [IO.File]::WriteAllText($cfgB, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+  $script:BasaltCfg = @{ exe = $exe.FullName; raiz = $raiz; config = $cfgB; config32k = $null }
+  # Configuracao de reserva (contexto 32k e rascunho MTP, a recomendada para 8 GB), usada se a de 64k nao arrancar
+  $cfgB2 = Join-Path $pasta 'basalt_config_32k.json'
+  $j.models[0]['max-context'] = 32768; $j.models[0]['drafter'] = 'mtp'
+  [IO.File]::WriteAllText($cfgB2, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+  $script:BasaltCfg.config32k = $cfgB2
+  Ok "Motor Basalt pronto (Qwen4 NVFP4, porta 8081)"
   return $true
 }
 
@@ -1533,6 +1629,25 @@ if ($script:LlamaCfg) {
   Move-Item -LiteralPath $tmpSeg -Destination $script:LlamaLauncherSeguro -Force
   $script:LlamaLauncher = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 comprimido (llama.cpp)' $lc.pasta ('"' + $lc.exe + '" ' + ($a -join ' '))
 }
+if ($UsarBasalt) {
+  try { Obter-Basalt | Out-Null } catch { Aviso "Basalt: $($_.Exception.Message). Fica o llama.cpp." }
+}
+if ($script:BasaltCfg) {
+  # O lancador do llama.cpp fica guardado como reserva; o principal passa a arrancar o Basalt
+  if ($script:LlamaLauncher -and (Test-Path $script:LlamaLauncher)) {
+    $script:LlamaReserva = Join-Path $webDir 'Iniciar-qwen4-llamacpp-llama.cmd'
+    Copy-Item -LiteralPath $script:LlamaLauncher -Destination $script:LlamaReserva -Force
+  }
+  $bc = $script:BasaltCfg
+  $tmp32 = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 (Basalt, 32k)' $bc.raiz ('"' + $bc.exe + '" serve --config "' + $bc.config32k + '"')
+  $script:BasaltLauncher32k = Join-Path $webDir 'Iniciar-qwen4-basalt-32k.cmd'
+  Move-Item -LiteralPath $tmp32 -Destination $script:BasaltLauncher32k -Force
+  $script:LlamaLauncher = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 (Basalt)' $bc.raiz ('"' + $bc.exe + '" serve --config "' + $bc.config + '"')
+  $script:LlamaLauncherSeguro = $null
+  if (-not $script:LlamaCfg) { $script:LlamaCfg = @{ alias = 'qwen4-q4'; q4 = $true } }
+  if ($linhasExtra -notmatch 'qwen4-llamacpp') { $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$($script:LlamaLauncher)`"`r`n" }
+  Ok "Qwen4 passa a correr no motor Basalt (o llama.cpp fica de reserva)"
+}
 if ($okImagens) {
   $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' '"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188'
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherComfy`"`r`n"
@@ -2027,21 +2142,54 @@ if (-not $owOk) {
 
     # Qwen4 comprimido (llama.cpp): arranca o servidor (da mesma forma que os outros servicos), espera que carregue o modelo
     if ($script:LlamaCfg -and $script:LlamaLauncher) {
-      $prontoL = $false
-      try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { }
+      # Pronto = responde e (no Basalt) ja carregou o modelo ("loaded": true no /health)
+      function Pronto-8081 {
+        try {
+          $rh = Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4
+          if ($rh.StatusCode -ne 200) { return $false }
+          try { $jh = $rh.Content | ConvertFrom-Json; if ($jh.PSObject.Properties['loaded'] -and -not $jh.loaded) { return $false } } catch { }
+          return $true
+        } catch { return $false }
+      }
+      $motorNome = if ($script:BasaltCfg) { 'basalt' } else { 'llama-server' }
+      # Basalt: se a porta 8081 estiver com o llama.cpp antigo, para-o (o Basalt usa a mesma porta)
+      if ($script:BasaltCfg) {
+        foreach ($c in @(Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue)) {
+          $pr = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+          if ($pr -and $pr.ProcessName -match 'llama') { Stop-Process -Id $pr.Id -Force -ErrorAction SilentlyContinue }
+        }
+        Start-Sleep -Seconds 2
+      }
+      $prontoL = Pronto-8081
       if (-not $prontoL) {
-        Write-Host "  A arrancar o Qwen4 do llama.cpp (pode demorar 1-4 minutos a carregar)..."
+        Write-Host "  A arrancar o Qwen4 ($(if ($script:BasaltCfg) { 'motor Basalt' } else { 'llama.cpp' }); pode demorar 1-6 minutos a carregar)..."
         Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
-        for ($i = 0; $i -lt 50 -and -not $prontoL; $i++) {
+        $limite = if ($script:BasaltCfg) { 90 } else { 50 }
+        for ($i = 0; $i -lt $limite -and -not $prontoL; $i++) {
           Start-Sleep 5
-          try { $prontoL = ((Invoke-WebRequest 'http://127.0.0.1:8081/health' -UseBasicParsing -TimeoutSec 4).StatusCode -eq 200) } catch { }
-          # O servidor fechou-se (ex.: falta de memoria na placa com as otimizacoes novas): passa ao lancador seguro
-          if (-not $prontoL -and $i -ge 6 -and $script:LlamaLauncherSeguro -and -not (Get-Process -Name 'llama-server' -ErrorAction SilentlyContinue)) {
+          $prontoL = Pronto-8081
+          $vivo = [bool](Get-Process -Name $motorNome -ErrorAction SilentlyContinue)
+          if ($prontoL -or $vivo -or $i -lt 6) { continue }
+          # O servidor fechou-se: Basalt 64k -> Basalt 32k -> llama.cpp; llama.cpp otimizado -> llama.cpp seguro
+          if ($script:BasaltCfg -and $script:BasaltLauncher32k) {
+            Aviso "O Basalt nao arrancou com 64k de contexto; a tentar com 32k (a configuracao recomendada para 8 GB)."
+            Copy-Item -LiteralPath $script:BasaltLauncher32k -Destination $script:LlamaLauncher -Force
+            $script:BasaltLauncher32k = $null; $i = 0
+          } elseif ($script:BasaltCfg) {
+            $logB = Join-Path $regDir 'qwen4-llamacpp.log'
+            Aviso "O motor Basalt nao arrancou nesta maquina. Ultimas linhas do registo:"
+            if (Test-Path $logB) { Get-Content $logB -Tail 6 | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }; Copy-Item $logB (Join-Path $regDir 'basalt-falhou.log') -Force }
+            if ($script:LlamaReserva -and (Test-Path $script:LlamaReserva)) {
+              Aviso "A voltar ao llama.cpp (o Qwen4 continua disponivel, como antes)."
+              Copy-Item -LiteralPath $script:LlamaReserva -Destination $script:LlamaLauncher -Force
+              $script:BasaltCfg = $null; $motorNome = 'llama-server'; $i = 0
+            } else { break }
+          } elseif ($script:LlamaLauncherSeguro) {
             Aviso "O Qwen4 nao arrancou com as otimizacoes novas; a usar a configuracao anterior (segura)."
             Copy-Item -LiteralPath $script:LlamaLauncherSeguro -Destination $script:LlamaLauncher -Force
             $script:LlamaLauncherSeguro = $null
-            Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
-          }
+          } else { break }
+          Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
         }
       }
       if ($prontoL) {
@@ -2049,8 +2197,20 @@ if (-not $owOk) {
         # Pedido de aquecimento: a primeira resposta real nao paga o arranque dos kernels e da cache
         try {
           $aq = @{ model = $script:LlamaCfg.alias; messages = @(@{ role = 'user'; content = 'Diz apenas: ok' }); max_tokens = 4; stream = $false } | ConvertTo-Json -Depth 4
+          $tq = [Diagnostics.Stopwatch]::StartNew()
           Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $aq -TimeoutSec 180 | Out-Null
-          Ok 'Qwen4 (llama.cpp) aquecido'
+          Ok "Qwen4 ($(if ($script:BasaltCfg) { 'Basalt' } else { 'llama.cpp' })) aquecido"
+          # Velocidade real (para comparar motores): uma resposta de ~300 tokens
+          $vq = @{ model = $script:LlamaCfg.alias; messages = @(@{ role = 'user'; content = 'Escreve uma lista numerada de 25 cidades portuguesas, uma por linha, com uma frase curta sobre cada uma.' }); max_tokens = 400; stream = $false; reasoning_effort = 'none'; chat_template_kwargs = @{ enable_thinking = $false } } | ConvertTo-Json -Depth 4
+          $tq.Restart()
+          $rq = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $vq -TimeoutSec 300
+          $sq = $tq.Elapsed.TotalSeconds
+          $ntok = [int]$rq.usage.completion_tokens
+          if ($ntok -gt 0 -and $sq -gt 0) {
+            $vel = [Math]::Round($ntok / $sq, 1)
+            Ok "Velocidade do Qwen4 ($(if ($script:BasaltCfg) { 'Basalt' } else { 'llama.cpp' })): $vel tokens/s ($ntok tokens em $([Math]::Round($sq, 1)) s, contando a leitura do pedido)"
+            Add-Content (Join-Path $regDir 'velocidade-qwen4.log') ("{0} {1} {2} tok/s" -f (Get-Date -Format s), $(if ($script:BasaltCfg) { 'basalt' } else { 'llama.cpp' }), $vel)
+          }
         } catch { }
       }
       else {
