@@ -227,6 +227,28 @@ def esperar_resposta(chat_id: str, msg_id: str, limite: float) -> str:
     raise RuntimeError("A resposta nao chegou a tempo")
 
 
+def resposta_final(txt: str) -> str:
+    """Tira o raciocinio (<think>...</think>) e a linha "Automatico -> modelo" para avaliar so a resposta."""
+    t = re.sub(r"<think>[\s\S]*?(</think>|$)", "", txt or "")
+    t = re.sub(r"^\*?✦ Automatico[^\n]*\n", "", t.strip())
+    return t.strip()
+
+
+REG_OW = HOME / "IA-Local-registos" / "openwebui.log"
+
+
+def registo_desde(pos: int) -> list[str]:
+    """Linhas importantes do registo do Open WebUI escritas desde a posicao pos (o que o filtro e os servicos disseram)."""
+    try:
+        with open(REG_OW, "rb") as f:
+            f.seek(pos)
+            linhas = f.read().decode("utf-8", "replace").splitlines()
+    except Exception:
+        return []
+    boas = [l for l in linhas if re.search(r"\[ia_local|ERROR|Traceback|Exception|Error:|exceeds|refused|timed out", l)]
+    return boas[-40:]
+
+
 def pasta_chat(chat_id: str) -> Path:
     return FICHEIROS / f"web-{chat_id}"
 
@@ -315,6 +337,10 @@ def correr(fn) -> None:
     t0 = time.time()
     res = {"nome": nome, "descricao": desc, "estado": "ok", "detalhe": "", "segundos": 0.0, "dados": {}}
     try:
+        pos_reg = REG_OW.stat().st_size
+    except OSError:
+        pos_reg = 0
+    try:
         out = fn(res)
         if out == "saltado":
             res["estado"] = "saltado"
@@ -326,6 +352,9 @@ def correr(fn) -> None:
         res["detalhe"] = f"{type(e).__name__}: {e}"
         res["dados"]["traceback"] = traceback.format_exc()[-1500:]
     res["segundos"] = round(time.time() - t0, 1)
+    reg = registo_desde(pos_reg)
+    if reg and (res["estado"] in ("falhou", "erro") or any("[ia_local" in l for l in reg)):
+        res["dados"]["registo"] = reg
     simb = {"ok": "OK", "falhou": "FALHOU", "erro": "ERRO", "saltado": "saltado"}[res["estado"]]
     log(f"   {simb} ({res['segundos']} s) {res['detalhe'][:300]}")
     RESULTADOS.append(res)
@@ -365,9 +394,11 @@ def t_modelos(res):
 def t_chat_auto(res):
     m = "ia_local_auto.auto" if "ia_local_auto.auto" in MODELOS else (MODELOS[0] if MODELOS else "")
     txt, dur = perguntar(m, [{"role": "user", "content": "Em que ano comecou a Segunda Guerra Mundial? Responde numa frase curta, em portugues."}], timeout=300)
-    res["dados"] = {"modelo": m, "resposta": txt[:400], "segundos_resposta": round(dur, 1)}
-    assert "1939" in txt, f"Resposta sem 1939: {txt[:150]}"
-    assert dur < 120, f"Demorou {dur:.0f} s (esperado < 120 s)"
+    final = resposta_final(txt)
+    res["dados"] = {"modelo": m, "resposta": final[:400], "cabecalho": txt.split("\n", 1)[0][:80],
+                    "raciocinio_visivel": "<think>" in txt, "segundos_resposta": round(dur, 1)}
+    assert "1939" in final, f"Resposta sem 1939: {final[:150]}"
+    assert dur < 45, f"Demorou {dur:.0f} s para uma pergunta simples (esperado < 45 s)"
 
 
 @teste("chat_qwen4", "Qwen4 rapido (llama.cpp) responde e escreve depressa")
@@ -378,7 +409,7 @@ def t_chat_qwen4(res):
     t0 = time.time()
     txt, dur = perguntar("qwen4-q4", [{"role": "user", "content": "Escreve 3 frases sobre o Algarve, em portugues de Portugal."}], timeout=300)
     palavras = len(txt.split())
-    res["dados"] = {"resposta": txt[:400], "segundos": round(dur, 1), "palavras": palavras}
+    res["dados"] = {"resposta": resposta_final(txt)[:400], "segundos": round(dur, 1), "palavras": palavras}
     assert palavras >= 20, f"Resposta curta demais ({palavras} palavras)"
     try:
         m = httpx.get(LLAMA + "/metrics", timeout=5)
@@ -547,8 +578,9 @@ def t_csv(res):
 def t_web(res):
     txt, dur = perguntar("ia_local_auto.auto", [{"role": "user", "content": "Pesquisa na web: qual e a capital da Australia? Responde numa frase."}],
                          timeout=300, extra={"features": {"web_search": True}})
-    res["dados"].update({"resposta": txt[:300], "segundos": round(dur, 1)})
-    assert "camberra" in txt.lower() or "canberra" in txt.lower(), "Resposta sem Camberra: " + txt[:150]
+    final = resposta_final(txt)
+    res["dados"].update({"resposta": final[:300], "segundos": round(dur, 1)})
+    assert "camberra" in final.lower() or "canberra" in final.lower(), "Resposta sem Camberra: " + final[:150]
 
 
 @teste("imagem", "Gerar uma imagem no ComfyUI pelo chat", rapido=False)

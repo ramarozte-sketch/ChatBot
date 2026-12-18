@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.1
+version: 1.2
 """
 import json
 import re
@@ -108,11 +108,16 @@ class Pipe:
             escolhido, motivo = rapido, "rapido (ve imagens)"
         elif len(texto) > 350 or CODE_HINT.search(texto):
             escolhido, motivo = grande, "grande"
+        elif grande in ("qwen4-q4", "qwen4-gsq"):
+            # O Qwen4 do llama.cpp ja esta carregado e escreve a ~60 tok/s: para perguntas simples e mais rapido do que
+            # carregar o modelo pequeno no Ollama (que tem de disputar a placa com ele: 30-90 s so para carregar)
+            escolhido, motivo = grande, "rapido, resposta direta"
         else:
             escolhido, motivo = rapido, "rapido"
-        return self._responder(body, escolhido, motivo)
+        simples = motivo.startswith("rapido") and not _tem_imagem(ultima) and len(texto) <= 350 and not CODE_HINT.search(texto)
+        return self._responder(body, escolhido, motivo, simples)
 
-    def _responder(self, body: dict, modelo: str, motivo: str):
+    def _responder(self, body: dict, modelo: str, motivo: str, simples: bool = False):
         if getattr(self.valves, "mostrar_modelo", True):
             yield f"*✦ Automatico → {modelo} ({motivo})*\n\n"
         msgs = list(body.get("messages", []))
@@ -134,6 +139,12 @@ class Pipe:
             for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty"):
                 if body.get(k) is not None:
                     pedido[k] = body[k]
+            if simples and tentativa == 0:
+                # Pergunta simples: sem raciocinio longo (a resposta chega em segundos em vez de meio minuto)
+                if llama:
+                    pedido["chat_template_kwargs"] = {"enable_thinking": False}
+                else:
+                    pedido["think"] = False
             if tentativa == 1:
                 if llama:
                     pedido["chat_template_kwargs"] = {"enable_thinking": False}

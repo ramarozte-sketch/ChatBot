@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.6
+version: 4.7
 """
 import asyncio
 import json
@@ -252,6 +252,14 @@ def _completo(t: str) -> bool:
     if re.search(r"<html|<!doctype", t[:400], re.IGNORECASE):
         return "</html>" in t[-300:].lower() and t.lower().count("<script") <= t.lower().count("</script>")
     return True
+
+
+def _log(msg: str) -> None:
+    """Uma linha no registo do Open WebUI (openwebui.log): o teste automatico junta-as ao relatorio quando algo falha."""
+    try:
+        print(f"[ia_local_ficheiros] {msg}", flush=True)
+    except Exception:
+        pass
 
 
 def _tokens(s: str) -> int:
@@ -1009,7 +1017,11 @@ class Filter:
                 if codigo is None:
                     codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
                 codigo = await self._rever(modelo0, codigo, ext_pedido, __event_emitter__)
-                if codigo.count("\n") + 1 >= (2 if ext_pedido in ("xlsx", "csv", "json") else 8):
+                # Excel/JSON vem muitas vezes numa so linha (JSON minificado): conta o tamanho, nao as linhas
+                curto = len(codigo.strip()) < 20 if ext_pedido in ("xlsx", "csv", "json") else codigo.count("\n") + 1 < 8
+                _log(f"ficheiro: chat={chat0} formato={ext_pedido} linhas={codigo.count(chr(10)) + 1} caracteres={len(codigo)} "
+                     f"editado={self.editado} problema_formato={self.formato_problema!r}" + (" -> CURTO, nao gravado" if curto else ""))
+                if not curto:
                     m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE) or \
                         (re.search(r"^#\s+(.{2,60}?)\s*$", codigo, re.MULTILINE) if ext_pedido in ("pptx", "docx", "pdf", "md") else None)
                     if m:
@@ -1031,6 +1043,7 @@ class Filter:
                         info_f = (r.json() or {}).get("info") or {}
                     except Exception:
                         pass
+                    _log(f"ficheiro-criar {nome}: HTTP {r.status_code} {'' if r.status_code == 200 else r.text[:200]}")
                     if r.status_code == 200:
                         if __event_emitter__:
                             await __event_emitter__({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
@@ -1087,6 +1100,7 @@ class Filter:
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": "Nao consegui gravar o ficheiro", "done": True}})
         except Exception as e:
+            _log(f"ERRO ao gerar o ficheiro: {type(e).__name__}: {str(e)[:300]}")
             try:
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": f"Nao consegui gerar o ficheiro em segundo plano ({type(e).__name__}: {str(e)[:120]})", "done": True}})
