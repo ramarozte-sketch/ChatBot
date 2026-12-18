@@ -261,6 +261,38 @@ foreach ($k in $servicos.Keys) { Ligar $k }
 # A cada 5 minutos repoe-se no plano ativo; tambem a rede ligada durante o sono, para o telemovel conseguir acordar o portatil.
 $energiaMarca = Join-Path $HOME 'IA-Local-energia.txt'
 $script:ticksEnergia = 74
+# Os conectores podem ficar "vivos mas presos" (a porta aceita ligacoes mas nao responde): a verificacao normal
+# (porta aberta) nao o via e ficavam assim ate reiniciar o portatil. A cada ~40 s pergunta-lhes algo simples;
+# sem resposta 2 vezes seguidas, reinicia-os.
+$script:ticksCon = 0
+$script:conMudo = 0
+function Vigiar-Conectores {
+  $script:ticksCon++
+  if ($script:ticksCon -lt 10) { return }
+  $script:ticksCon = 0
+  if (-not $servicos.Contains('conectores')) { return }
+  # Presos = a porta continua registada como "a escutar" mas nao responde (nem a ligacao TCP, as vezes)
+  if (-not (Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue)) { $script:conMudo = 0; return }
+  $ok = $false
+  try {
+    $rq = [System.Net.WebRequest]::Create('http://127.0.0.1:8765/ligar/info')
+    $rq.Timeout = 3000; $rq.ReadWriteTimeout = 3000
+    $rs = $rq.GetResponse(); $ok = ([int]$rs.StatusCode -eq 200); $rs.Close()
+  } catch { $ok = $false }
+  if ($ok) { $script:conMudo = 0; return }
+  $script:conMudo++
+  if ($script:conMudo -lt 2) { return }
+  $script:conMudo = 0
+  try {
+    $con = Get-NetTCPConnection -LocalPort 8765 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($con) { Stop-Process -Id $con.OwningProcess -Force -ErrorAction SilentlyContinue }
+    Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Iniciar-conectores.cmd*' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+    Start-Sleep -Milliseconds 800
+    Ligar 'conectores'
+    $icones['conectores'].ni.ShowBalloonTip(4000, 'IA Local', 'Os conectores estavam presos e foram reiniciados.', [System.Windows.Forms.ToolTipIcon]::Info)
+  } catch { }
+}
+
 function Manter-Energia {
   $script:ticksEnergia++
   if ($script:ticksEnergia -lt 75) { return }
@@ -279,7 +311,7 @@ function Manter-Energia {
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 4000
-$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia })
+$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia; Vigiar-Conectores })
 $timer.Start()
 Actualizar
 Start-Sleep -Milliseconds 800

@@ -2693,6 +2693,35 @@ class ChaveDeAcesso:
         await self.app(scope, receive, send_cors)
 
 
+def _ferramentas_em_threads(limite_s: int = 600) -> None:
+    """As ferramentas sao funcoes normais (nao async): o FastMCP corria-as dentro do ciclo principal do servidor. Uma ferramenta
+    que ficasse presa (um programa que nao acaba, um site que nao responde) bloqueava TUDO: o chat deixava de ter conectores,
+    a app deixava de ver o portatil e a pagina /estado nao abria, ate reiniciar. Agora cada uma corre numa thread propria,
+    com limite de tempo; o servidor continua a responder mesmo com uma ferramenta presa."""
+    try:
+        ferramentas = mcp._tool_manager._tools  # mcp 1.x
+    except AttributeError:
+        return
+    for t in list(ferramentas.values()):
+        if getattr(t, "is_async", True):
+            continue
+        original = t.fn
+
+        async def _em_thread(*a, _orig=original, _nome=t.name, **k):
+            try:
+                return await asyncio.wait_for(asyncio.to_thread(_orig, *a, **k), limite_s)
+            except asyncio.TimeoutError:
+                raise RuntimeError(f"A ferramenta {_nome} demorou mais de {limite_s // 60} minutos e foi abandonada "
+                                   "(o portatil continua a funcionar). Tenta de novo ou pede de outra forma.")
+
+        functools.update_wrapper(_em_thread, original)
+        try:
+            t.fn = _em_thread
+            t.is_async = True
+        except Exception:
+            pass
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -2701,6 +2730,7 @@ if __name__ == "__main__":
         sys.exit(1)
     porta = int(cfg().get("porta") or 8765)
     novo_codigo()
+    _ferramentas_em_threads()
     app = ChaveDeAcesso(mcp.streamable_http_app())
     print(f"Conectores do Rui a correr em http://0.0.0.0:{porta}/mcp")
     uvicorn.run(app, host="0.0.0.0", port=porta, log_level="warning")
