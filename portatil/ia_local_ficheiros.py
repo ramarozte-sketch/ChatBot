@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.8
+version: 4.9
 """
 import asyncio
 import json
@@ -268,13 +268,38 @@ def _tokens(s: str) -> int:
     return len(s) // 3 + 1
 
 
-def _caber(msgs: list, limite: int) -> tuple:
+def _contador_llama():
+    """Conta tokens a serio com o tokenizador do proprio llama.cpp (a estimativa por caracteres falhava no codigo HTML:
+    a conversa "cabia" pela conta e passava dos 65 536 no modelo). Sem resposta, estimativa prudente (2,5 caracteres por token)."""
+    cache: dict = {}
+
+    def contar(s: str) -> int:
+        if not s:
+            return 1
+        k = hash(s)
+        if k in cache:
+            return cache[k]
+        n = len(s) * 2 // 5 + 1
+        try:
+            r = httpx.post("http://127.0.0.1:8081/tokenize", json={"content": s}, timeout=10)
+            if r.status_code == 200:
+                n = len(r.json().get("tokens") or []) + 1
+        except Exception:
+            pass
+        cache[k] = n
+        return n
+    return contar
+
+
+def _caber(msgs: list, limite: int, contar=None) -> tuple:
     """Encolhe a conversa para caber no contexto do modelo (llama.cpp: 64k; Ollama: 32k), em vez de dar
     "request exceeds the available context size". Por ordem: tira os blocos de codigo das mensagens antigas (o ficheiro
     esta gravado no portatil e o filtro le-o de la), encurta textos enormes (resultados de pesquisas, anexos), e por fim
     deixa cair as mensagens mais antigas. A ultima mensagem fica sempre. Devolve (mensagens, encolheu)."""
+    contar = contar or _tokens
+
     def total(ms):
-        return sum(_tokens(_texto(m)) for m in ms)
+        return sum(contar(_texto(m)) + 8 for m in ms)
     if total(msgs) <= limite:
         return msgs, False
 
@@ -301,6 +326,11 @@ def _caber(msgs: list, limite: int) -> tuple:
         ultimo = texto_simples(ultimo, cortar(_texto(ultimo), sobra))
     if total(sist + antigos + [ultimo]) > limite:
         sist = [texto_simples(m, cortar(_texto(m), 9000)) for m in sist]
+    # Ultima garantia (a conta de caracteres para tokens varia muito no codigo): encurta a ultima mensagem ate caber
+    for _ in range(8):
+        if total(sist + antigos + [ultimo]) <= limite:
+            break
+        ultimo = texto_simples(ultimo, cortar(_texto(ultimo), max(2000, len(_texto(ultimo)) * 3 // 4)))
     nota = {"role": "system", "content": "Nota: a conversa e longa; as mensagens mais antigas foram resumidas ou omitidas para caber na memoria do modelo."}
     return sist + [nota] + antigos + [ultimo], True
 
@@ -950,7 +980,11 @@ class Filter:
             body["files"] = [f for f in (body.get("files") or []) if not str(((f.get("file") or {}).get("meta") or {}).get("content_type") or f.get("type") or "").startswith("image")]
             # Contexto do llama.cpp: 64k tokens. Fica espaco para a resposta e para o que o Open WebUI junta depois
             # (resultados da pesquisa web, anexos): o pedido em si nao passa de ~40k.
-            body["messages"], encolheu = _caber(body["messages"], 40000)
+            # Contagem exata: o pedido fica abaixo de ~36k tokens, deixando ~29k para o que o Open WebUI junta depois do filtro
+            # (descricoes das ferramentas dos conectores, resultados da pesquisa web, ficheiros anexados) e para a resposta
+            orcamento = 36000 - (12000 if body.get("tool_ids") else 0) - (6000 if (body.get("features") or {}).get("web_search") else 0) \
+                - (10000 if body.get("files") else 0)
+            body["messages"], encolheu = await asyncio.to_thread(_caber, body["messages"], max(12000, orcamento), _contador_llama())
             if encolheu and __event_emitter__:
                 await __event_emitter__({"type": "status", "data": {"description": "Conversa longa: resumi as mensagens mais antigas para caber na memoria do modelo", "done": True}})
             await self._liberar_ollama()
