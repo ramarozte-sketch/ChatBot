@@ -511,6 +511,35 @@ def t_html_editar(res):
     assert not erros, "Erros de JavaScript depois da alteracao: " + "; ".join(erros[:3])
 
 
+@teste("anexo_corrigir", "Anexar um site com erro e pedir 'poe isto a funcionar' (corrige o ficheiro anexado)")
+def t_anexo(res):
+    m = modelo_ficheiros()
+    pagina = ("<!DOCTYPE html>\n<html lang=\"pt\"><head><meta charset=\"utf-8\"><title>Contador</title></head><body>\n"
+              "<h1>Contador</h1>\n<p id=\"valor\">0</p>\n<button id=\"mais\" onclick=\"somar()\">Mais 1</button>\n"
+              "<button id=\"zero\" onclick=\"limpar()\">Zerar</button>\n<script>\nvar total = 0;\n"
+              "function somar() {\n  total = total + 1;\n  document.getElementById('valr').textContent = total;\n}\n"
+              "</script>\n</body></html>\n")
+    cid = novo_chat("anexo", m)
+    up = ow("POST", "/api/v1/files/", timeout=120, files={"file": ("contador.html", pagina.encode(), "text/html")})
+    assert up.status_code == 200, f"Nao consegui anexar o ficheiro (HTTP {up.status_code}: {up.text[:150]})"
+    fid = up.json().get("id")
+    ficheiro = {"type": "file", "id": fid, "name": "contador.html", "file": up.json()}
+    txt, dur = perguntar(m, [{"role": "user", "content": "poe este site a funcionar"}], cid, timeout=1500, extra={"files": [ficheiro]})
+    fs = [f for f in ficheiros_do_chat(cid) if f.suffix == ".html"]
+    res["dados"].update({"resposta": resposta_final(txt)[:300], "segundos": round(dur, 1), "ficheiros": [f.name for f in ficheiros_do_chat(cid)]})
+    assert not re.search(r"n[aã]o recebi|nenhum ficheiro|n[aã]o tenho acesso", txt, re.IGNORECASE), "O modelo diz que nao recebeu o ficheiro"
+    assert fs, "Nao gravou o ficheiro corrigido. Resposta: " + resposta_final(txt)[:200]
+    c = fs[-1].read_text(encoding="utf-8", errors="replace")
+    assert "function limpar" in c or "limpar =" in c, "O botao Zerar continua sem codigo (falta limpar())"
+    erros = verificar_pagina(fs[-1])
+    res["dados"]["erros_js"] = erros
+    assert not erros, "Ainda tem erros: " + "; ".join(erros[:3])
+    try:
+        ow("DELETE", f"/api/v1/files/{fid}")
+    except Exception:
+        pass
+
+
 def _formato(res, ext: str, pedido: str, validar) -> None:
     cid = novo_chat(ext, modelo_ficheiros())
     txt, dur = perguntar(modelo_ficheiros(), [{"role": "user", "content": pedido}], cid, timeout=1500)
@@ -594,7 +623,7 @@ def t_imagem(res):
     assert re.search(r"!\[|\.png|\.jpg|/files/|data:image", txt), "Resposta sem imagem: " + txt[:200]
 
 
-TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar,
+TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar, t_anexo,
           t_excel, t_word, t_pptx, t_pdf, t_csv, t_web, t_imagem]
 
 

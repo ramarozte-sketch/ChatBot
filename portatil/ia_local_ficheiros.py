@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.9
+version: 5.0
 """
 import asyncio
 import json
@@ -747,6 +747,43 @@ class Filter:
                 continue
         return "\n\n".join(partes)[:40000]
 
+    def _anexo_codigo(self, body: dict) -> tuple[str, str]:
+        """Primeiro ficheiro de codigo/texto anexado (html, js, py, csv...), lido TAL COMO ESTA no disco (o texto extraido pelo
+        Open WebUI tira as etiquetas do HTML e nao serve para o corrigir). Devolve (nome, conteudo) ou ("", "")."""
+        itens = list(body.get("files") or []) + list((body.get("metadata") or {}).get("files") or [])
+        try:
+            from open_webui.models.files import Files
+        except Exception:
+            return "", ""
+        exts = (".html", ".htm", ".js", ".css", ".py", ".json", ".md", ".txt", ".kt", ".java", ".ps1", ".sh", ".sql", ".xml", ".svg", ".csv", ".ts", ".bat")
+        vistos = set()
+        for it in itens:
+            fid = ((it.get("file") or {}).get("id")) or it.get("id")
+            if not fid or fid in vistos:
+                continue
+            vistos.add(fid)
+            try:
+                f = Files.get_file_by_id(fid)
+                nome = str((f.meta or {}).get("name") or f.filename or "ficheiro")
+                if not nome.lower().endswith(exts):
+                    continue
+                conteudo = ""
+                caminho = getattr(f, "path", "") or ""
+                try:
+                    from open_webui.storage.provider import Storage
+                    caminho = Storage.get_file(caminho) if caminho else ""
+                except Exception:
+                    pass
+                if caminho and Path(caminho).is_file():
+                    conteudo = Path(caminho).read_text(encoding="utf-8", errors="replace")
+                if not conteudo:
+                    conteudo = ((f.data or {}).get("content") or "")
+                if conteudo.strip():
+                    return _slug(Path(nome).stem) + Path(nome).suffix.lower().replace(".htm", ".html").replace(".htmll", ".html"), conteudo
+            except Exception:
+                continue
+        return "", ""
+
     def _base(self, chat: str, msgs: list) -> tuple[str, str]:
         """Versao atual do ficheiro desta conversa (do disco ou do ultimo bloco de codigo, mesmo cortado): (nome, texto)."""
         try:
@@ -1026,6 +1063,14 @@ class Filter:
             # e um pedido de alteracao: gera o ficheiro completo outra vez, nunca codigo no chat
             if u0 and chat0 and not CRIAR.search(txt0) and (MODIFICAR.search(txt0) or not PERGUNTA.search(txt0)):
                 nome_base, base = self._base(chat0, msgs0)
+                # Ficheiro de codigo ANEXADO a esta mensagem ("poe este site a funcionar" + noticias.html): e esse o ficheiro a
+                # alterar (o modelo nao o via: o Open WebUI so lhe passava pedacos, ou nada, e ele respondia "nao recebi ficheiro")
+                if tem_anexos:
+                    n_anx, c_anx = self._anexo_codigo(body)
+                    if c_anx:
+                        nome_base, base = n_anx, c_anx
+                        anexos = anexos or c_anx[:2000]
+                        _log(f"anexo usado como ficheiro a alterar: {n_anx} ({len(c_anx)} caracteres)")
             if (self.valves.guardar_codigo_longo and u0 and (CRIAR.search(txt0) or PEDE_FMT.search(_sem_caminhos(txt0)) or base) and chat0 and tok0 and (anexos or not tem_anexos)
                     and modelo0 and not modelo0.startswith(("IA Local", "ia_local"))):
                 if __event_emitter__:
@@ -1147,6 +1192,21 @@ class Filter:
                     await __event_emitter__({"type": "status", "data": {"description": f"Nao consegui gerar o ficheiro em segundo plano ({type(e).__name__}: {str(e)[:120]})", "done": True}})
             except Exception:
                 pass
+        # Pergunta sobre um ficheiro de codigo anexado ("o que faz este ficheiro?"): poe o conteudo na mensagem, inteiro,
+        # em vez de depender dos pedacos que o Open WebUI escolhe (que no Qwen4 nao chegavam)
+        try:
+            if body.get("files") or (body.get("metadata") or {}).get("files"):
+                n_anx, c_anx = self._anexo_codigo(body)
+                msgs = body.get("messages") or []
+                ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
+                if c_anx and ultima is not None:
+                    ultima["content"] = _texto(ultima) + f"\n\nFICHEIRO ANEXADO ({n_anx}):\n```\n{c_anx[:90000]}\n```"
+                    body["files"] = [f for f in (body.get("files") or []) if not str((f.get("file") or {}).get("meta", {}).get("name", f.get("name", ""))).lower().endswith(Path(n_anx).suffix)]
+                    if _e_llama(str(body.get("model") or "")):
+                        body["messages"], _ = await asyncio.to_thread(_caber, msgs, 30000 - (12000 if body.get("tool_ids") else 0), _contador_llama())
+                    _log(f"anexo posto na mensagem: {n_anx} ({len(c_anx)} caracteres)")
+        except Exception as e:
+            _log(f"anexo: {type(e).__name__}: {e}")
         try:
             msgs = body.get("messages") or []
             ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
