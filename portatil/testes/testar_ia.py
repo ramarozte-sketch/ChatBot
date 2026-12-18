@@ -32,8 +32,49 @@ OLLAMA = "http://127.0.0.1:11434"
 COMFY = "http://127.0.0.1:8188"
 HOME = Path.home()
 FICHEIROS = HOME / "IA-Local-ficheiros"
-OW_KEY = os.environ.get("IA_OW_KEY", "")
-CON_KEY = os.environ.get("IA_CON_KEY", "")
+def _dpapi(cifrado: str) -> str:
+    """Decifra um valor guardado pelo instalador com ConvertFrom-SecureString (DPAPI do Windows, texto em UTF-16)."""
+    if not cifrado or os.name != "nt":
+        return ""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class BLOB(ctypes.Structure):
+            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+        dados = bytes.fromhex(cifrado.strip())
+        entrada = BLOB(len(dados), ctypes.cast(ctypes.create_string_buffer(dados, len(dados)), ctypes.POINTER(ctypes.c_char)))
+        saida = BLOB()
+        if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(entrada), None, None, None, None, 0, ctypes.byref(saida)):
+            return ""
+        bruto = ctypes.string_at(saida.pbData, saida.cbData)
+        ctypes.windll.kernel32.LocalFree(saida.pbData)
+        return bruto.decode("utf-16-le", "ignore").rstrip("\x00")
+    except Exception:
+        return ""
+
+
+def _chave_valida(k: str) -> bool:
+    return bool(k) and k.isascii() and len(k) >= 16 and not any(ch.isspace() for ch in k)
+
+
+def _chave_ow() -> tuple[str, str]:
+    """Chave API do Open WebUI: a que o atalho passou; se vier estragada ou nao vier, decifra-a aqui. Devolve (chave, origem)."""
+    k = os.environ.get("IA_OW_KEY", "").strip()
+    if _chave_valida(k):
+        return k, "atalho"
+    try:
+        d = json.loads((HOME / "open-webui" / "dados-ia-local.json").read_text(encoding="utf-8-sig"))
+    except Exception:
+        d = {}
+    k2 = _dpapi(str(d.get("api_key_dpapi") or "")) or str(d.get("api_key") or "")
+    if _chave_valida(k2.strip()):
+        return k2.strip(), "dados-ia-local.json"
+    return "", f"invalida (atalho: {len(k)} caracteres, ascii={k.isascii()}; ficheiro: {len(k2)} caracteres)"
+
+
+OW_KEY, ORIGEM_CHAVE = _chave_ow()
+CON_KEY = os.environ.get("IA_CON_KEY", "").strip()
 
 RESULTADOS: list[dict] = []
 CHATS_CRIADOS: list[str] = []
@@ -456,8 +497,9 @@ def main() -> int:
     ap.add_argument("--saida", default=str(HOME / "IA-Local-registos"))
     a = ap.parse_args()
     if not OW_KEY:
-        log("Falta a chave API do Open WebUI (IA_OW_KEY). Corre pelo atalho 'Testar IA Local'.")
+        log("Nao consegui obter a chave API do Open WebUI: " + ORIGEM_CHAVE + ". Corre 'Reparar IA Local' e tenta de novo.")
         return 2
+    log(f"Chave do Open WebUI: {ORIGEM_CHAVE}")
     inicio = datetime.now()
     log(f"Teste automatico da IA Local ({'rapido' if a.rapido else 'completo'}) - {inicio:%d/%m/%Y %H:%M}")
     for fn in TESTES:

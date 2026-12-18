@@ -9,7 +9,7 @@ $Host.UI.RawUI.WindowTitle = 'Teste automatico da IA Local'
 
 function Desproteger($t) {
   if (-not $t) { return '' }
-  try { $s = ConvertTo-SecureString $t; return [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) } catch { return '' }
+  try { $s = ConvertTo-SecureString $t; return [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) } catch { return '' }
 }
 
 $webDir = Join-Path $HOME 'open-webui'
