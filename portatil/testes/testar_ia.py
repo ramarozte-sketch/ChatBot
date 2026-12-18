@@ -159,27 +159,72 @@ def novo_chat(titulo: str, modelo: str) -> str:
 
 
 def perguntar(modelo: str, mensagens: list, chat_id: str | None = None, timeout: float = 900, extra: dict | None = None) -> tuple[str, float]:
-    """Pergunta ao Open WebUI como a app/o site fazem. Devolve (texto da resposta, segundos)."""
+    """Pergunta ao Open WebUI como a app/o site fazem. Devolve (texto da resposta, segundos).
+    Numa conversa gravada (chat_id), o Open WebUI exige o id da mensagem da resposta; se responder em segundo plano
+    (task_id), le a resposta da propria conversa quando estiver pronta."""
+    import uuid
     corpo = {"model": modelo, "messages": mensagens, "stream": False}
+    msg_id = str(uuid.uuid4())
     if chat_id:
         corpo["chat_id"] = chat_id
+        corpo["id"] = msg_id
     if extra:
         corpo.update(extra)
     t0 = time.time()
     r = ow("POST", "/api/chat/completions", timeout=timeout, json=corpo)
-    dur = time.time() - t0
+    if r.status_code == 409 and chat_id:
+        # Versoes que querem a pergunta gravada na conversa antes da resposta
+        guardar_mensagens(chat_id, modelo, mensagens)
+        msg_id = corpo["id"] = str(uuid.uuid4())
+        r = ow("POST", "/api/chat/completions", timeout=timeout, json=corpo)
     if r.status_code != 200:
         raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
     d = r.json()
     if isinstance(d, dict) and d.get("error"):
         raise RuntimeError(str(d.get("error"))[:300])
-    try:
-        texto = d["choices"][0]["message"]["content"] or ""
-    except Exception:
-        texto = json.dumps(d)[:500]
+    if isinstance(d, dict) and "choices" not in d and chat_id:
+        texto = esperar_resposta(chat_id, msg_id, t0 + timeout)
+    else:
+        try:
+            texto = d["choices"][0]["message"]["content"] or ""
+        except Exception:
+            texto = json.dumps(d)[:500]
+    dur = time.time() - t0
     if re.search(r"exceeds the available context|context size|context length", texto, re.IGNORECASE):
         raise RuntimeError("Erro de contexto: " + texto[:200])
     return texto, dur
+
+
+def guardar_mensagens(chat_id: str, modelo: str, mensagens: list) -> None:
+    """Grava as mensagens na conversa, como o site faz antes de pedir a resposta."""
+    import uuid
+    hist, anterior, lista = {}, None, []
+    for m in mensagens:
+        mid = str(uuid.uuid4())
+        item = {"id": mid, "parentId": anterior, "childrenIds": [], "role": m["role"], "content": m["content"],
+                "timestamp": int(time.time())}
+        if m["role"] == "assistant":
+            item["model"] = modelo
+        if anterior:
+            hist[anterior]["childrenIds"].append(mid)
+        hist[mid] = item
+        lista.append(item)
+        anterior = mid
+    ow("POST", f"/api/v1/chats/{chat_id}", json={"chat": {"models": [modelo], "messages": lista,
+                                                         "history": {"messages": hist, "currentId": anterior}}})
+
+
+def esperar_resposta(chat_id: str, msg_id: str, limite: float) -> str:
+    while time.time() < limite:
+        time.sleep(4)
+        try:
+            c = ow("GET", f"/api/v1/chats/{chat_id}").json().get("chat") or {}
+            m = ((c.get("history") or {}).get("messages") or {}).get(msg_id) or {}
+            if m.get("done") or (m.get("content") and not m.get("statusHistory")):
+                return m.get("content") or ""
+        except Exception:
+            pass
+    raise RuntimeError("A resposta nao chegou a tempo")
 
 
 def pasta_chat(chat_id: str) -> Path:
