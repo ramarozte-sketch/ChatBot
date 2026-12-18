@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.7
+version: 4.8
 """
 import asyncio
 import json
@@ -88,7 +88,8 @@ GERAR_FMT = {
     "csv": "Devolve APENAS o conteudo CSV (primeira linha com cabecalhos, separador virgula), sem markdown nem explicacoes. NAO faças HTML.",
     "pptx": ("Devolve APENAS o conteudo da apresentacao PowerPoint, sem explicacoes: cada diapositivo comeca com '# Titulo do diapositivo' e tem "
              "3 a 6 pontos curtos com '- ' (sub-pontos com 2 espacos antes de '- '). O primeiro diapositivo tem so o titulo e uma linha "
-             "'Subtitulo: ...'. Em cada diapositivo podes pedir uma fotografia com uma linha 'Imagem: <descricao curta EM INGLES do que se ve>' "
+             "'Subtitulo: ...'. Se o utilizador disser quantos diapositivos quer, faz EXATAMENTE esse numero no total, contando o primeiro "
+             "(o do titulo) como um deles: 4 diapositivos = titulo + 3 de conteudo. Em cada diapositivo podes pedir uma fotografia com uma linha 'Imagem: <descricao curta EM INGLES do que se ve>' "
              "(ex.: 'Imagem: golden cliffs and turquoise sea in Lagos, Algarve'); o sistema gera-a e coloca-a com o design da apresentacao. "
              "Se o utilizador pedir imagens, poe uma em cada diapositivo. Nao escrevas cores, tipos de letra nem instrucoes de design: o "
              "design e automatico. O resultado sera um ficheiro .pptx real. NAO faças HTML nem codigo."),
@@ -1050,7 +1051,13 @@ class Filter:
                         await _mostrar_ficheiros(__event_emitter__, chat0)
                         # O modelo ve SO esta frase (sem o historico nem os pedidos anteriores): assim nao volta a escrever o codigo no chat
                         tipo = f" ({NOMES_FMT[ext]}, como pediste)" if ext in NOMES_FMT and ext != "html" else ""
-                        frase = f"Criei o ficheiro {nome}{tipo} ({codigo.count(chr(10)) + 1} linhas). Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
+                        if ext == "pptx" and info_f.get("diapositivos"):
+                            tamanho = f" ({info_f['diapositivos']} diapositivos)"
+                        elif ext in ("xlsx", "docx", "pdf"):
+                            tamanho = ""
+                        else:
+                            tamanho = f" ({codigo.count(chr(10)) + 1} linhas)"
+                        frase = f"Criei o ficheiro {nome}{tipo}{tamanho}. Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
                         if self.editado:
                             frase += " Alterei so as partes necessarias (o resto do ficheiro ficou igual)."
                         if self.duplicados_removidos:

@@ -550,7 +550,7 @@ def t_pptx(res):
         p = pptx.Presentation(str(f))
         n = len(p.slides)
         res["dados"]["diapositivos"] = n
-        assert n >= 4, f"So {n} diapositivos (pedidos 4)"
+        assert n == 4, f"{n} diapositivos (pedidos 4, contando o do titulo)"
     _formato(res, "pptx", "Faz uma apresentacao em PowerPoint sobre energia solar com 4 diapositivos.", v)
 
 
