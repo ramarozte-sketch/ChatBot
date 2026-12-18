@@ -1936,9 +1936,30 @@ if (-not $owOk) {
   }
   if ($tokenOw) {
     $h = @{ Authorization = "Bearer $tokenOw" }
-    try { $apiKey = (Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Headers $h).api_key } catch { }
-    if (-not $apiKey) {
-      try { $apiKey = (Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Method Post -Headers $h).api_key } catch { }
+    # O Open WebUI 0.14 devolve a chave existente MASCARADA ("sk-" + reticencias + 4 letras): nao serve para nada e estragava a
+    # chave da app (erro "Unexpected char 0xe2 in Authorization value"). So aceita chaves completas; senao reaproveita a ultima
+    # chave boa guardada neste portatil (se ainda funcionar) ou cria uma nova.
+    function Chave-Boa($k) { return ($k -and ([string]$k -match '^[\x21-\x7e]{20,}$')) }
+    function Chave-Funciona($k) { try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $k" } -TimeoutSec 15 | Out-Null; return $true } catch { return $false } }
+    try { $apiKey = [string](Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Headers $h).api_key } catch { $apiKey = '' }
+    if (-not (Chave-Boa $apiKey)) {
+      $apiKey = ''
+      $guardadas = @()
+      try {
+        Add-Type -AssemblyName System.Security
+        $dat = Join-Path $webDir 'chave-api.dat'
+        if (Test-Path $dat) { $guardadas += [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String((Get-Content $dat -Raw).Trim()), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)) }
+      } catch { }
+      try {
+        $dj = Get-Content (Join-Path $webDir 'dados-ia-local.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($dj.api_key_dpapi) { $ss = ConvertTo-SecureString $dj.api_key_dpapi; $guardadas += [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)) }
+      } catch { }
+      foreach ($g in $guardadas) { if ((Chave-Boa $g) -and (Chave-Funciona $g)) { $apiKey = $g; break } }
+      if (-not $apiKey) {
+        try { $apiKey = [string](Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Method Post -Headers $h).api_key } catch { }
+        if (Chave-Boa $apiKey) { Ok "Chave API nova criada (a anterior nao se podia ler): volta a ler o QR no telemovel" }
+        else { $apiKey = '' }
+      }
     }
     if ($apiKey -and ([string]$apiKey -match '^[\x21-\x7e]{16,}$')) {
       # Copia cifrada (DPAPI, so este utilizador) para o teste automatico 'Testar IA Local'

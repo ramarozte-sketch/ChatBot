@@ -572,7 +572,8 @@ class ChatViewModel(private val app: Application) {
         val n = cur.copy(
             baseUrl = url,
             remoteUrl = o.optString("remote").ifBlank { cur.remoteUrl },
-            apiKey = o.optString("key").ifBlank { cur.apiKey },
+            // Chave mascarada ("sk-…abcd", de instaladores antigos) nao serve: fica a anterior
+            apiKey = o.optString("key").takeIf { k -> k.isNotBlank() && k.all { it.code in 33..126 } } ?: cur.apiKey,
             serverType = ServerType.OPEN_WEBUI,
             defaultModel = o.optString("model").ifBlank { cur.defaultModel },
             connectorsEnabled = if (ck.isNotBlank()) true else cur.connectorsEnabled,
