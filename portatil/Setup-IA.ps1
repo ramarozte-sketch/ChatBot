@@ -1871,14 +1871,16 @@ $jaCorre = $false
 try { Invoke-RestMethod 'http://127.0.0.1:8080/health' -TimeoutSec 3 | Out-Null; $jaCorre = $true } catch { }
 if (-not $jaCorre) {
   Start-Process -FilePath $launcher -ArgumentList '/semjanela' -WindowStyle Hidden
-  # A bandeja (icones junto ao relogio) arranca ja, sem esperar pelo proximo arranque do Windows
-  $bandejaPs1 = Join-Path $webDir 'Bandeja-IA.ps1'
-  if (Test-Path $bandejaPs1) {
-    Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$bandejaPs1`"" -WindowStyle Hidden
-    Ok "Bandeja de servicos iniciada (icones junto ao relogio)"
-  }
   Write-Host "  A arrancar o Open WebUI (a primeira vez pode demorar varios minutos)..."
 }
+# A bandeja (icones junto ao relogio) arranca sempre no fim, mesmo que o Open WebUI ja estivesse ligado
+# (antes so arrancava nesse caso e, numa atualizacao, os icones desapareciam ate reiniciar o Windows)
+$bandejaPs1 = Join-Path $webDir 'Bandeja-IA.ps1'
+$bandejaJa = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Bandeja-IA.ps1*' }
+if ((Test-Path $bandejaPs1) -and -not $bandejaJa) {
+  Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$bandejaPs1`"" -WindowStyle Hidden
+  Ok "Bandeja de servicos iniciada (icones junto ao relogio)"
+} elseif ($bandejaJa) { Ok "Bandeja de servicos a correr (icones junto ao relogio)" }
 $owOk = $false
 $logWeb = Join-Path $regDir 'openwebui.log'
 $inicio = Get-Date
