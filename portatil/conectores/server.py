@@ -2242,6 +2242,50 @@ def sintetizar(texto: str, velocidade: float = 1.0) -> bytes:
 # ======================================================================
 # Arranque (com chave de acesso)
 # ======================================================================
+_RSS_CACHE: dict = {}
+
+
+def _rss_ler(url: str) -> tuple:
+    """Leitor de RSS/Atom para paginas criadas pela IA (os browsers bloqueiam ler feeds de outros sites, e os "proxies" publicos
+    gratuitos falham muito). So http(s), so enderecos publicos (nada da rede de casa), so XML de feed, max. 3 MB, 5 min em cache.
+    Devolve (estado, corpo)."""
+    import ipaddress
+    import socket
+    import time as _t
+    import urllib.request
+    from urllib.parse import urlparse
+    u = urlparse(url or "")
+    if u.scheme not in ("http", "https") or not u.hostname:
+        return 400, b"Endereco invalido"
+    try:
+        for info in socket.getaddrinfo(u.hostname, u.port or (443 if u.scheme == "https" else 80)):
+            ip = ipaddress.ip_address(info[4][0])
+            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved or ip.is_multicast or ip.is_unspecified:
+                return 403, b"Endereco nao permitido"
+    except Exception:
+        return 502, b"Nao encontrei esse site"
+    agora = _t.time()
+    em_cache = _RSS_CACHE.get(url)
+    if em_cache and agora - em_cache[0] < 300:
+        return 200, em_cache[1]
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) IA-Local-RSS/1.0",
+                                                   "Accept": "application/rss+xml, application/atom+xml, application/xml, text/xml, */*"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            corpo = r.read(3_000_001)
+    except Exception as e:
+        return 502, f"O site nao respondeu: {e}".encode()
+    if len(corpo) > 3_000_000:
+        return 413, b"Feed demasiado grande"
+    inicio = corpo[:2000].lstrip().lower()
+    if not (inicio.startswith(b"<?xml") or b"<rss" in inicio or b"<feed" in inicio or b"<rdf" in inicio):
+        return 415, b"Isto nao e um feed RSS/Atom"
+    if len(_RSS_CACHE) > 200:
+        _RSS_CACHE.clear()
+    _RSS_CACHE[url] = (agora, corpo)
+    return 200, corpo
+
+
 CORS = [
     (b"access-control-allow-origin", b"*"),
     (b"access-control-allow-headers", b"*"),
@@ -2442,6 +2486,14 @@ class ChaveDeAcesso:
         if "/estado" in path and path.rstrip("/").endswith("/estado") and scope.get("method") == "GET":
             # A pagina em si nao tem dados; os dados pedem a chave (?k=)
             await self._resp(send, 200, PAINEL_HTML.encode(), b"text/html; charset=utf-8")
+            return
+        # Leitor de RSS para as paginas criadas pela IA (sem chave: so le feeds publicos; o Funnel nao publica /rss)
+        if path.rstrip("/") == "/rss" and scope.get("method") == "GET":
+            estado, corpo = await asyncio.to_thread(_rss_ler, (query.get("url") or [""])[0])
+            tipo = b"application/xml; charset=utf-8" if estado == 200 else b"text/plain; charset=utf-8"
+            await send({"type": "http.response.start", "status": estado,
+                        "headers": [(b"content-type", tipo), (b"cache-control", b"max-age=300")] + CORS})
+            await send({"type": "http.response.body", "body": corpo})
             return
         # Aba "Ficheiros" de uma conversa do chat web: /f/web-<id da conversa>/ (o id e um UUID, por isso o endereco nao se adivinha;
         # o Funnel so publica /mcp, /tts, /estado e /stt, por isso isto so abre no portatil e na rede de casa)

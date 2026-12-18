@@ -156,6 +156,9 @@ def _formato(txt: str) -> str:
 GERAR = (
     "Escreve APENAS o ficheiro pedido, completo, do principio ao fim, sem explicacoes e sem texto antes ou depois. Se for uma pagina, "
     "faz um unico ficheiro HTML com CSS e JavaScript. Nao abrevias nem deixas partes por fazer."
+    " Se a pagina tiver de ler feeds RSS/Atom de outros sites (noticias, blogues), le-os pelo leitor do portatil e nao por proxies "
+    "publicos (que falham): fetch(BASE + '/rss?url=' + encodeURIComponent(urlDoFeed)), com BASE = (location.protocol.indexOf('http') === 0 ? "
+    "location.protocol + '//' + location.host : 'http://127.0.0.1:8765'). Envolve sempre localStorage em try/catch (a pagina pode abrir isolada)."
 )
 INSTRUCAO = (
     "O utilizador pediu um ficheiro (jogo, pagina, script, aplicacao ou documento). Nao uses ferramentas. Escreve o ficheiro COMPLETO, do "
