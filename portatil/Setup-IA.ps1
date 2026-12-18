@@ -82,7 +82,17 @@ function Progresso($pct, $texto) {
 function Titulo($t) { $script:ultimoPct = -1; Write-Host ""; Write-Host "=== $t ===" -ForegroundColor Cyan; Emitir 'ETAPA' $t }
 function Ok($t)     { Write-Host "  [OK] $t" -ForegroundColor Green; Emitir 'OK' $t }
 function Aviso($t)  { Write-Host "  [!]  $t" -ForegroundColor Yellow; Emitir 'AVISO' $t }
-function Falha($t)  { Write-Host "  [X]  $t" -ForegroundColor Red; Emitir 'FALHA' $t; Stop-Transcript | Out-Null; exit 1 }
+function Falha($t)  {
+  Write-Host "  [X]  $t" -ForegroundColor Red; Emitir 'FALHA' $t
+  # Nao deixar a IA desligada: tira o aviso de instalacao e volta a abrir a bandeja (que religa os servicos que foram parados)
+  try {
+    Remove-Item (Join-Path $HOME 'IA-Local-instalacao.lock') -Force -ErrorAction SilentlyContinue
+    $b = Join-Path (Join-Path $HOME 'open-webui') 'Bandeja-IA.ps1'
+    $ja = Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Bandeja-IA.ps1*' }
+    if ((Test-Path $b) -and -not $ja) { Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', "`"$b`"" -WindowStyle Hidden }
+  } catch { }
+  Stop-Transcript | Out-Null; exit 1
+}
 
 function Atualizar-Path {
   $env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' +
@@ -511,15 +521,35 @@ if (-not (Test-Path $ollama)) {
   if ($c) { $ollama = $c.Source } else { Falha "ollama.exe nao encontrado depois da instalacao." }
 }
 $ollamaApp = Join-Path (Split-Path $ollama) 'ollama app.exe'
-Get-Process 'ollama app', 'ollama' -ErrorAction SilentlyContinue | Stop-Process -Force
-Start-Sleep -Seconds 2
-if (Test-Path $ollamaApp) { Start-Process $ollamaApp } else { Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden }
-$pronto = $false
-for ($i = 0; $i -lt 40; $i++) {
-  try { Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 2 | Out-Null; $pronto = $true; break }
-  catch { Start-Sleep -Seconds 1 }
+# Para TUDO o que seja Ollama, incluindo o que estiver a ocupar a porta 11434 (ex.: um "ollama serve" ligado pela tarefa de
+# arranque antes de entrares na conta, ou um processo preso que aceita ligacoes mas nao responde) e espera que a porta fique livre
+function Parar-Ollama {
+  Get-Process 'ollama app', 'ollama' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
+  & taskkill /F /T /IM ollama.exe 2>$null | Out-Null
+  & taskkill /F /T /IM "ollama app.exe" 2>$null | Out-Null
+  for ($i = 0; $i -lt 20 -and (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
 }
-if (-not $pronto) { Falha "O Ollama nao arrancou. Abre-o pelo menu Iniciar e volta a correr o script." }
+function Esperar-Ollama($segundos) {
+  $fim = (Get-Date).AddSeconds($segundos)
+  while ((Get-Date) -lt $fim) {
+    try { Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5 | Out-Null; return $true } catch { Start-Sleep -Seconds 2 }
+  }
+  return $false
+}
+Parar-Ollama
+Start-Sleep -Seconds 1
+if (Test-Path $ollamaApp) { Start-Process $ollamaApp } else { Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden }
+$pronto = Esperar-Ollama 60
+if (-not $pronto) {
+  # Plano B: sem a app do Ollama (que as vezes fica presa a arrancar), so o servidor, escondido
+  $quem = Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { $p = Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue; "$($p.ProcessName) pid $($_.OwningProcess) sessao $($p.SessionId)" }
+  Aviso "O Ollama nao respondeu em 60 s$(if ($quem) { " (porta ocupada por: $($quem -join ', '))" }). A reiniciar so o servidor..."
+  Parar-Ollama
+  Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden
+  $pronto = Esperar-Ollama 90
+}
+if (-not $pronto) { Falha "O Ollama nao arrancou. Reinicia o portatil e volta a correr o instalador (a IA volta a ligar-se sozinha entretanto)." }
 Ok "Ollama a correr"
 
 # ---------------------------------------------------------------
