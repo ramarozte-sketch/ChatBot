@@ -254,6 +254,48 @@ def _completo(t: str) -> bool:
     return True
 
 
+def _tokens(s: str) -> int:
+    """Estimativa por excesso (codigo e portugues: ~3 caracteres por token)."""
+    return len(s) // 3 + 1
+
+
+def _caber(msgs: list, limite: int) -> tuple:
+    """Encolhe a conversa para caber no contexto do modelo (llama.cpp: 64k; Ollama: 32k), em vez de dar
+    "request exceeds the available context size". Por ordem: tira os blocos de codigo das mensagens antigas (o ficheiro
+    esta gravado no portatil e o filtro le-o de la), encurta textos enormes (resultados de pesquisas, anexos), e por fim
+    deixa cair as mensagens mais antigas. A ultima mensagem fica sempre. Devolve (mensagens, encolheu)."""
+    def total(ms):
+        return sum(_tokens(_texto(m)) for m in ms)
+    if total(msgs) <= limite:
+        return msgs, False
+
+    def cortar(t: str, n: int) -> str:
+        return t if len(t) <= n else t[: n * 2 // 3] + "\n[... texto encurtado para caber na memoria do modelo ...]\n" + t[-n // 3:]
+
+    def texto_simples(m: dict, novo: str) -> dict:
+        return {**m, "content": novo}
+
+    sist = [m for m in msgs if m.get("role") == "system"]
+    resto = [m for m in msgs if m.get("role") != "system"]
+    if not resto:
+        return [texto_simples(m, cortar(_texto(m), limite * 3 // max(1, len(sist)))) for m in sist], True
+    antigos = []
+    for m in resto[:-1]:
+        t = re.sub(r"```[\s\S]*?```", lambda x: f"[codigo omitido: {x.group(0).count(chr(10))} linhas; o ficheiro esta gravado no portatil]", _texto(m))
+        antigos.append(texto_simples(m, cortar(t, 8000)))
+    ultimo = resto[-1]
+    sist = [texto_simples(m, cortar(_texto(m), 40000)) for m in sist]
+    while antigos and total(sist + antigos + [ultimo]) > limite:
+        antigos.pop(0)
+    if total(sist + antigos + [ultimo]) > limite:
+        sobra = max(4000, (limite - total(sist + antigos)) * 3)
+        ultimo = texto_simples(ultimo, cortar(_texto(ultimo), sobra))
+    if total(sist + antigos + [ultimo]) > limite:
+        sist = [texto_simples(m, cortar(_texto(m), 9000)) for m in sist]
+    nota = {"role": "system", "content": "Nota: a conversa e longa; as mensagens mais antigas foram resumidas ou omitidas para caber na memoria do modelo."}
+    return sist + [nota] + antigos + [ultimo], True
+
+
 def _chat_id(body: dict) -> str:
     md = body.get("metadata") or {}
     cid = str(md.get("chat_id") or body.get("chat_id") or "")
@@ -897,6 +939,11 @@ class Filter:
                     m["content"] = [({"type": "text", "text": "[imagem omitida: este modelo nao ve imagens]"} if isinstance(p, dict) and p.get("type") == "image_url" else p)
                                     for p in m["content"]]
             body["files"] = [f for f in (body.get("files") or []) if not str(((f.get("file") or {}).get("meta") or {}).get("content_type") or f.get("type") or "").startswith("image")]
+            # Contexto do llama.cpp: 64k tokens. Fica espaco para a resposta e para o que o Open WebUI junta depois
+            # (resultados da pesquisa web, anexos): o pedido em si nao passa de ~40k.
+            body["messages"], encolheu = _caber(body["messages"], 40000)
+            if encolheu and __event_emitter__:
+                await __event_emitter__({"type": "status", "data": {"description": "Conversa longa: resumi as mensagens mais antigas para caber na memoria do modelo", "done": True}})
             await self._liberar_ollama()
         else:
             # Raciocinio leve: o Qwen4 do Ollama aceita "low" (metade do tempo de "high"); os outros ficam sem raciocinio
@@ -905,6 +952,8 @@ class Filter:
             op = body.get("options") if isinstance(body.get("options"), dict) else {}
             op.setdefault("num_ctx", 32768)
             body["options"] = op
+            if body.get("messages"):
+                body["messages"], _ = _caber(list(body["messages"]), max(4000, int(op.get("num_ctx") or 32768) * 6 // 10))
         try:
             msgs0 = body.get("messages") or []
             u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)

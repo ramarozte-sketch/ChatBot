@@ -1712,6 +1712,15 @@ $mostrarLocal = Join-Path $aqui 'Mostrar-Dados.ps1'
 if (Descarregar "$repoRaw/Mostrar-Dados.ps1" "$mostrar.novo") { Move-Item "$mostrar.novo" $mostrar -Force }
 elseif (Test-Path $mostrarLocal) { Remove-Item "$mostrar.novo" -ErrorAction SilentlyContinue; Copy-Item $mostrarLocal $mostrar -Force }
 
+# Teste automatico da IA (atalho "Testar IA Local" e menu da bandeja): experimenta o chatbot e escreve um relatorio
+$testar = Join-Path $webDir 'Testar-IA.ps1'
+$testesDir = Join-Path $webDir 'testes'
+New-Item -ItemType Directory -Force $testesDir | Out-Null
+foreach ($par in @(@('Testar-IA.ps1', $testar), @('testes/testar_ia.py', (Join-Path $testesDir 'testar_ia.py')))) {
+  if (Descarregar "$repoRaw/$($par[0])" "$($par[1]).novo") { Move-Item "$($par[1]).novo" $par[1] -Force }
+  else { Remove-Item "$($par[1]).novo" -ErrorAction SilentlyContinue; $loc = Join-Path $aqui ($par[0] -replace '/', '\'); if (Test-Path $loc) { Copy-Item $loc $par[1] -Force } }
+}
+
 # Funcao do Open WebUI: modelos "Imagem" e "Video" no seletor do chat
 $funcMedia = Join-Path $webDir 'ia_local_media.py'
 $funcMediaLocal = Join-Path $aqui 'ia_local_media.py'
@@ -1774,6 +1783,15 @@ if (Test-Path $mostrar) {
   $md.WorkingDirectory = $webDir
   $md.Description = 'Palavra-passe, chaves e enderecos da IA Local'
   $md.Save()
+}
+if (Test-Path $testar) {
+  $tl = $ws.CreateShortcut((Join-Path $pastaAtalhos 'Testar IA Local.lnk'))
+  $tl.TargetPath = 'powershell.exe'
+  $tl.Arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$testar`""
+  $tl.WorkingDirectory = $webDir
+  $tl.Description = 'Testa o chatbot automaticamente e cria um relatorio para enviares ao Claude'
+  $tl.Save()
+  Ok "Atalho 'Testar IA Local' (teste automatico do chatbot, com relatorio)"
 }
 if ($okConectores) {
   $l2 = $ws.CreateShortcut((Join-Path $desk 'Configurar conectores.lnk'))

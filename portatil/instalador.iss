@@ -43,6 +43,8 @@ Source: "ia_local_media.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_auto.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_ficheiros.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_pasta.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "Testar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "testes\testar_ia.py"; DestDir: "{app}\testes"; Flags: ignoreversion
 Source: "verificador\testar.js"; DestDir: "{app}\verificador"; Flags: ignoreversion
 Source: "Desinstalar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Reverter-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion

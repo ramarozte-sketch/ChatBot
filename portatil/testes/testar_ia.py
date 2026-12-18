@@ -1,0 +1,488 @@
+"""Teste automatico da IA Local: experimenta o chatbot como um utilizador e escreve um relatorio.
+
+Corre no portatil com o Python do Open WebUI (tem httpx, openpyxl, python-docx, python-pptx e pypdf).
+O atalho "Testar IA Local" (ou a bandeja) chama-o atraves do Testar-IA.ps1, que passa as chaves por variaveis
+de ambiente (IA_OW_KEY = chave API do Open WebUI, IA_CON_KEY = chave dos conectores).
+
+Uso: python testar_ia.py [--rapido] [--saida PASTA]
+Resultado: teste-AAAAMMDD-HHMM.json e .html na pasta de saida (por omissao ~/IA-Local-registos).
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import html
+import json
+import os
+import platform
+import re
+import subprocess
+import sys
+import time
+import traceback
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+
+OW = "http://127.0.0.1:8080"
+CON = "http://127.0.0.1:8765"
+LLAMA = "http://127.0.0.1:8081"
+OLLAMA = "http://127.0.0.1:11434"
+COMFY = "http://127.0.0.1:8188"
+HOME = Path.home()
+FICHEIROS = HOME / "IA-Local-ficheiros"
+OW_KEY = os.environ.get("IA_OW_KEY", "")
+CON_KEY = os.environ.get("IA_CON_KEY", "")
+
+RESULTADOS: list[dict] = []
+CHATS_CRIADOS: list[str] = []
+MODELOS: list[str] = []
+
+
+def modelo_ficheiros() -> str:
+    """O modelo que o Rui usa para criar ficheiros (qwen4-q4); sem ele, o Automatico."""
+    return "qwen4-q4" if "qwen4-q4" in MODELOS else "ia_local_auto.auto"
+
+
+def log(t: str) -> None:
+    print(t, flush=True)
+
+
+# ---------------------------------------------------------------- utilitarios
+
+def ow(metodo: str, caminho: str, timeout: float = 30, **kw) -> httpx.Response:
+    h = {"Authorization": f"Bearer {OW_KEY}"}
+    with httpx.Client(timeout=timeout) as c:
+        return c.request(metodo, OW + caminho, headers=h, **kw)
+
+
+def novo_chat(titulo: str, modelo: str) -> str:
+    r = ow("POST", "/api/v1/chats/new", json={"chat": {"title": f"[Teste] {titulo}", "models": [modelo], "messages": [], "history": {"messages": {}}}})
+    r.raise_for_status()
+    cid = r.json()["id"]
+    CHATS_CRIADOS.append(cid)
+    return cid
+
+
+def perguntar(modelo: str, mensagens: list, chat_id: str | None = None, timeout: float = 900, extra: dict | None = None) -> tuple[str, float]:
+    """Pergunta ao Open WebUI como a app/o site fazem. Devolve (texto da resposta, segundos)."""
+    corpo = {"model": modelo, "messages": mensagens, "stream": False}
+    if chat_id:
+        corpo["chat_id"] = chat_id
+    if extra:
+        corpo.update(extra)
+    t0 = time.time()
+    r = ow("POST", "/api/chat/completions", timeout=timeout, json=corpo)
+    dur = time.time() - t0
+    if r.status_code != 200:
+        raise RuntimeError(f"HTTP {r.status_code}: {r.text[:300]}")
+    d = r.json()
+    if isinstance(d, dict) and d.get("error"):
+        raise RuntimeError(str(d.get("error"))[:300])
+    try:
+        texto = d["choices"][0]["message"]["content"] or ""
+    except Exception:
+        texto = json.dumps(d)[:500]
+    if re.search(r"exceeds the available context|context size|context length", texto, re.IGNORECASE):
+        raise RuntimeError("Erro de contexto: " + texto[:200])
+    return texto, dur
+
+
+def pasta_chat(chat_id: str) -> Path:
+    return FICHEIROS / f"web-{chat_id}"
+
+
+def ficheiros_do_chat(chat_id: str) -> list[Path]:
+    p = pasta_chat(chat_id)
+    if not p.is_dir():
+        return []
+    return sorted([f for f in p.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")],
+                  key=lambda f: f.stat().st_mtime)
+
+
+def node_exe() -> str | None:
+    for c in (HOME / "IA-Local-node" / "node.exe", HOME / "IA-Local-node" / "node"):
+        if c.is_file():
+            return str(c)
+    return None
+
+
+def verificar_pagina(f: Path) -> list[str]:
+    """Erros de JavaScript da pagina (sintaxe com node --check e execucao com o verificador jsdom)."""
+    node = node_exe()
+    if not node:
+        return []
+    erros = []
+    txt = f.read_text(encoding="utf-8", errors="replace")
+    scripts = re.findall(r"<script\b(?![^>]*\bsrc=)[^>]*>(.*?)</script\s*>", txt, re.IGNORECASE | re.DOTALL)
+    (HOME / "IA-Local-registos").mkdir(parents=True, exist_ok=True)
+    for i, s in enumerate(scripts):
+        tmp = HOME / "IA-Local-registos" / f"_teste_script_{i}.js"
+        tmp.write_text(s, encoding="utf-8")
+        r = subprocess.run([node, "--check", str(tmp)], capture_output=True, text=True, timeout=60,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode != 0:
+            linha = next((l for l in (r.stderr or "").splitlines() if "Error" in l), (r.stderr or "").strip()[:200])
+            erros.append(f"Sintaxe (script {i + 1}): {linha}")
+        tmp.unlink(missing_ok=True)
+    corredor = HOME / "IA-Local-node" / "verificador" / "testar.js"
+    if corredor.is_file() and not erros:
+        r = subprocess.run([node, str(corredor), str(f)], capture_output=True, text=True, timeout=90, cwd=str(corredor.parent),
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            erros += json.loads((r.stdout or "").strip().splitlines()[-1]).get("erros", [])
+        except Exception:
+            pass
+    return erros
+
+
+def funcoes_js(txt: str) -> set[str]:
+    return set(re.findall(r"\bfunction\s+([A-Za-z_$][\w$]*)\s*\(", txt))
+
+
+def mcp(metodo: str, params: dict | None = None, sessao: str | None = None, ident: int = 1) -> tuple[dict, str | None]:
+    h = {"Authorization": f"Bearer {CON_KEY}", "Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+    if sessao:
+        h["Mcp-Session-Id"] = sessao
+    corpo = {"jsonrpc": "2.0", "method": metodo, "params": params or {}}
+    if not metodo.startswith("notifications/"):
+        corpo["id"] = ident
+    with httpx.Client(timeout=120) as c:
+        r = c.post(CON + "/mcp", headers=h, json=corpo)
+    s = r.headers.get("mcp-session-id") or sessao
+    if r.status_code >= 400:
+        raise RuntimeError(f"MCP {metodo}: HTTP {r.status_code} {r.text[:200]}")
+    txt = r.text.strip()
+    if not txt:
+        return {}, s
+    if txt.startswith("{"):
+        return json.loads(txt), s
+    dados = [l[5:].strip() for l in txt.splitlines() if l.startswith("data:")]
+    return (json.loads(dados[-1]) if dados else {}), s
+
+
+# ---------------------------------------------------------------- registo dos testes
+
+def teste(nome: str, descricao: str, rapido: bool = True):
+    def deco(fn):
+        fn._teste = (nome, descricao, rapido)
+        return fn
+    return deco
+
+
+def correr(fn) -> None:
+    nome, desc, _ = fn._teste
+    log(f"\n>> {desc}")
+    t0 = time.time()
+    res = {"nome": nome, "descricao": desc, "estado": "ok", "detalhe": "", "segundos": 0.0, "dados": {}}
+    try:
+        out = fn(res)
+        if out == "saltado":
+            res["estado"] = "saltado"
+    except AssertionError as e:
+        res["estado"] = "falhou"
+        res["detalhe"] = str(e)
+    except Exception as e:
+        res["estado"] = "erro"
+        res["detalhe"] = f"{type(e).__name__}: {e}"
+        res["dados"]["traceback"] = traceback.format_exc()[-1500:]
+    res["segundos"] = round(time.time() - t0, 1)
+    simb = {"ok": "OK", "falhou": "FALHOU", "erro": "ERRO", "saltado": "saltado"}[res["estado"]]
+    log(f"   {simb} ({res['segundos']} s) {res['detalhe'][:300]}")
+    RESULTADOS.append(res)
+
+
+# ---------------------------------------------------------------- os testes
+
+@teste("servicos", "Servicos a responder (Ollama, Open WebUI, ComfyUI, conectores, Qwen4 rapido)")
+def t_servicos(res):
+    falhas, estado = [], {}
+    for nome, url in (("Ollama", OLLAMA + "/api/version"), ("Open WebUI", OW + "/health"), ("ComfyUI", COMFY + "/system_stats"),
+                      ("Conectores", CON + "/ligar/info"), ("Qwen4 rapido (llama.cpp)", LLAMA + "/health")):
+        try:
+            r = httpx.get(url, timeout=8)
+            estado[nome] = r.status_code
+            if r.status_code != 200:
+                falhas.append(f"{nome} ({r.status_code})")
+        except Exception as e:
+            estado[nome] = str(e)[:80]
+            falhas.append(f"{nome} (sem resposta)")
+    res["dados"] = estado
+    assert not falhas, "Nao respondem: " + ", ".join(falhas)
+
+
+@teste("modelos", "Modelos disponiveis no chat")
+def t_modelos(res):
+    r = ow("GET", "/api/models")
+    r.raise_for_status()
+    ids = [m.get("id") for m in (r.json().get("data") or [])]
+    MODELOS[:] = ids
+    res["dados"] = {"modelos": ids}
+    falta = [m for m in ("ia_local_auto.auto", "qwen4-q4") if m not in ids]
+    assert not falta, "Faltam no seletor: " + ", ".join(falta)
+
+
+@teste("chat_auto", "Pergunta simples com o modelo Automatico (resposta certa e em portugues)")
+def t_chat_auto(res):
+    m = "ia_local_auto.auto" if "ia_local_auto.auto" in MODELOS else (MODELOS[0] if MODELOS else "")
+    txt, dur = perguntar(m, [{"role": "user", "content": "Em que ano comecou a Segunda Guerra Mundial? Responde numa frase curta, em portugues."}], timeout=300)
+    res["dados"] = {"modelo": m, "resposta": txt[:400], "segundos_resposta": round(dur, 1)}
+    assert "1939" in txt, f"Resposta sem 1939: {txt[:150]}"
+    assert dur < 120, f"Demorou {dur:.0f} s (esperado < 120 s)"
+
+
+@teste("chat_qwen4", "Qwen4 rapido (llama.cpp) responde e escreve depressa")
+def t_chat_qwen4(res):
+    if "qwen4-q4" not in MODELOS:
+        res["detalhe"] = "qwen4-q4 nao esta instalado"
+        return "saltado"
+    t0 = time.time()
+    txt, dur = perguntar("qwen4-q4", [{"role": "user", "content": "Escreve 3 frases sobre o Algarve, em portugues de Portugal."}], timeout=300)
+    palavras = len(txt.split())
+    res["dados"] = {"resposta": txt[:400], "segundos": round(dur, 1), "palavras": palavras}
+    assert palavras >= 20, f"Resposta curta demais ({palavras} palavras)"
+    try:
+        m = httpx.get(LLAMA + "/metrics", timeout=5)
+        res["dados"]["metricas"] = m.text[-600:] if m.status_code == 200 else m.status_code
+    except Exception:
+        pass
+
+
+@teste("contexto_longo", "Conversa muito longa (~120 mil tokens) nao da erro de contexto")
+def t_contexto(res):
+    m = "qwen4-q4" if "qwen4-q4" in MODELOS else "ia_local_auto.auto"
+    bloco = "```html\n" + ("<div class=\"linha\">conteudo de teste para encher o contexto do modelo</div>\n" * 2500) + "```"
+    msgs = []
+    for i in range(3):
+        msgs += [{"role": "user", "content": f"Faz a versao {i + 1} da pagina."}, {"role": "assistant", "content": "Aqui esta:\n" + bloco}]
+    msgs.append({"role": "user", "content": "Responde so com a palavra OK."})
+    res["dados"]["caracteres"] = sum(len(x["content"]) for x in msgs)
+    txt, dur = perguntar(m, msgs, timeout=600)
+    res["dados"].update({"modelo": m, "resposta": txt[:200], "segundos": round(dur, 1)})
+    assert txt.strip(), "Resposta vazia"
+
+
+@teste("conectores_mcp", "Conectores (MCP): lista de ferramentas e estado do portatil")
+def t_mcp(res):
+    if not CON_KEY:
+        res["detalhe"] = "sem a chave dos conectores"
+        return "saltado"
+    _, s = mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "teste-ia-local", "version": "1"}})
+    mcp("notifications/initialized", {}, s)
+    lista, s = mcp("tools/list", {}, s, 2)
+    nomes = [t["name"] for t in (lista.get("result") or {}).get("tools", [])]
+    res["dados"]["ferramentas"] = len(nomes)
+    assert len(nomes) >= 10, f"So {len(nomes)} ferramentas"
+    t0 = time.time()
+    r, s = mcp("tools/call", {"name": "pc_estado", "arguments": {}}, s, 3)
+    res["dados"]["pc_estado_s"] = round(time.time() - t0, 1)
+    conteudo = json.dumps(r.get("result") or r.get("error") or {}, ensure_ascii=False)
+    res["dados"]["pc_estado"] = conteudo[:500]
+    assert "error" not in r and not (r.get("result") or {}).get("isError"), "pc_estado falhou: " + conteudo[:200]
+    # O servidor tem de continuar a responder enquanto uma ferramenta corre (antes ficava preso)
+    assert httpx.get(CON + "/ligar/info", timeout=5).status_code == 200, "Conectores deixaram de responder depois da ferramenta"
+
+
+@teste("rss", "Leitor de RSS do portatil (para paginas de noticias)")
+def t_rss(res):
+    r = httpx.get(CON + "/rss", params={"url": "https://feeds.feedburner.com/PublicoRSS"}, timeout=40)
+    res["dados"] = {"estado": r.status_code, "bytes": len(r.content), "cors": r.headers.get("access-control-allow-origin")}
+    assert r.status_code == 200, f"HTTP {r.status_code}: {r.text[:150]}"
+    assert b"<item" in r.content or b"<entry" in r.content, "Resposta sem noticias"
+    assert r.headers.get("access-control-allow-origin") == "*", "Falta o cabecalho CORS"
+    proib = httpx.get(CON + "/rss", params={"url": "http://192.168.1.1/"}, timeout=10)
+    assert proib.status_code == 403, "Deixou ler um endereco da rede de casa"
+
+
+@teste("html_criar", "Criar um jogo em HTML (ficheiro gravado, sem erros de JavaScript)")
+def t_html_criar(res):
+    m = modelo_ficheiros()
+    cid = novo_chat("jogo", m)
+    res["dados"]["chat"] = cid
+    txt, dur = perguntar(m, [{"role": "user", "content": "Cria um jogo da cobra simples em HTML, com um botao Iniciar, pontuacao e controlo pelas setas."}], cid, timeout=1500)
+    res["dados"].update({"resposta": txt[:300], "segundos": round(dur, 1)})
+    fs = [f for f in ficheiros_do_chat(cid) if f.suffix == ".html"]
+    assert fs, "Nenhum ficheiro .html gravado. Resposta: " + txt[:200]
+    f = fs[-1]
+    conteudo = f.read_text(encoding="utf-8", errors="replace")
+    res["dados"].update({"ficheiro": f.name, "linhas": conteudo.count("\n") + 1, "funcoes": len(funcoes_js(conteudo))})
+    assert "```" not in txt, "O codigo apareceu no chat em vez de ficar so no ficheiro"
+    assert conteudo.count("\n") > 60, f"Ficheiro curto ({conteudo.count(chr(10))} linhas)"
+    erros = verificar_pagina(f)
+    res["dados"]["erros_js"] = erros
+    assert not erros, "Erros de JavaScript: " + "; ".join(erros[:3])
+    t_html_criar.chat = cid
+
+
+@teste("html_editar", "Alterar o jogo (so o pedido muda; nada de codigo apagado nem erros novos)")
+def t_html_editar(res):
+    cid = getattr(t_html_criar, "chat", None)
+    if not cid or not [f for f in ficheiros_do_chat(cid) if f.suffix == ".html"]:
+        res["detalhe"] = "o teste anterior nao criou o jogo"
+        return "saltado"
+    f = [f for f in ficheiros_do_chat(cid) if f.suffix == ".html"][-1]
+    antes = f.read_text(encoding="utf-8", errors="replace")
+    h0 = hashlib.sha1(antes.encode()).hexdigest()
+    msgs = [{"role": "user", "content": "Cria um jogo da cobra simples em HTML, com um botao Iniciar, pontuacao e controlo pelas setas."},
+            {"role": "assistant", "content": f"Criei o ficheiro {f.name}."},
+            {"role": "user", "content": "Acrescenta um botao Pausa e muda o fundo da pagina para azul escuro."}]
+    txt, dur = perguntar(modelo_ficheiros(), msgs, cid, timeout=1500)
+    f2 = [x for x in ficheiros_do_chat(cid) if x.suffix == ".html"][-1]
+    depois = f2.read_text(encoding="utf-8", errors="replace")
+    perdidas = sorted(funcoes_js(antes) - funcoes_js(depois))
+    res["dados"].update({"resposta": txt[:300], "segundos": round(dur, 1), "linhas_antes": antes.count("\n") + 1,
+                         "linhas_depois": depois.count("\n") + 1, "funcoes_perdidas": perdidas})
+    assert hashlib.sha1(depois.encode()).hexdigest() != h0, "O ficheiro nao mudou"
+    assert re.search(r"pausa|pause", depois, re.IGNORECASE), "Nao ha botao Pausa"
+    assert depois.count("\n") > antes.count("\n") * 0.7, "O ficheiro encolheu muito (codigo apagado?)"
+    assert len(perdidas) <= 1, "Funcoes que desapareceram: " + ", ".join(perdidas[:8])
+    erros = verificar_pagina(f2)
+    res["dados"]["erros_js"] = erros
+    assert not erros, "Erros de JavaScript depois da alteracao: " + "; ".join(erros[:3])
+
+
+def _formato(res, ext: str, pedido: str, validar) -> None:
+    cid = novo_chat(ext, modelo_ficheiros())
+    txt, dur = perguntar(modelo_ficheiros(), [{"role": "user", "content": pedido}], cid, timeout=1500)
+    fs = [f for f in ficheiros_do_chat(cid) if f.suffix.lower() == "." + ext]
+    res["dados"].update({"resposta": txt[:300], "segundos": round(dur, 1), "ficheiros": [f.name for f in ficheiros_do_chat(cid)]})
+    assert fs, f"Nao gravou nenhum .{ext} (gravou: {', '.join(f.name for f in ficheiros_do_chat(cid)) or 'nada'})"
+    validar(fs[-1], res)
+
+
+@teste("excel", "Pedido em Excel gera um .xlsx valido com dados", rapido=False)
+def t_excel(res):
+    def v(f, res):
+        import openpyxl
+        wb = openpyxl.load_workbook(f)
+        ws = wb.active
+        cel = [c.value for row in ws.iter_rows() for c in row if c.value not in (None, "")]
+        res["dados"]["celulas"] = len(cel)
+        assert len(cel) >= 10, f"Folha quase vazia ({len(cel)} celulas)"
+    _formato(res, "xlsx", "Faz um Excel com um orcamento mensal: 6 linhas de despesas (descricao e valor em euros) e uma linha de total.", v)
+
+
+@teste("word", "Pedido em Word gera um .docx valido", rapido=False)
+def t_word(res):
+    def v(f, res):
+        import docx
+        d = docx.Document(str(f))
+        texto = " ".join(p.text for p in d.paragraphs)
+        res["dados"]["palavras"] = len(texto.split())
+        assert len(texto.split()) >= 60, f"Documento curto ({len(texto.split())} palavras)"
+    _formato(res, "docx", "Escreve um documento Word com uma carta de apresentacao para um emprego de tecnico de informatica.", v)
+
+
+@teste("powerpoint", "Pedido em PowerPoint gera um .pptx com os diapositivos pedidos", rapido=False)
+def t_pptx(res):
+    def v(f, res):
+        import pptx
+        p = pptx.Presentation(str(f))
+        n = len(p.slides)
+        res["dados"]["diapositivos"] = n
+        assert n >= 4, f"So {n} diapositivos (pedidos 4)"
+    _formato(res, "pptx", "Faz uma apresentacao em PowerPoint sobre energia solar com 4 diapositivos.", v)
+
+
+@teste("pdf", "Pedido em PDF gera um .pdf com texto", rapido=False)
+def t_pdf(res):
+    def v(f, res):
+        from pypdf import PdfReader
+        r = PdfReader(str(f))
+        texto = " ".join((pg.extract_text() or "") for pg in r.pages)
+        res["dados"].update({"paginas": len(r.pages), "palavras": len(texto.split())})
+        assert len(texto.split()) >= 40, f"PDF quase sem texto ({len(texto.split())} palavras)"
+    _formato(res, "pdf", "Cria um PDF com uma lista de verificacao para a manutencao de um carro (pelo menos 8 pontos).", v)
+
+
+@teste("csv", "Pedido em CSV gera um .csv com colunas", rapido=False)
+def t_csv(res):
+    def v(f, res):
+        linhas = [l for l in f.read_text(encoding="utf-8-sig", errors="replace").splitlines() if l.strip()]
+        res["dados"]["linhas"] = len(linhas)
+        assert len(linhas) >= 6 and ("," in linhas[0] or ";" in linhas[0]), "CSV sem linhas ou colunas"
+    _formato(res, "csv", "Gera um ficheiro CSV com 8 cidades portuguesas e a populacao aproximada de cada uma.", v)
+
+
+@teste("pesquisa_web", "Pesquisa na web responde com informacao", rapido=False)
+def t_web(res):
+    txt, dur = perguntar("ia_local_auto.auto", [{"role": "user", "content": "Pesquisa na web: qual e a capital da Australia? Responde numa frase."}],
+                         timeout=300, extra={"features": {"web_search": True}})
+    res["dados"].update({"resposta": txt[:300], "segundos": round(dur, 1)})
+    assert "camberra" in txt.lower() or "canberra" in txt.lower(), "Resposta sem Camberra: " + txt[:150]
+
+
+@teste("imagem", "Gerar uma imagem no ComfyUI pelo chat", rapido=False)
+def t_imagem(res):
+    m = next((x for x in MODELOS if x.startswith("ia_local_media.imagem")), None)
+    if not m:
+        res["detalhe"] = "modelo de imagem nao disponivel no chat"
+        return "saltado"
+    txt, dur = perguntar(m, [{"role": "user", "content": "um gato laranja a dormir ao sol, fotografia"}], timeout=600)
+    res["dados"].update({"modelo": m, "resposta": txt[:300], "segundos": round(dur, 1)})
+    assert re.search(r"!\[|\.png|\.jpg|/files/|data:image", txt), "Resposta sem imagem: " + txt[:200]
+
+
+TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar,
+          t_excel, t_word, t_pptx, t_pdf, t_csv, t_web, t_imagem]
+
+
+# ---------------------------------------------------------------- relatorio
+
+def relatorio_html(meta: dict) -> str:
+    cor = {"ok": "#2e9e5b", "falhou": "#d9534f", "erro": "#d9534f", "saltado": "#999"}
+    linhas = []
+    for r in RESULTADOS:
+        dados = {k: v for k, v in r["dados"].items() if k != "traceback"}
+        linhas.append(
+            f'<tr><td><b style="color:{cor[r["estado"]]}">{r["estado"].upper()}</b></td><td>{html.escape(r["descricao"])}</td>'
+            f'<td>{r["segundos"]} s</td><td>{html.escape(r["detalhe"])}<details><summary>dados</summary><pre>'
+            f'{html.escape(json.dumps(dados, ensure_ascii=False, indent=1)[:3000])}</pre></details></td></tr>')
+    ok = sum(1 for r in RESULTADOS if r["estado"] == "ok")
+    tot = sum(1 for r in RESULTADOS if r["estado"] != "saltado")
+    return f"""<!doctype html><html lang="pt"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Teste IA Local {meta['inicio']}</title><style>:root{{color-scheme:light dark}}body{{font:15px system-ui;max-width:1000px;margin:auto;padding:24px}}
+table{{border-collapse:collapse;width:100%}}td{{border-bottom:1px solid #8884;padding:8px;vertical-align:top}}pre{{white-space:pre-wrap;font-size:12px}}
+.r{{font-size:28px;font-weight:700}}</style></head><body><h1>Teste automatico da IA Local</h1>
+<p class="r">{ok} de {tot} testes passaram</p><p>{html.escape(meta['inicio'])} · {meta['duracao_min']} min · modo {meta['modo']} · {html.escape(meta['maquina'])}</p>
+<p>Envia este relatorio (ou o ficheiro .json ao lado) ao Claude para ele corrigir o que falhou.</p>
+<table>{''.join(linhas)}</table></body></html>"""
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--rapido", action="store_true", help="so os testes rapidos (~5-10 min)")
+    ap.add_argument("--saida", default=str(HOME / "IA-Local-registos"))
+    a = ap.parse_args()
+    if not OW_KEY:
+        log("Falta a chave API do Open WebUI (IA_OW_KEY). Corre pelo atalho 'Testar IA Local'.")
+        return 2
+    inicio = datetime.now()
+    log(f"Teste automatico da IA Local ({'rapido' if a.rapido else 'completo'}) - {inicio:%d/%m/%Y %H:%M}")
+    for fn in TESTES:
+        if a.rapido and not fn._teste[2]:
+            continue
+        correr(fn)
+    for cid in CHATS_CRIADOS:
+        try:
+            ow("DELETE", f"/api/v1/chats/{cid}")
+        except Exception:
+            pass
+    meta = {"inicio": f"{inicio:%Y-%m-%d %H:%M}", "duracao_min": round((datetime.now() - inicio).total_seconds() / 60, 1),
+            "modo": "rapido" if a.rapido else "completo", "maquina": f"{platform.node()} {platform.platform()}"}
+    saida = Path(a.saida)
+    saida.mkdir(parents=True, exist_ok=True)
+    base = saida / f"teste-{inicio:%Y%m%d-%H%M}"
+    base.with_suffix(".json").write_text(json.dumps({"meta": meta, "resultados": RESULTADOS}, ensure_ascii=False, indent=1), encoding="utf-8")
+    base.with_suffix(".html").write_text(relatorio_html(meta), encoding="utf-8")
+    ok = sum(1 for r in RESULTADOS if r["estado"] == "ok")
+    tot = sum(1 for r in RESULTADOS if r["estado"] != "saltado")
+    log(f"\n=== {ok} de {tot} testes passaram ({meta['duracao_min']} min) ===")
+    log(f"Relatorio: {base.with_suffix('.html')}")
+    print("RELATORIO=" + str(base.with_suffix(".html")), flush=True)
+    return 0 if ok == tot else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -110,6 +110,9 @@ foreach ($k in $servicos.Keys) {
   $mAtualizar = New-Object System.Windows.Forms.ToolStripMenuItem 'Atualizar tudo (Open WebUI, ComfyUI, modelos)'
   $mAtualizar.Add_Click({ Atualizar-Tudo })
   [void]$menu.Items.Add($mAtualizar)
+  $mTestar = New-Object System.Windows.Forms.ToolStripMenuItem 'Testar a IA (rápido, com relatório)'
+  $mTestar.Add_Click({ $t = Join-Path $webDir 'Testar-IA.ps1'; if (Test-Path $t) { Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$t`"", '-Rapido' } })
+  [void]$menu.Items.Add($mTestar)
   $mRegistos = New-Object System.Windows.Forms.ToolStripMenuItem 'Registos'
   $mRegistos.Add_Click({ New-Item -ItemType Directory -Force $regDir | Out-Null; Start-Process explorer.exe $regDir })
   [void]$menu.Items.Add($mRegistos)
