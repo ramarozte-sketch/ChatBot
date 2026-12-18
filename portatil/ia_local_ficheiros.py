@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 4.5
+version: 4.6
 """
 import asyncio
 import json
@@ -472,24 +472,63 @@ def _aplicar_blocos(codigo: str, resposta: str) -> tuple:
     return codigo, n
 
 
+_ANTES_DE_REGEX = set("(,=:[!&|?{};+-*%<>~^")
+
+
+def _regex_aqui(js: str, j: int) -> bool:
+    """Um "/" em j comeca uma expressao regular (e nao uma divisao)? Ve o ultimo caracter util antes dele."""
+    k = j - 1
+    while k >= 0 and js[k] in " \t\r\n":
+        k -= 1
+    if k < 0 or js[k] in _ANTES_DE_REGEX:
+        return True
+    m = re.search(r"([A-Za-z_$][\w$]*)$", js[max(0, k - 12):k + 1])
+    return bool(m and m.group(1) in ("return", "typeof", "case", "in", "of", "void", "delete", "throw", "new", "else", "do"))
+
+
+def _saltar(js: str, j: int) -> int:
+    """Se em j comeca texto, comentario ou expressao regular, devolve o indice logo a seguir; senao devolve j."""
+    n = len(js)
+    c = js[j]
+    if c in "\"'`":
+        q, j = c, j + 1
+        while j < n and js[j] != q:
+            j += 2 if js[j] == "\\" else 1
+        return j + 1
+    if js.startswith("//", j):
+        k = js.find("\n", j)
+        return n if k < 0 else k
+    if js.startswith("/*", j):
+        k = js.find("*/", j + 2)
+        return n if k < 0 else k + 2
+    if c == "/" and _regex_aqui(js, j):
+        j += 1
+        classe = False
+        while j < n and js[j] != "\n":
+            if js[j] == "\\":
+                j += 2
+                continue
+            if js[j] == "[":
+                classe = True
+            elif js[j] == "]":
+                classe = False
+            elif js[j] == "/" and not classe:
+                return j + 1
+            j += 1
+        return j
+    return j
+
+
 def _fim_declaracao(js: str, i: int) -> int:
-    """Fim (indice exclusivo) da declaracao de topo que comeca em i: chavetas equilibradas, ignorando texto e comentarios."""
+    """Fim (indice exclusivo) da declaracao que comeca em i: chavetas equilibradas, ignorando texto, comentarios e regex."""
     prof, j, n, viu = 0, i, len(js), False
     while j < n:
-        c = js[j]
-        if c in "\"'`":
-            q = c
-            j += 1
-            while j < n and js[j] != q:
-                j += 2 if js[j] == "\\" else 1
-        elif js.startswith("//", j):
-            j = js.find("\n", j)
-            j = n if j < 0 else j
+        k = _saltar(js, j)
+        if k != j:
+            j = k
             continue
-        elif js.startswith("/*", j):
-            j = js.find("*/", j + 2)
-            j = n if j < 0 else j + 1
-        elif c in "{([":
+        c = js[j]
+        if c in "{([":
             prof += 1
             viu = True
         elif c in "})]":
@@ -509,30 +548,68 @@ def _fim_declaracao(js: str, i: int) -> int:
     return n
 
 
+def _blocos_js(js: str) -> list:
+    """Para cada caracter, o inicio do bloco { } que o contem (-1 = fora de blocos). Ignora texto, comentarios e regex."""
+    dono = [-1] * len(js)
+    pilha = []
+    j, n = 0, len(js)
+    while j < n:
+        k = _saltar(js, j)
+        if k != j:
+            cur = pilha[-1] if pilha else -1
+            for x in range(j, min(k, n)):
+                dono[x] = cur
+            j = k
+            continue
+        c = js[j]
+        dono[j] = pilha[-1] if pilha else -1
+        if c == "{":
+            pilha.append(j)
+        elif c == "}" and pilha:
+            pilha.pop()
+        j += 1
+    return dono
+
+
 def _sem_duplicados(codigo: str) -> tuple:
-    """Remove declaracoes de topo repetidas no JavaScript (function/class/const/let/var com o mesmo nome): o modelo,
-    ao reescrever, cola por vezes uma segunda versao. Fica a ULTIMA (a mais recente). Devolve (codigo, nomes removidos)."""
+    """Remove declaracoes repetidas NO MESMO BLOCO do JavaScript (function/class/const/let com o mesmo nome): o modelo,
+    ao reescrever, cola por vezes uma segunda versao. Fica a ULTIMA (a mais recente). Devolve (codigo, nomes removidos).
+    So compara declaracoes do mesmo bloco: "var html" em duas funcoes diferentes NAO e um duplicado (antes era, quando o
+    codigo vinha sem indentacao, e o filtro apagava variaveis dentro das funcoes). "var" repetido e legal: nunca se apaga."""
     removidos = []
     blocos = list(re.finditer(r"(<script\b(?![^>]*\bsrc=)[^>]*>)(.*?)(</script\s*>)", codigo, re.IGNORECASE | re.DOTALL)) or []
     if not blocos and not re.search(r"<html|<!doctype", codigo[:300], re.IGNORECASE):
         blocos = [None]
     novo = codigo
+    decl = re.compile(r"^[ \t]*(?:export\s+)?(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|class\s+([A-Za-z_$][\w$]*)\b|(?:const|let)\s+([A-Za-z_$][\w$]*)\s*=)", re.MULTILINE)
     for b in reversed(blocos):
         js = b.group(2) if b else codigo
-        decl = re.compile(r"^(?:export\s+)?(?:async\s+)?(?:function\s*\*?\s*([A-Za-z_$][\w$]*)\s*\(|class\s+([A-Za-z_$][\w$]*)\b|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=)", re.MULTILINE)
+        dono = _blocos_js(js)
         vistos = {}
         for m in decl.finditer(js):
+            ini = m.start() + (len(m.group(0)) - len(m.group(0).lstrip(" \t")))
+            if ini >= len(js):
+                continue
+            # dentro de texto/comentario? (o scanner marca-os com o bloco, mas um "function" dentro de texto nao comeca a linha
+            # com codigo real; a verificacao de sintaxe a seguir apanha o resto)
             nome = m.group(1) or m.group(2) or m.group(3)
-            vistos.setdefault(nome, []).append((m.start(), _fim_declaracao(js, m.start())))
+            vistos.setdefault((dono[ini], nome), []).append((ini, _fim_declaracao(js, ini)))
         cortes = []
-        for nome, ocs in vistos.items():
+        for (_, nome), ocs in vistos.items():
             if len(ocs) > 1:
                 cortes += ocs[:-1]
                 removidos.append(nome)
         if not cortes:
             continue
-        for a, z in sorted(cortes, reverse=True):
-            js = js[:a] + js[z:]
+        # cortes encaixados (uma funcao repetida que contem outra) contam uma vez so
+        cortes = sorted(set(cortes))
+        limpos = []
+        for a2, z2 in cortes:
+            if limpos and a2 < limpos[-1][1]:
+                continue
+            limpos.append((a2, z2))
+        for a2, z2 in reversed(limpos):
+            js = js[:a2] + js[z2:]
         novo = (novo[:b.start(2)] + js + novo[b.end(2):]) if b else js
     return novo, sorted(set(removidos))
 
@@ -740,9 +817,16 @@ class Filter:
         try:
             # Primeiro o que se corrige sem o modelo: declaracoes repetidas (a causa de "Identifier ... has already been declared")
             if ext in ("html", "js"):
-                codigo, dup = _sem_duplicados(codigo)
-                self.duplicados_removidos = dup
-            probs = await asyncio.to_thread(_verificar, codigo, ext)
+                dd, dup = _sem_duplicados(codigo)
+                probs = await asyncio.to_thread(_verificar, codigo, ext)
+                if dup:
+                    # So fica sem os duplicados se isso nao criar problemas novos (rede de seguranca)
+                    probs_dd = await asyncio.to_thread(_verificar, dd, ext)
+                    if len(probs_dd) <= len(probs):
+                        codigo, probs = dd, probs_dd
+                        self.duplicados_removidos = dup
+            else:
+                probs = await asyncio.to_thread(_verificar, codigo, ext)
             inicial = len(probs)
             for volta in range(2):
                 if not probs:
