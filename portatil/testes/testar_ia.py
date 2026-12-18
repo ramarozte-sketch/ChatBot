@@ -32,45 +32,97 @@ OLLAMA = "http://127.0.0.1:11434"
 COMFY = "http://127.0.0.1:8188"
 HOME = Path.home()
 FICHEIROS = HOME / "IA-Local-ficheiros"
-def _dpapi(cifrado: str) -> str:
-    """Decifra um valor guardado pelo instalador com ConvertFrom-SecureString (DPAPI do Windows, texto em UTF-16)."""
+def _dpapi_bytes(dados: bytes, cifrar: bool) -> bytes:
+    """DPAPI do Windows (so este utilizador, neste portatil): cifra ou decifra."""
+    import ctypes
+    from ctypes import wintypes
+
+    class BLOB(ctypes.Structure):
+        _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+    buf = ctypes.create_string_buffer(dados, len(dados))
+    entrada = BLOB(len(dados), ctypes.cast(buf, ctypes.POINTER(ctypes.c_char)))
+    saida = BLOB()
+    fn = ctypes.windll.crypt32.CryptProtectData if cifrar else ctypes.windll.crypt32.CryptUnprotectData
+    args = (ctypes.byref(entrada), None, None, None, None, 0, ctypes.byref(saida)) if not cifrar else \
+           (ctypes.byref(entrada), "IA Local", None, None, None, 0, ctypes.byref(saida))
+    if not fn(*args):
+        raise OSError("DPAPI falhou")
+    try:
+        return ctypes.string_at(saida.pbData, saida.cbData)
+    finally:
+        ctypes.windll.kernel32.LocalFree(saida.pbData)
+
+
+def _dpapi_securestring(cifrado: str) -> str:
+    """Valor guardado com ConvertFrom-SecureString (hex de um bloco DPAPI com texto UTF-16)."""
     if not cifrado or os.name != "nt":
         return ""
     try:
-        import ctypes
-        from ctypes import wintypes
-
-        class BLOB(ctypes.Structure):
-            _fields_ = [("cbData", wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
-        dados = bytes.fromhex(cifrado.strip())
-        entrada = BLOB(len(dados), ctypes.cast(ctypes.create_string_buffer(dados, len(dados)), ctypes.POINTER(ctypes.c_char)))
-        saida = BLOB()
-        if not ctypes.windll.crypt32.CryptUnprotectData(ctypes.byref(entrada), None, None, None, None, 0, ctypes.byref(saida)):
-            return ""
-        bruto = ctypes.string_at(saida.pbData, saida.cbData)
-        ctypes.windll.kernel32.LocalFree(saida.pbData)
-        return bruto.decode("utf-16-le", "ignore").rstrip("\x00")
+        return _dpapi_bytes(bytes.fromhex(cifrado.strip()), False).decode("utf-16-le", "ignore").rstrip("\x00")
     except Exception:
         return ""
+
+
+CHAVE_DAT = HOME / "open-webui" / "chave-api.dat"
+
+
+def _ler_chave_dat() -> str:
+    if os.name != "nt" or not CHAVE_DAT.is_file():
+        return ""
+    try:
+        import base64
+        return _dpapi_bytes(base64.b64decode(CHAVE_DAT.read_text(encoding="ascii").strip()), False).decode("utf-8").strip()
+    except Exception:
+        return ""
+
+
+def _guardar_chave_dat(k: str) -> None:
+    if os.name != "nt":
+        return
+    try:
+        import base64
+        CHAVE_DAT.write_text(base64.b64encode(_dpapi_bytes(k.encode("utf-8"), True)).decode("ascii"), encoding="ascii")
+    except Exception:
+        pass
 
 
 def _chave_valida(k: str) -> bool:
     return bool(k) and k.isascii() and len(k) >= 16 and not any(ch.isspace() for ch in k)
 
 
+def _chave_funciona(k: str) -> bool:
+    try:
+        return httpx.get(OW + "/api/v1/auths/", headers={"Authorization": f"Bearer {k}"}, timeout=15).status_code == 200
+    except Exception:
+        return False
+
+
 def _chave_ow() -> tuple[str, str]:
-    """Chave API do Open WebUI: a que o atalho passou; se vier estragada ou nao vier, decifra-a aqui. Devolve (chave, origem)."""
-    k = os.environ.get("IA_OW_KEY", "").strip()
-    if _chave_valida(k):
-        return k, "atalho"
+    """Chave API do Open WebUI, por esta ordem: a que o atalho passou, a guardada pelo instalador (chave-api.dat),
+    a dos dados da IA Local; se nenhuma servir, pede-a uma vez e guarda-a cifrada (so este utilizador a le)."""
+    tentativas = [("atalho", os.environ.get("IA_OW_KEY", "").strip()), ("chave-api.dat", _ler_chave_dat())]
     try:
         d = json.loads((HOME / "open-webui" / "dados-ia-local.json").read_text(encoding="utf-8-sig"))
+        tentativas.append(("dados-ia-local.json", (_dpapi_securestring(str(d.get("api_key_dpapi") or "")) or str(d.get("api_key") or "")).strip()))
     except Exception:
-        d = {}
-    k2 = _dpapi(str(d.get("api_key_dpapi") or "")) or str(d.get("api_key") or "")
-    if _chave_valida(k2.strip()):
-        return k2.strip(), "dados-ia-local.json"
-    return "", f"invalida (atalho: {len(k)} caracteres, ascii={k.isascii()}; ficheiro: {len(k2)} caracteres)"
+        pass
+    vistos = []
+    for origem, k in tentativas:
+        vistos.append(f"{origem}: {len(k)} caracteres{'' if k.isascii() else ', estragada'}")
+        if _chave_valida(k) and _chave_funciona(k):
+            if origem != "chave-api.dat":
+                _guardar_chave_dat(k)
+            return k, origem
+    if sys.stdin and sys.stdin.isatty():
+        print("\nNao encontrei uma chave API valida do Open WebUI (" + "; ".join(vistos) + ").")
+        print("Cria uma em http://localhost:8080 > Definicoes > Conta > Chaves API > Criar, e cola-a aqui (fica guardada cifrada).")
+        for _ in range(3):
+            k = input("Chave API: ").strip()
+            if _chave_valida(k) and _chave_funciona(k):
+                _guardar_chave_dat(k)
+                return k, "escrita agora (guardada para as proximas vezes)"
+            print("Essa chave nao funcionou. Tenta de novo.")
+    return "", "; ".join(vistos)
 
 
 OW_KEY, ORIGEM_CHAVE = _chave_ow()

@@ -1940,6 +1940,14 @@ if (-not $owOk) {
     if (-not $apiKey) {
       try { $apiKey = (Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Method Post -Headers $h).api_key } catch { }
     }
+    if ($apiKey -and ([string]$apiKey -match '^[\x21-\x7e]{16,}$')) {
+      # Copia cifrada (DPAPI, so este utilizador) para o teste automatico 'Testar IA Local'
+      try {
+        Add-Type -AssemblyName System.Security
+        $cifra = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes([string]$apiKey), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllText((Join-Path $webDir 'chave-api.dat'), [Convert]::ToBase64String($cifra))
+      } catch { }
+    }
     if ($apiKey) { Ok "Chave API criada" } else { Aviso "Nao consegui criar a chave API (cria-a em Definicoes > Conta > Chaves API)." }
 
     # Ligar os conectores ao Open WebUI do PC (para os usar tambem no browser)
