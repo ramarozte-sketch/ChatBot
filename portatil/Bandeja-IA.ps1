@@ -80,8 +80,17 @@ function Ligar($k) {
 }
 
 function Desligar($k) {
-  if ($k -eq 'ollama') { Stop-Process -Name 'ollama app' -Force; Stop-Process -Name 'ollama' -Force; return }
-  Get-NetTCPConnection -LocalPort $servicos[$k].porta -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+  if ($k -eq 'ollama') {
+    Stop-Process -Name 'ollama app', 'ollama' -Force -ErrorAction SilentlyContinue
+    & taskkill /F /T /IM "ollama app.exe" 2>$null | Out-Null
+    & taskkill /F /T /IM ollama.exe 2>$null | Out-Null
+  }
+  # Tambem os que arrancaram antes de entrares na conta (tarefa de arranque) e a janela do servico
+  foreach ($p in @(Get-NetTCPConnection -LocalPort $servicos[$k].porta -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)) {
+    Stop-Process -Id $p -Force -ErrorAction SilentlyContinue
+    & taskkill /F /T /PID $p 2>$null | Out-Null
+  }
+  Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*Iniciar-$k.cmd*" } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 # Um icone por servico

@@ -222,7 +222,24 @@ function A-Escutar($porta) {
 }
 
 function Parar-Porta($porta) {
-  Get-NetTCPConnection -LocalPort $porta -State Listen | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force }
+  # Para o processo que usa a porta e a arvore dele; tambem os que arrancaram antes de entrares na conta (tarefa de arranque),
+  # que o Stop-Process as vezes nao consegue parar. Espera ate a porta ficar livre (max. 6 s).
+  for ($t = 0; $t -lt 3; $t++) {
+    $pids = @(Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)
+    if (-not $pids) { return $true }
+    foreach ($p in $pids) {
+      Stop-Process -Id $p -Force -ErrorAction SilentlyContinue
+      & taskkill /F /T /PID $p 2>$null | Out-Null
+    }
+    for ($i = 0; $i -lt 10 -and (Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 200 }
+  }
+  return -not (Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue)
+}
+
+function Parar-Janela($id) {
+  # A janela "IA Local - ..." do servico (cmd) tambem fecha
+  Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like "*Iniciar-$id.cmd*" } |
+    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 }
 
 function Funnel-Ativo {
@@ -256,9 +273,14 @@ function Desligar($k) {
   Marcar-Desligado $k   # a bandeja nao o volta a ligar sozinha
   $arranque.Remove($k)
   switch ($k) {
-    'ollama' { Stop-Process -Name 'ollama app' -Force; Stop-Process -Name 'ollama' -Force }
+    'ollama' {
+      Stop-Process -Name 'ollama app', 'ollama' -Force -ErrorAction SilentlyContinue
+      & taskkill /F /T /IM "ollama app.exe" 2>$null | Out-Null
+      & taskkill /F /T /IM ollama.exe 2>$null | Out-Null
+      Parar-Porta 11434 | Out-Null
+    }
     'funnel' { if (Test-Path $ts) { Start-Process $ts -ArgumentList 'funnel', 'reset' -WindowStyle Hidden -Wait } }
-    default { Parar-Porta $servicos[$k].porta }
+    default { Parar-Porta $servicos[$k].porta | Out-Null; Parar-Janela $k }
   }
   Mensagem "$($servicos[$k].nome): desligado."
 }
@@ -330,10 +352,27 @@ foreach ($k in $servicos.Keys) {
     else { Mensagem 'Ainda não há registo deste serviço.' } })
 }
 (E 'abrir').Add_Click({ Start-Process 'http://localhost:8080' })
-(E 'ligarTudo').Add_Click({ foreach ($k in $servicos.Keys) { if (-not (Ativo $k)) { Ligar $k } }; Mensagem 'A ligar tudo… o chat demora 1-2 minutos.'; Atualizar })
+(E 'ligarTudo').Add_Click({
+  foreach ($k in $servicos.Keys) { if (-not (Ativo $k)) { Ligar $k } }
+  # Qwen4 rapido (llama.cpp)
+  Limpar-Desligado 'qwen4-llamacpp'
+  $cl = Join-Path $webDir 'Iniciar-qwen4-llamacpp.cmd'
+  if ((Test-Path $cl) -and -not (A-Escutar 8081)) { Start-Process 'cmd.exe' -ArgumentList '/c', "`"$cl`"" -WindowStyle Minimized }
+  Mensagem 'A ligar tudo… o chat demora 1-2 minutos.'; Atualizar
+})
 (E 'desligarTudo').Add_Click({
   $r = [Windows.MessageBox]::Show('Desligar o chat, as imagens, os conectores e o acesso de fora?', 'IA Local', 'YesNo', 'Question')
-  if ($r -eq 'Yes') { foreach ($k in @('funnel', 'openwebui', 'comfyui', 'conectores', 'ollama')) { Desligar $k }; Parar-Porta 8081; Mensagem 'Tudo desligado.'; Atualizar }
+  if ($r -eq 'Yes') {
+    # Marca TUDO como desligado primeiro (a bandeja e a tarefa de arranque nao voltam a ligar nada, incluindo o Qwen4 rapido)
+    foreach ($k in @('openwebui', 'comfyui', 'conectores', 'ollama', 'qwen4-llamacpp')) { Marcar-Desligado $k }
+    foreach ($k in @('funnel', 'openwebui', 'comfyui', 'conectores', 'ollama')) { Desligar $k }
+    Parar-Porta 8081 | Out-Null; Parar-Janela 'qwen4-llamacpp'
+    $ainda = @(@{ n = 'Chat'; p = 8080 }, @{ n = 'Imagens'; p = 8188 }, @{ n = 'Conectores'; p = 8765 }, @{ n = 'Modelos de texto'; p = 11434 }, @{ n = 'Qwen4 rapido'; p = 8081 }) |
+      Where-Object { A-Escutar $_.p } | ForEach-Object { $_.n }
+    if ($ainda) { Mensagem ("Nao consegui desligar: " + ($ainda -join ', ') + ". Fecha o Painel e tenta de novo como administrador.") }
+    else { Mensagem 'Tudo desligado.' }
+    Atualizar
+  }
 })
 (E 'ficheirosGerados').Add_Click({
   try { $tk = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token; Start-Process "http://localhost:8765/estado/aba-ficheiros?k=$tk" }
