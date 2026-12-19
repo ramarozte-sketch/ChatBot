@@ -1781,10 +1781,15 @@ def _llama_alias() -> str:
             q4 = Path.home() / "IA-Local-llamacpp" / "modelos-q4"
             _ALIAS["v"] = "qwen4-q4" if q4.is_dir() and any(q4.glob("*.gguf")) else "qwen4-gsq"
     return _ALIAS["v"]
-_RE_PT = _re.compile(r"prompt eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
-_RE_ET = _re.compile(r"\|\s+eval time =\s*([\d.]+) ms /\s*(\d+) tokens")
-_RE_TT = _re.compile(r"total time =\s*([\d.]+) ms")
-_RE_CTX = _re.compile(r"n_ctx_slot =\s*(\d+)")
+# llama.cpp: "prompt eval time = X ms / N tokens", "eval time = X ms / N tokens", "total time = X ms" (versoes novas e antigas,
+# com ou sem o prefixo "srv print_timing: id 0 | task 5 |"; as tres podem vir na mesma linha)
+_RE_LLAMA = _re.compile(r"(?P<pe>prompt eval time\s*=\s*(?P<pms>[\d.]+)\s*ms\s*/\s*(?P<pn>\d+)\s*tokens)"
+                        r"|(?<!prompt )(?P<ev>eval time\s*=\s*(?P<ems>[\d.]+)\s*ms\s*/\s*(?P<en>\d+)\s*(?:tokens|runs))"
+                        r"|(?P<tt>total time\s*=\s*(?P<tms>[\d.]+)\s*ms)")
+_RE_CTX = _re.compile(r"n_ctx_slot\s*=\s*(\d+)|n_ctx\s*=\s*(\d+)")
+# Basalt: "[server] s0 done  pp=1234/56c 0.5s 2400t/s  tg=300 85.2t/s acc=70% dl=3.1  ttft=0.6s  end=stop ..."
+_RE_BASALT = _re.compile(r"\bdone\s+pp=(?P<pp>\d+)/(?P<pc>\d+)c(?:\s+(?P<ps>[\d.]+)s)?(?:\s+(?P<pr>[\d.]+)t/s)?\s+tg=(?P<tg>\d+)"
+                         r"(?:\s+(?P<tr>[\d.]+)t/s)?(?:\s+acc=(?P<acc>\d+)%)?(?:\s+dl=[\d.]+)?(?:\s+ttft=(?P<ttft>[\d.]+)s)?")
 
 
 def _registar_pedido(r: dict) -> None:
@@ -1812,26 +1817,40 @@ def _ler_llama_log() -> None:
         fh.seek(pos)
         dados = fh.read().decode("utf-8", errors="replace")
     _MET["llama_pos"] = tam
+    for m in _RE_CTX.finditer(dados):
+        v = m.group(1) or m.group(2)
+        if v and int(v) > 0:
+            _MET["llama_ctx"] = int(v)
+    if _RE_BASALT.search(dados):
+        _MET["motor"] = "Basalt"
+    elif "eval time" in dados:
+        _MET["motor"] = "llama.cpp"
+    # Basalt: uma linha "done" por pedido
+    for m in _RE_BASALT.finditer(dados):
+        tg = int(m.group("tg"))
+        if tg <= 0:
+            continue
+        ps = float(m.group("ps") or 0)
+        ttft = float(m.group("ttft") or ps or 0)
+        tr = float(m.group("tr") or 0)
+        _registar_pedido({
+            "t": time.time(), "modelo": _llama_alias(), "motor": "Basalt", "prompt": int(m.group("pp")), "saida": tg,
+            "gen_tps": round(tr, 1), "prompt_tps": round(float(m.group("pr") or 0), 1), "ttft_ms": round(ttft * 1000),
+            "dur_s": round(ttft + (tg / tr if tr else 0), 1), "ctx": _MET["llama_ctx"],
+            **({"rascunho_aceite_%": int(m.group("acc"))} if m.group("acc") else {})})
+    # llama.cpp: tres medidas seguidas por pedido
     cur: dict = {}
-    for ln in dados.splitlines():
-        m = _RE_CTX.search(ln)
-        if m:
-            _MET["llama_ctx"] = int(m.group(1))
-        m = _RE_PT.search(ln)
-        if m:
-            cur = {"pt_ms": float(m.group(1)), "pt": int(m.group(2))}
-            continue
-        m = _RE_ET.search(ln)
-        if m and cur:
-            cur["et_ms"], cur["out"] = float(m.group(1)), int(m.group(2))
-            continue
-        m = _RE_TT.search(ln)
-        if m and cur and "out" in cur:
+    for m in _RE_LLAMA.finditer(dados):
+        if m.group("pe"):
+            cur = {"pt_ms": float(m.group("pms")), "pt": int(m.group("pn"))}
+        elif m.group("ev") and cur:
+            cur["et_ms"], cur["out"] = float(m.group("ems")), int(m.group("en"))
+        elif m.group("tt") and cur and "out" in cur:
             _registar_pedido({
-                "t": time.time(), "modelo": _llama_alias(), "prompt": cur["pt"], "saida": cur["out"],
+                "t": time.time(), "modelo": _llama_alias(), "motor": "llama.cpp", "prompt": cur["pt"], "saida": cur["out"],
                 "gen_tps": round(cur["out"] / (cur["et_ms"] / 1000), 1) if cur["et_ms"] else 0,
                 "prompt_tps": round(cur["pt"] / (cur["pt_ms"] / 1000), 1) if cur["pt_ms"] else 0,
-                "ttft_ms": round(cur["pt_ms"]), "dur_s": round(float(m.group(1)) / 1000, 1), "ctx": _MET["llama_ctx"]})
+                "ttft_ms": round(cur["pt_ms"]), "dur_s": round(float(m.group("tms")) / 1000, 1), "ctx": _MET["llama_ctx"]})
             cur = {}
 
 
@@ -1884,7 +1903,7 @@ def metricas() -> dict:
         pass
     try:
         if httpx.get("http://127.0.0.1:8081/health", timeout=1.5).status_code == 200:
-            modelos.append({"nome": f"{_llama_alias()} (llama.cpp)", "tamanho": 0, "vram": 0, "ctx": _MET["llama_ctx"]})
+            modelos.append({"nome": f"{_llama_alias()} ({_MET.get('motor') or 'llama.cpp'})", "tamanho": 0, "vram": 0, "ctx": _MET["llama_ctx"]})
     except Exception:
         pass
     out["modelos"] = modelos
