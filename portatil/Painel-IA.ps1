@@ -269,6 +269,20 @@ function Ligar($k) {
   Mensagem "$($servicos[$k].nome): a ligar…"
 }
 
+# Servicos arrancados pela tarefa de arranque antes de entrares na conta correm noutra sessao do Windows (sessao 0) e o
+# Windows recusa fecha-los a partir da tua sessao ("Acesso negado"). A tarefa "IA Local (libertar servicos)" (corre como
+# sistema, so com um comando fixo) fecha-os; a bandeja volta a ligar na tua sessao os que nao estiverem desligados.
+function Libertar-Sessao0 {
+  try { Start-ScheduledTask -TaskName 'IA Local (libertar servicos)' -ErrorAction Stop } catch { return $false }
+  Start-Sleep -Milliseconds 800
+  for ($i = 0; $i -lt 40; $i++) {
+    $st = (Get-ScheduledTask -TaskName 'IA Local (libertar servicos)' -ErrorAction SilentlyContinue).State
+    if ("$st" -ne 'Running') { break }
+    Start-Sleep -Milliseconds 500
+  }
+  Start-Sleep -Seconds 1
+  return $true
+}
 function Desligar($k) {
   Marcar-Desligado $k   # a bandeja nao o volta a ligar sozinha
   $arranque.Remove($k)
@@ -282,6 +296,10 @@ function Desligar($k) {
     'funnel' { if (Test-Path $ts) { Start-Process $ts -ArgumentList 'funnel', 'reset' -WindowStyle Hidden -Wait } }
     default { Parar-Porta $servicos[$k].porta | Out-Null; Parar-Janela $k }
   }
+  # Arrancado antes de entrares na conta (sessao 0): o Windows nao deixa fecha-lo daqui; a tarefa do sistema fecha-o
+  # (fecha tambem os outros da sessao 0, que a bandeja volta a ligar ja na tua sessao)
+  if ($k -ne 'funnel' -and (A-Escutar $servicos[$k].porta)) { [void](Libertar-Sessao0); Parar-Porta $servicos[$k].porta | Out-Null }
+  if ($k -ne 'funnel' -and (A-Escutar $servicos[$k].porta)) { Mensagem "$($servicos[$k].nome): nao consegui desligar (ve IA-Local-registos\desligar.log)."; return }
   Mensagem "$($servicos[$k].nome): desligado."
 }
 
@@ -397,7 +415,13 @@ function Desligar-Tudo {
     for ($i = 0; $i -lt 15 -and (Portas-Ocupadas); $i++) { Start-Sleep -Milliseconds 200 }
   }
   $ainda = @(Portas-Ocupadas)
-  # 3) o Windows recusou (processos arrancados como administrador): repete como administrador, com um so pedido
+  # 3) o Windows recusou ("Acesso negado"): sao servicos arrancados antes de entrares na conta (sessao 0) -> tarefa do sistema
+  if ($ainda) {
+    LogD ("Ainda a correr: " + ($ainda -join ', ') + ' -> tarefa IA Local (libertar servicos)')
+    if (Libertar-Sessao0) { for ($i = 0; $i -lt 25 -and (Portas-Ocupadas); $i++) { Start-Sleep -Milliseconds 200 } } else { LogD 'Tarefa de libertar nao existe ou foi recusada' }
+    $ainda = @(Portas-Ocupadas)
+  }
+  # 4) ultimo recurso: repete como administrador, com um so pedido
   if ($ainda) {
     LogD ("Ainda a correr: " + ($ainda -join ', ') + ' -> a repetir como administrador')
     $ids = @()

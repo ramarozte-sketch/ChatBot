@@ -496,6 +496,22 @@ try { Set-Content -Path $script:bloqueio -Value $PID -Encoding ASCII } catch { }
 Remove-Item (Join-Path $HOME 'IA-Local-desligado.txt') -Force -ErrorAction SilentlyContinue
 # Fecha a bandeja (a versao em memoria ainda religava os servicos); volta a abrir no fim
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Bandeja-IA.ps1*' } | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
+# Servicos arrancados pela tarefa de arranque antes de entrares na conta correm noutra sessao do Windows (sessao 0) e o
+# Windows recusa fecha-los a partir da tua sessao ("Acesso negado"). A tarefa "IA Local (libertar servicos)" (corre como
+# sistema, so com um comando fixo) fecha-os; a bandeja volta a ligar na tua sessao os que nao estiverem desligados.
+function Libertar-Sessao0 {
+  try { Start-ScheduledTask -TaskName 'IA Local (libertar servicos)' -ErrorAction Stop } catch { return $false }
+  Start-Sleep -Milliseconds 800
+  for ($i = 0; $i -lt 40; $i++) {
+    $st = (Get-ScheduledTask -TaskName 'IA Local (libertar servicos)' -ErrorAction SilentlyContinue).State
+    if ("$st" -ne 'Running') { break }
+    Start-Sleep -Milliseconds 500
+  }
+  Start-Sleep -Seconds 1
+  return $true
+}
+# Primeiro os da sessao 0 (arrancados pela tarefa de arranque): senao ficavam a correr com o codigo antigo
+if (Get-ScheduledTask -TaskName 'IA Local (libertar servicos)' -ErrorAction SilentlyContinue) { [void](Libertar-Sessao0) }
 $parados = 0
 foreach ($porta in 8080, 8188, 8765, 8081) {
   Get-NetTCPConnection -LocalPort $porta -State Listen -ErrorAction SilentlyContinue | ForEach-Object {
@@ -1991,6 +2007,15 @@ if ($SemArranqueAutomatico) {
   $utilizador = [Security.Principal.WindowsIdentity]::GetCurrent().Name -replace "'", "''"
   $arrEsc = $arrPs1 -replace "'", "''"
   $tsExe = (Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe') -replace "'", "''"
+  # Comando fixo (nao le ficheiros teus, por isso nao pode ser usado para correr outra coisa como sistema): fecha os
+  # servicos da IA que estejam na sessao 0, pelas portas e pelos nomes
+  $libertarCmd = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$ids = @(Get-NetTCPConnection -State Listen -LocalPort 8080, 8188, 8765, 8081, 11434 | Select-Object -ExpandProperty OwningProcess)
+$ids += @(Get-CimInstance Win32_Process | Where-Object { $_.SessionId -eq 0 -and ($_.Name -in @('llama-server.exe', 'basalt.exe', 'ollama.exe', 'ollama app.exe') -or ($_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'Iniciar-(openwebui|comfyui|conectores|qwen4)')) } | Select-Object -ExpandProperty ProcessId)
+foreach ($i in @($ids | Select-Object -Unique)) { if ($i -gt 4 -and (Get-Process -Id $i).SessionId -eq 0) { & taskkill.exe /F /T /PID $i | Out-Null } }
+'@
+  $libB64 = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($libertarCmd))
   $tarefaScript = @"
 `$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "$arrEsc"'
 `$t1 = New-ScheduledTaskTrigger -AtStartup
@@ -1998,6 +2023,18 @@ if ($SemArranqueAutomatico) {
 `$p = New-ScheduledTaskPrincipal -UserId '$utilizador' -LogonType S4U -RunLevel Limited
 `$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Seconds 0)
 Register-ScheduledTask -TaskName '$tarefaNome' -Action `$a -Trigger `$t1,`$t2 -Principal `$p -Settings `$s -Force | Out-Null
+# Tarefa so a pedido, como sistema: fecha os servicos da sessao 0 (o Painel e o instalador usam-na; a tua conta pode corre-la)
+`$a2 = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $libB64'
+`$p2 = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+`$s2 = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 2)
+Register-ScheduledTask -TaskName 'IA Local (libertar servicos)' -Action `$a2 -Principal `$p2 -Settings `$s2 -Force | Out-Null
+try {
+  `$sid = (New-Object Security.Principal.NTAccount('$utilizador')).Translate([Security.Principal.SecurityIdentifier]).Value
+  `$svc = New-Object -ComObject Schedule.Service; `$svc.Connect()
+  `$tk = `$svc.GetFolder('\').GetTask('IA Local (libertar servicos)')
+  `$sd = `$tk.GetSecurityDescriptor(4)
+  if (`$sd -notmatch [regex]::Escape(`$sid)) { `$tk.SetSecurityDescriptor(`$sd + "(A;;GRGX;;;`$sid)", 0) }
+} catch { }
 if (Test-Path '$tsExe') { & '$tsExe' set --unattended=true 2>`$null | Out-Null }
 # Acordar pela rede na espera moderna (S0ix): Wi-Fi e cabo, todas as opcoes de "acordar" ligadas e poupanca de energia do cabo desligada
 Get-NetAdapter -Physical -ErrorAction SilentlyContinue | ForEach-Object {
@@ -2023,6 +2060,13 @@ if (-not (Get-ScheduledTask -TaskName '$tarefaNome' -ErrorAction SilentlyContinu
   } else {
     Aviso "Nao foi possivel criar a tarefa de arranque (permissao recusada?). Depois de um reinicio tens de entrar na conta do Windows."
   }
+}
+# Servicos que ficaram a correr na sessao 0 (o Windows nao deixou para-los no inicio): fecha-os agora, para arrancarem
+# na tua sessao com o codigo novo (e para o "Desligar tudo" do Painel os conseguir fechar)
+$sessao0 = @(foreach ($pt in 8080, 8188, 8765, 8081, 11434) { Get-NetTCPConnection -LocalPort $pt -State Listen -ErrorAction SilentlyContinue | Where-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).SessionId -eq 0 } })
+if ($sessao0) {
+  if (Libertar-Sessao0) { Ok "Servicos antigos da sessao de arranque fechados (voltam a arrancar ja na tua sessao)" }
+  else { Aviso "Ha servicos a correr na sessao de arranque que o Windows nao deixa fechar; reinicia o PC se algo ficar com a versao antiga." }
 }
 if ($tampaFechada) {
   powercfg /setacvalueindex SCHEME_CURRENT SUB_BUTTONS LIDACTION 0 | Out-Null
