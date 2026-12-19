@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.4
+version: 1.5
 """
 import json
 import re
@@ -21,6 +21,46 @@ CODE_HINT = re.compile(
     r"resum[eo] (este|o) (documento|ficheiro)|```)",
     re.IGNORECASE,
 )
+
+
+def _em_fundo(fn, *args):
+    """Corre um pipe sincrono (pedidos HTTP bloqueantes, minutos a gerar) numa thread e entrega o que ele produz ao Open
+    WebUI como gerador assincrono. Antes corria dentro do ciclo principal do Open WebUI e congelava-o todo enquanto o
+    modelo carregava ou gerava (o chat, a app e o /health deixavam de responder)."""
+    import asyncio
+    import threading
+
+    async def gerar():
+        loop = asyncio.get_running_loop()
+        fila: asyncio.Queue = asyncio.Queue()
+        fim = object()
+
+        def por(x):
+            loop.call_soon_threadsafe(fila.put_nowait, x)
+
+        def trabalho():
+            try:
+                res = fn(*args)
+                if res is None:
+                    pass
+                elif isinstance(res, (str, bytes, dict)):
+                    por(res if not isinstance(res, bytes) else res.decode("utf-8", "replace"))
+                else:
+                    for x in res:
+                        por(x)
+            except Exception as e:
+                por(f"\n\nErro: {type(e).__name__}: {e}")
+            finally:
+                por(fim)
+
+        threading.Thread(target=trabalho, daemon=True).start()
+        while True:
+            x = await fila.get()
+            if x is fim:
+                break
+            yield x
+
+    return gerar()
 
 
 def _texto(msg) -> str:
@@ -83,7 +123,10 @@ class Pipe:
     def pipes(self):
         return [{"id": "auto", "name": "✦ Automatico (escolhe o modelo sozinho)"}]
 
-    def pipe(self, body: dict):
+    async def pipe(self, body: dict):
+        return _em_fundo(self._pipe_sync, body)
+
+    def _pipe_sync(self, body: dict):
         msgs = body.get("messages", [])
         ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
         if ultima is None:

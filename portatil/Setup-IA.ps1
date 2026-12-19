@@ -849,10 +849,14 @@ function Obter-Basalt {
   }
   # 5) Verificacao do proprio Basalt (placa, driver, cuBLAS, Python)
   $docF = Join-Path $pasta 'doctor.txt'
-  cmd /c "cd /d `"$raiz`" && `"$($exe.FullName)`" doctor > `"$docF`" 2>&1"
+  # Com a porta dele (8081): sem isto verificava a 8080, que e a do chat, e dava erro sempre que o Open WebUI estava ligado
+  cmd /c "cd /d `"$raiz`" && `"$($exe.FullName)`" doctor --host 127.0.0.1 --port 8081 > `"$docF`" 2>&1"
   $codDoc = $LASTEXITCODE
   $doc = Get-Content $docF -Raw -ErrorAction SilentlyContinue
   $doc | Out-File -Append $regB
+  # Porta ocupada nao e um problema da maquina (e o proprio Qwen4 a correr: o instalador para-o e volta a arranca-lo)
+  $errosDoc = @($doc -split "`n" | Where-Object { $_ -match 'error:' -and $_ -notmatch 'is not free|a problem above stops' })
+  if ($codDoc -ne 0 -and $errosDoc.Count -eq 0) { $codDoc = 0; Ok "Basalt verificado (a porta 8081 estava ocupada pelo Qwen4 em uso; nao e problema)" }
   if ($codDoc -ne 0) { Aviso ("O Basalt diz que falta algo nesta maquina: " + (($doc -split "`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' | ') + ". Fica o llama.cpp."); return $false }
   # 6) Modelo: o pacote oficial NVFP4 do Qwen4-35B-A3B (mesma qualidade que o UD-IQ4_XS; ~39 GB)
   $repo = 'jesdga/Qwen4-35B-A3B-Basalt'; $nomeF = 'Qwen4-35B-A3B-NVFP4.basalt'
@@ -1732,6 +1736,9 @@ function Escuta($p) { $c = New-Object Net.Sockets.TcpClient; try { $i = $c.Begin
 $procs = @(Get-CimInstance Win32_Process)
 # A bandeja (conta aberta) ja vigia e religa os servicos
 if ($procs | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -like '*Bandeja-IA.ps1*' }) { return }
+# Instalador a correr (ate ao fim, mesmo depois de tirar o bloqueio): e ele que arranca tudo, na tua sessao. Antes esta tarefa
+# arrancava o chat ao mesmo tempo, numa sessao a parte, e depois o Painel nao o conseguia desligar
+if ($procs | Where-Object { $_.Name -eq 'powershell.exe' -and $_.CommandLine -match 'Setup-IA\.ps1|Instalador-IA\.ps1|Atualizar-IA\.ps1' }) { return }
 # Instalacao ou atualizacao em curso: nao mexe
 $lock = Join-Path $HOME 'IA-Local-instalacao.lock'
 if (Test-Path $lock) { try { if (Get-Process -Id ([int]((Get-Content $lock -Raw).Trim())) -ErrorAction Stop) { return } } catch { } }

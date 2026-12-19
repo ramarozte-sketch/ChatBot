@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 1.4
+version: 1.5
 """
 import base64
 import json
@@ -230,6 +230,46 @@ def _imagens_anexadas(body: dict, msgs: list, maximo: int = 3) -> list:
     return saida[:maximo]
 
 
+def _em_fundo(fn, *args):
+    """Corre um pipe sincrono (pedidos HTTP bloqueantes, minutos a gerar) numa thread e entrega o que ele produz ao Open
+    WebUI como gerador assincrono. Antes corria dentro do ciclo principal do Open WebUI e congelava-o todo enquanto o
+    modelo carregava ou gerava (o chat, a app e o /health deixavam de responder)."""
+    import asyncio
+    import threading
+
+    async def gerar():
+        loop = asyncio.get_running_loop()
+        fila: asyncio.Queue = asyncio.Queue()
+        fim = object()
+
+        def por(x):
+            loop.call_soon_threadsafe(fila.put_nowait, x)
+
+        def trabalho():
+            try:
+                res = fn(*args)
+                if res is None:
+                    pass
+                elif isinstance(res, (str, bytes, dict)):
+                    por(res if not isinstance(res, bytes) else res.decode("utf-8", "replace"))
+                else:
+                    for x in res:
+                        por(x)
+            except Exception as e:
+                por(f"\n\nErro: {type(e).__name__}: {e}")
+            finally:
+                por(fim)
+
+        threading.Thread(target=trabalho, daemon=True).start()
+        while True:
+            x = await fila.get()
+            if x is fim:
+                break
+            yield x
+
+    return gerar()
+
+
 def _sinc(x):
     """O Open WebUI 0.14 passou Files.get_file_by_id a async; aqui (codigo sincrono) nao se pode esperar por ela:
     devolve None e quem chama le o ficheiro diretamente da pasta de carregamentos."""
@@ -324,7 +364,10 @@ class Pipe:
             {"id": "video", "name": "Video (Wan 2.2)"},
         ]
 
-    def pipe(self, body: dict):
+    async def pipe(self, body: dict):
+        return _em_fundo(self._pipe_sync, body)
+
+    def _pipe_sync(self, body: dict):
         msgs = body.get("messages", [])
         pedido = ""
         for m in reversed(msgs):
