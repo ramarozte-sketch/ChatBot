@@ -357,7 +357,7 @@ $func = [ordered]@{
   flux     = @{ t = 'Imagens de alta qualidade (Flux.1 schnell)'; d = 'Percebe muito melhor o pedido e desenha melhor animais, mãos e texto (~12 GB). Mais lento (cerca de 1 minuto por imagem).'; v = $false }
   qwenedit = @{ t = 'Editor de imagens estilo Nano Banana (Qwen-Image-Edit 2511)'; d = 'O melhor modelo aberto para editar fotos e criar imagens a partir de instruções (muda o fundo, a roupa, o estilo, junta fotos; escreve texto). ~24 GB. Demora 1-3 minutos por imagem numa placa de 8 GB.'; v = $false }
   video    = @{ t = 'Gerador de vídeos (Wan 2.2 5B)'; d = 'Vídeos curtos a partir de texto, no ComfyUI (~18 GB). Lento numa placa de 8 GB.'; v = $false }
-  basalt   = @{ t = 'Acelerar o Qwen4 com o motor Basalt (experimental)'; d = 'Motor feito para placas RTX 50: rascunho DFlash 2, mesma resposta mais depressa. Mais ~39 GB de download. Usa o mesmo nome (qwen4-q4); se não arrancar, fica o llama.cpp.'; v = $true }
+  basalt   = @{ t = 'Motor Basalt para o Qwen4 (recomendado)'; d = 'Motor feito para placas RTX 50: a mesma resposta 2-3x mais depressa que o llama.cpp (60-140 tok/s). Mais ~39 GB de download. Usa o mesmo nome (qwen4-q4); se não arrancar, fica o llama.cpp.'; v = $true }
   conect   = @{ t = 'Conectores e voz natural'; d = 'Tesla, solar, TV, soundbar, GitHub e ficheiros do portátil; voz portuguesa (Piper).'; v = $true }
   whisper  = @{ t = 'Ditado pelo portátil (Whisper)'; d = 'Transcrição de voz mais precisa em português de Portugal (~0,5 GB).'; v = $true }
   repos    = @{ t = 'Copiar os teus projetos do GitHub'; d = 'A IA passa a conhecer o código das tuas apps (precisa do token do GitHub).'; v = $true }

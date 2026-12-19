@@ -467,7 +467,9 @@ $querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segund
 $querFlux = [bool](Resp 'flux' (PerguntarSimNao "Instalar tambem o Flux.1 schnell (imagens de muito melhor qualidade e que percebem melhor o pedido, ~12 GB; mais lento)?" $false))
 $querQwenEdit = [bool](Resp 'qwenedit' (PerguntarSimNao "Instalar tambem o editor de imagens Qwen-Image-Edit 2511 (equivalente aberto ao Nano Banana: edita fotos por instrucoes, ~24 GB; 1-3 min por imagem)?" $false))
 $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de videos Wan 2.2 TI2V-5B (~18 GB; lento numa placa de 8 GB)?" $false))
-$UsarBasalt = [bool](Resp 'basalt' $false)
+# Basalt por defeito nas placas RTX 50 (Blackwell): mais rapido que o llama.cpp com a mesma qualidade (60-140 tok/s vs 20-40);
+# so fica o llama.cpp se desmarcares a opcao no instalador ou se o Basalt nao arrancar
+$UsarBasalt = [bool](Resp 'basalt' ($gpuNome -match 'RTX\s*50\d\d|RTX PRO \d+ Blackwell|Blackwell'))
 $acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
 $tampaFechada = [bool](Resp 'tampa' (PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false))
 $querWhisper = [bool](Resp 'whisper' $true)
