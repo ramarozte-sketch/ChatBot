@@ -366,7 +366,7 @@ def correr(fn) -> None:
 def t_servicos(res):
     falhas, estado = [], {}
     for nome, url in (("Ollama", OLLAMA + "/api/version"), ("Open WebUI", OW + "/health"), ("ComfyUI", COMFY + "/system_stats"),
-                      ("Conectores", CON + "/ligar/info"), ("Qwen4 rapido (llama.cpp)", LLAMA + "/health")):
+                      ("Conectores", CON + "/ligar/info"), ("Qwen4 rapido (llama.cpp/Basalt)", LLAMA + "/health")):
         try:
             r = httpx.get(url, timeout=8)
             estado[nome] = r.status_code
@@ -401,7 +401,7 @@ def t_chat_auto(res):
     assert dur < 45, f"Demorou {dur:.0f} s para uma pergunta simples (esperado < 45 s)"
 
 
-@teste("chat_qwen4", "Qwen4 rapido (llama.cpp) responde e escreve depressa")
+@teste("chat_qwen4", "Qwen4 rapido responde depressa e so em portugues (sem palavras de outras linguas)")
 def t_chat_qwen4(res):
     if "qwen4-q4" not in MODELOS:
         res["detalhe"] = "qwen4-q4 nao esta instalado"
@@ -411,11 +411,24 @@ def t_chat_qwen4(res):
     palavras = len(txt.split())
     res["dados"] = {"resposta": resposta_final(txt)[:400], "segundos": round(dur, 1), "palavras": palavras}
     assert palavras >= 20, f"Resposta curta demais ({palavras} palavras)"
-    try:
-        m = httpx.get(LLAMA + "/metrics", timeout=5)
-        res["dados"]["metricas"] = m.text[-600:] if m.status_code == 200 else m.status_code
-    except Exception:
-        pass
+    estranhas = palavras_estrangeiras(resposta_final(txt))
+    res["dados"]["palavras_de_outras_linguas"] = estranhas
+    assert not estranhas, "Mistura de linguas na resposta: " + ", ".join(estranhas)
+
+
+# Palavras que nao existem em portugues mas aparecem quando o modelo mistura espanhol/ingles
+_ESTRANGEIRAS = {"conocida", "conocido", "también", "muy", "pero", "ciudad", "playa", "playas", "aguas", "hermosa", "hermoso",
+                 "nuestro", "nuestra", "puede", "tiene", "donde", "cuando", "julio", "agosto", "julyo", "junho de", "the", "and",
+                 "with", "beaches", "region", "known", "también", "historia y", "pueblos", "y la", "y el", "ellos", "esta es"}
+
+
+def palavras_estrangeiras(texto: str) -> list:
+    import re as _r
+    t = " " + _r.sub(r"[^\wáàâãéêíóôõúçñ]+", " ", texto.lower()) + " "
+    achadas = sorted({w for w in _ESTRANGEIRAS if f" {w} " in t and w not in ("junho de", "agosto")})
+    if "ñ" in t:
+        achadas.append("ñ")
+    return achadas
 
 
 @teste("velocidade", "Velocidade do Qwen4 rapido (tokens por segundo, motor llama.cpp ou Basalt)")

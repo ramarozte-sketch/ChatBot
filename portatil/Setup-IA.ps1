@@ -851,7 +851,9 @@ function Obter-Basalt {
   }
   # 7) Configuracao: porta 8081, nome qwen4-q4 (o mesmo do llama.cpp), contexto 64k com a cache em 4 bits (cabe numa placa de 8 GB)
   $cfgB = Join-Path $pasta 'basalt_config.json'
-  $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = 65536 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
+  # Amostragem recomendada para o Qwen4 sem raciocinio (temp 0.7, top-p 0.8, top-k 20): sem ela o Basalt amostra com
+  # temperatura 1 e sem cortes, e aparecem palavras de outras linguas ('conocida', 'Julyo') nas respostas em portugues
+  $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = 65536; temperature = 0.7; 'top-p' = 0.8; 'top-k' = 20; 'min-p' = 0.0 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
   [IO.File]::WriteAllText($cfgB, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
   $script:BasaltCfg = @{ exe = $exe.FullName; raiz = $raiz; config = $cfgB; config32k = $null }
   # Configuracao de reserva (contexto 32k e rascunho MTP, a recomendada para 8 GB), usada se a de 64k nao arrancar
