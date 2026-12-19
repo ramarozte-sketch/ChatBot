@@ -2378,6 +2378,14 @@ if (-not $owOk) {
       } catch {
         Aviso "Nao consegui ativar o filtro de ficheiros no Open WebUI: $($_.Exception.Message)"
       }
+      # Pesquisa na web: liga o botao no chat (DuckDuckGo, sem chave). A pesquisa em si e feita pelo filtro de ficheiros,
+      # que funciona com todos os modelos (o Open WebUI 0.14 so pesquisa sozinho com ferramentas 'legacy').
+      try {
+        $web = @{ web = @{ ENABLE_WEB_SEARCH = $true; WEB_SEARCH_ENGINE = 'duckduckgo'; WEB_SEARCH_RESULT_COUNT = 5
+                           BYPASS_WEB_SEARCH_EMBEDDING_AND_RETRIEVAL = $true; BYPASS_WEB_SEARCH_WEB_LOADER = $true } } | ConvertTo-Json -Depth 4
+        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/retrieval/config/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($web)) | Out-Null
+        Ok "Pesquisa na web ligada no chat (DuckDuckGo)"
+      } catch { Aviso "Nao consegui ligar a pesquisa na web no Open WebUI: $($_.Exception.Message)" }
     }
 
     # Botao "Ficheiros" em cada resposta do chat web (abre a pasta da conversa no Explorador) + faixa "Ficheiros" no topo

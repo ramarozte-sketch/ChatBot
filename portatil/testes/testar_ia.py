@@ -647,11 +647,17 @@ def t_csv(res):
 
 @teste("pesquisa_web", "Pesquisa na web responde com informacao", rapido=False)
 def t_web(res):
+    pos = REG_OW.stat().st_size if REG_OW.exists() else 0
     txt, dur = perguntar("ia_local_auto.auto", [{"role": "user", "content": "Pesquisa na web: qual e a capital da Australia? Responde numa frase."}],
                          timeout=300, extra={"features": {"web_search": True}})
     final = resposta_final(txt)
-    res["dados"].update({"resposta": final[:300], "segundos": round(dur, 1)})
+    pesquisa = [l for l in registo_desde(pos) if "pesquisa web" in l or "ddgs" in l or "duckduckgo" in l]
+    res["dados"].update({"resposta": final[:300], "segundos": round(dur, 1), "pesquisa": pesquisa})
     assert "camberra" in final.lower() or "canberra" in final.lower(), "Resposta sem Camberra: " + final[:150]
+    assert not re.search(r"n[aã]o tenho acesso|sem acesso [aà] internet|n[aã]o consigo (aceder|pesquisar)", final, re.IGNORECASE), \
+        "O modelo diz que nao tem acesso a internet (a pesquisa nao foi feita): " + final[:150]
+    feita = [l for l in pesquisa if re.search(r"-> [1-9]\d* resultados", l)]
+    assert feita, "A pesquisa na web nao devolveu resultados: " + (" | ".join(pesquisa)[:300] or "nenhuma pesquisa no registo")
 
 
 @teste("imagem", "Gerar uma imagem no ComfyUI pelo chat", rapido=False)

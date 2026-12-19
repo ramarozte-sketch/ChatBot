@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 5.2
+version: 5.3
 """
 import asyncio
 import json
@@ -140,6 +140,39 @@ def _valido(codigo: str, ext: str) -> str:
     return ""
 
 
+_NUM_PT = {"dois": 2, "duas": 2, "tres": 3, "três": 3, "quatro": 4, "cinco": 5, "seis": 6, "sete": 7, "oito": 8, "nove": 9, "dez": 10,
+           "onze": 11, "doze": 12, "quinze": 15, "vinte": 20}
+
+
+def _n_diapositivos(texto: str) -> int:
+    """Quantos diapositivos o utilizador pediu ('4 diapositivos', 'cinco slides', 'com 6 paginas'); 0 se nao disse."""
+    m = re.search(r"\b(\d{1,2}|" + "|".join(_NUM_PT) + r")\s+(?:diapositivos?|slides?|p[aá]ginas?|ecr[aã]s)\b", texto, re.IGNORECASE)
+    if not m:
+        return 0
+    v = m.group(1).lower()
+    return int(v) if v.isdigit() else _NUM_PT.get(v, 0)
+
+
+def _acertar_diapositivos(codigo: str, pedido: str) -> str:
+    """O modelo costuma juntar um diapositivo de titulo a mais. Se fez mais do que os pedidos, junta os ultimos ao anterior
+    (nada se perde: os pontos passam para o diapositivo de cima) ate ficar o numero exato."""
+    n = _n_diapositivos(pedido)
+    partes = re.split(r"(?m)^(?=# )", codigo)
+    antes = partes[0] if partes and not partes[0].startswith("# ") else ""
+    slides = [p for p in partes if p.startswith("# ")]
+    if n < 2 or len(slides) <= n:
+        return codigo
+    _log(f"pptx: {len(slides)} diapositivos, pedidos {n}: a juntar os ultimos")
+    while len(slides) > n:
+        ultimo = slides.pop()
+        linhas = ultimo.rstrip("\n").split("\n")
+        titulo = linhas[0][2:].strip()
+        corpo = [l for l in linhas[1:] if l.strip() and not re.match(r"\s*(Imagem|Subtitulo|Notas?)\s*:", l, re.IGNORECASE)]
+        extra = ([f"- {titulo}"] if titulo else []) + corpo
+        slides[-1] = slides[-1].rstrip("\n") + "\n" + "\n".join(extra) + "\n\n"
+    return antes + "".join(slides)
+
+
 def _formato(txt: str) -> str:
     """Formato pedido pelo utilizador (xlsx, docx, csv, py...); html por omissao (jogos, paginas, aplicacoes).
     O nome de ficheiro com extensao ganha sempre ("orcamento.xlsx")."""
@@ -185,6 +218,62 @@ def _e_llama(modelo: str) -> str:
 def _token() -> str:
     try:
         return str(json.loads((Path.home() / "conectores" / "config.json").read_text(encoding="utf-8-sig")).get("token") or "")
+    except Exception:
+        return ""
+
+
+PEDE_WEB = re.compile(r"\b(pesquis\w*|procur\w*|v[eê]|busc\w*)\s+(na|no|em)\s+(web|internet|net|google)\b\s*:?", re.IGNORECASE)
+
+
+def _sem_web(t: str) -> str:
+    """O pedido do utilizador sem os resultados da pesquisa web juntados pelo filtro."""
+    return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora)", t, maxsplit=1)[0]
+
+
+def _ddg(consulta: str, n: int = 6) -> list:
+    """Resultados do DuckDuckGo: [{titulo, url, resumo}]. Usa o pacote ddgs (vem com o Open WebUI); senao a pagina HTML simples."""
+    out = []
+    try:
+        from ddgs import DDGS
+        for r in DDGS().text(consulta, region="pt-pt", max_results=n) or []:
+            if r.get("href"):
+                out.append({"titulo": (r.get("title") or "").strip(), "url": r["href"], "resumo": (r.get("body") or "").strip()[:400]})
+    except Exception as e:
+        _log(f"ddgs: {type(e).__name__}: {e}")
+    if out:
+        return out[:n]
+    try:
+        import html as _h
+        from urllib.parse import parse_qs, unquote, urlparse
+        r = httpx.post("https://html.duckduckgo.com/html/", data={"q": consulta, "kl": "pt-pt"}, timeout=15,
+                       headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"})
+        for m in re.finditer(r'class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?class="result__snippet"[^>]*>(.*?)</a>', r.text, re.S):
+            url = _h.unescape(m.group(1))
+            if "uddg=" in url:
+                url = unquote(parse_qs(urlparse(url).query).get("uddg", [url])[0])
+            if "duckduckgo.com/y.js" in url:
+                continue
+            limpar = lambda s: _h.unescape(re.sub(r"<[^>]+>", "", s)).strip()
+            out.append({"titulo": limpar(m.group(2)), "url": url, "resumo": limpar(m.group(3))[:400]})
+            if len(out) >= n:
+                break
+    except Exception as e:
+        _log(f"duckduckgo html: {type(e).__name__}: {e}")
+    return out
+
+
+def _ler_pagina(url: str, limite: int = 2500) -> str:
+    """Texto principal de uma pagina (sem scripts nem menus), cortado; vazio se demorar ou falhar."""
+    try:
+        r = httpx.get(url, timeout=6, follow_redirects=True,
+                      headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131 Safari/537.36"})
+        if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
+            return ""
+        import html as _h
+        t = re.sub(r"(?is)<(script|style|nav|header|footer|aside|noscript|svg|form)\b.*?</\1>", " ", r.text[:600_000])
+        t = _h.unescape(re.sub(r"<[^>]+>", " ", t))
+        t = re.sub(r"\s+", " ", t).strip()
+        return t[:limite]
     except Exception:
         return ""
 
@@ -1020,6 +1109,10 @@ class Filter:
             pass
 
     async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
+        try:
+            await self._pesquisa_web(body, __event_emitter__)
+        except Exception as e:
+            _log(f"pesquisa web falhou: {type(e).__name__}: {e}")
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
         # llama.cpp (qwen4-gsq): o servidor ja limita o raciocinio a 512 tokens; aqui so se pede para pensar de forma curta.
         # Ollama: nao ha limite possivel, por isso o raciocinio fica desligado (respostas diretas).
@@ -1056,7 +1149,7 @@ class Filter:
             chat0, tok0, modelo0 = _chat_id(body), _token(), str(body.get("model") or "")
             tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
             anexos = (await self._anexos(body)) if tem_anexos else ""
-            txt0 = _texto(u0) if u0 else ""
+            txt0 = _sem_web(_texto(u0)) if u0 else ""
             # O caminho pode ter sido dado numa mensagem anterior ("analisa a performance" a seguir a "analisa a pasta C:\\..."):
             # enquanto a conversa tiver um caminho, as ferramentas do disco continuam ligadas
             cam_ant = ""
@@ -1113,6 +1206,8 @@ class Filter:
                 if codigo is None:
                     codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
                 codigo = await self._rever(modelo0, codigo, ext_pedido, __event_emitter__)
+                if ext_pedido == "pptx":
+                    codigo = _acertar_diapositivos(codigo, txt0)
                 # Excel/JSON vem muitas vezes numa so linha (JSON minificado): conta o tamanho, nao as linhas
                 curto = len(codigo.strip()) < 20 if ext_pedido in ("xlsx", "csv", "json") else codigo.count("\n") + 1 < 8
                 _log(f"ficheiro: chat={chat0} formato={ext_pedido} linhas={codigo.count(chr(10)) + 1} caracteres={len(codigo)} "
@@ -1312,6 +1407,56 @@ class Filter:
             urllib.request.urlopen(req, timeout=5).read()
         except Exception:
             pass
+
+    async def _pesquisa_web(self, body: dict, emissor=None) -> None:
+        """Pesquisa na web feita aqui (DuckDuckGo, sem chave): o Open WebUI 0.14 so pesquisa sozinho com chamadas de
+        ferramentas 'legacy', e o Automatico e o Qwen4 nao as usam, por isso o botao Pesquisa web nao fazia nada e o modelo
+        respondia 'nao tenho acesso a internet'. Junta os resultados (e o texto das 2 primeiras paginas) a pergunta."""
+        feats = body.get("features") if isinstance(body.get("features"), dict) else {}
+        msgs = body.get("messages") or []
+        if not msgs or msgs[-1].get("role") != "user":
+            return
+        pergunta = _texto(msgs[-1])
+        if not (feats.get("web_search") or PEDE_WEB.search(pergunta)):
+            return
+        if feats.get("web_search"):
+            feats["web_search"] = False   # o Open WebUI ja nao precisa de pesquisar
+            body["features"] = feats
+        consulta = PEDE_WEB.sub(" ", pergunta)
+        consulta = re.sub(r"^\W+|\b(responde|numa frase|em portugu[eê]s|por favor)\b.*$", "", consulta.strip(), flags=re.IGNORECASE).strip(" :.?!") or pergunta
+        consulta = consulta[:200]
+        if emissor:
+            await emissor({"type": "status", "data": {"description": f"A pesquisar na web: {consulta[:80]}", "done": False}})
+        t0 = time.time()
+        res = await asyncio.to_thread(_ddg, consulta, 6)
+        paginas = await asyncio.gather(*[asyncio.to_thread(_ler_pagina, r["url"]) for r in res[:2]], return_exceptions=True)
+        _log(f"pesquisa web: '{consulta[:80]}' -> {len(res)} resultados em {time.time() - t0:.1f} s")
+        if emissor:
+            await emissor({"type": "status", "data": {"description": f"Pesquisa na web: {len(res)} resultados" if res else "A pesquisa na web nao devolveu resultados", "done": True}})
+            for r in res:
+                try:
+                    await emissor({"type": "source", "data": {"source": {"name": r["titulo"] or r["url"], "url": r["url"]},
+                                                              "document": [r["resumo"] or r["titulo"]], "metadata": [{"source": r["url"], "name": r["titulo"]}]}})
+                except Exception:
+                    pass
+        if not res:
+            ctx = ("[Pesquisa na web feita agora: nao houve resultados (sem internet ou o motor de pesquisa nao respondeu). "
+                   "Responde com o que sabes e diz numa frase que a pesquisa nao devolveu resultados.]")
+        else:
+            blocos = []
+            for i, r in enumerate(res, 1):
+                b = f"[{i}] {r['titulo']}\n{r['url']}\n{r['resumo']}"
+                if i <= 2 and isinstance(paginas[i - 1], str) and paginas[i - 1]:
+                    b += "\nTexto da pagina: " + paginas[i - 1]
+                blocos.append(b)
+            ctx = (f"[Resultados de uma pesquisa na web feita agora ({time.strftime('%d/%m/%Y')}). Tens acesso a internet atraves destes "
+                   "resultados: NAO digas que nao tens acesso a internet. Responde com base neles, em portugues de Portugal, e cita as "
+                   "fontes com [1], [2]... Se nao chegarem para responder, diz o que falta.]\n\n" + "\n\n".join(blocos))
+        m = msgs[-1]
+        if isinstance(m.get("content"), list):
+            m["content"] = list(m["content"]) + [{"type": "text", "text": "\n\n" + ctx}]
+        else:
+            m["content"] = f"{m.get('content') or ''}\n\n{ctx}"
 
     async def outlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
         self._registar_uso(body)

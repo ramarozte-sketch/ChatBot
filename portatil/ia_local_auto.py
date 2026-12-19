@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.3
+version: 1.4
 """
 import json
 import re
@@ -98,7 +98,8 @@ class Pipe:
         rapido = rapido or grande
         grande = grande or rapido
 
-        texto = _texto(ultima)
+        # Sem os resultados da pesquisa web que o filtro juntou (senao qualquer pergunta com pesquisa parecia longa/de codigo)
+        texto = re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora)", _texto(ultima), maxsplit=1)[0]
         pref = str(getattr(self.valves, "preferir", "auto")).lower()
         if pref == "grande":
             escolhido, motivo = grande, "grande"
