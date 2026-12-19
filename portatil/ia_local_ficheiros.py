@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 5.3
+version: 5.4
 """
 import asyncio
 import json
@@ -222,7 +222,32 @@ def _token() -> str:
         return ""
 
 
-PEDE_WEB = re.compile(r"\b(pesquis\w*|procur\w*|v[eê]|busc\w*)\s+(na|no|em)\s+(web|internet|net|google)\b\s*:?", re.IGNORECASE)
+PEDE_WEB = re.compile(r"\b(pesquis\w*|procur\w*|v[eê]|ve[jr]\w*|busc\w*|consult\w*)\s+(?:isso\s+|isto\s+|tu\s+)?(?:na|no|em|pela|pelo)\s+(web|internet|net|google|duckduckgo)\b\s*:?"
+                      r"|\b(pesquis\w*|procur\w*|busc\w*|googl\w*|v[eê]|ve[jr]\w*)\s+(?:isso\s+|isto\s+)?online\b\s*:?|\bna\s+(internet|web)\b", re.IGNORECASE)
+# "Pesquisa sobre X", "procura informacao sobre X" (sem dizer onde) — mas nao "procura no PC/no codigo/nos ficheiros"
+PEDE_WEB_2 = re.compile(r"^\W*(pesquis\w*|procur\w*|busc\w*|investig\w*)\b(?!.{0,25}\b(pc|port[aá]til|computador|pasta|ficheir\w*|c[oó]digo|projet\w*|repo\w*|"
+                        r"github|disco|documento|chat|conversa|mem[oó]ria|registo|log)\b)", re.IGNORECASE)
+# Perguntas sobre o que esta a acontecer agora (noticias, precos, tempo, resultados): so mesmo como pergunta
+AGORA_WEB = re.compile(r"\b(not[ií]cias?|[uú]ltimas novidades|o que (se )?(passou|aconteceu|est[aá] a acontecer)|quem ganhou|resultado d[oa]s? (jogo|elei|partida)|"
+                       r"classifica[cç][aã]o (da|do) (liga|campeonato)|cota[cç][aã]o|pre[cç]o (atual|de hoje|hoje)|quanto custa (hoje|agora|atualmente)|"
+                       r"previs[aã]o do tempo|meteorologia|vai (chover|estar calor|estar frio)|tempo (para|em|amanh[aã]|hoje)|"
+                       r"(hoje|agora|neste momento|atualmente|esta semana|este m[eê]s|este ano|ontem)\b.{0,40}\?|"
+                       r"vers[aã]o mais recente|[uú]ltima vers[aã]o|lan[cç]ad[oa] (recentemente|este ano)|quando (e|é|sai|abre|come[cç]a) o pr[oó]xim)", re.IGNORECASE)
+
+
+def _quer_web(texto: str) -> bool:
+    """Pedido de pesquisa na web: dito de forma explicita ('pesquisa na internet...', 'procura sobre...') ou pergunta sobre
+    algo atual (noticias, precos, tempo, resultados) — sem ser um pedido para criar ficheiros nem para procurar no PC."""
+    t = texto.strip()
+    if not t or len(t) > 1500:
+        return False
+    if PEDE_WEB.search(t):
+        return True
+    if CRIAR.search(t):
+        return False
+    if PEDE_WEB_2.search(t):
+        return True
+    return bool(AGORA_WEB.search(t)) and ("?" in t or re.match(r"^\W*(qual|quais|quem|quando|onde|como|quanto|o que|que|h[aá]|diz|sabes)", t, re.IGNORECASE))
 
 
 def _sem_web(t: str) -> str:
@@ -816,6 +841,7 @@ class Filter:
         guardar_codigo_longo: bool = True
         linhas_minimas: int = 15
         ferramenta_id: str = "server:mcp:conectores_rui"
+        pesquisa_quando_pedida: bool = True   # pesquisa na web sem o botao quando o pedido o diz ou e sobre algo atual
 
     def __init__(self):
         self.valves = self.Valves()
@@ -1417,12 +1443,13 @@ class Filter:
         if not msgs or msgs[-1].get("role") != "user":
             return
         pergunta = _texto(msgs[-1])
-        if not (feats.get("web_search") or PEDE_WEB.search(pergunta)):
+        if not (feats.get("web_search") or (self.valves.pesquisa_quando_pedida and _quer_web(pergunta))):
             return
         if feats.get("web_search"):
             feats["web_search"] = False   # o Open WebUI ja nao precisa de pesquisar
             body["features"] = feats
-        consulta = PEDE_WEB.sub(" ", pergunta)
+        consulta = PEDE_WEB_2.sub(" ", PEDE_WEB.sub(" ", pergunta))
+        consulta = re.sub(r"^\W*(sobre|por|acerca de|informa[cç][aã]o sobre|o que h[aá] sobre)\b", "", consulta.strip(), flags=re.IGNORECASE)
         consulta = re.sub(r"^\W+|\b(responde|numa frase|em portugu[eê]s|por favor)\b.*$", "", consulta.strip(), flags=re.IGNORECASE).strip(" :.?!") or pergunta
         consulta = consulta[:200]
         if emissor:

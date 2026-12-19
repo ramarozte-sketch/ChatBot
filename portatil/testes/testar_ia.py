@@ -645,11 +645,12 @@ def t_csv(res):
     _formato(res, "csv", "Gera um ficheiro CSV com 8 cidades portuguesas e a populacao aproximada de cada uma.", v)
 
 
-@teste("pesquisa_web", "Pesquisa na web responde com informacao", rapido=False)
+@teste("pesquisa_web", "Pesquisa na web quando pedida na mensagem (resultados reais do DuckDuckGo)", rapido=False)
 def t_web(res):
     pos = REG_OW.stat().st_size if REG_OW.exists() else 0
-    txt, dur = perguntar("ia_local_auto.auto", [{"role": "user", "content": "Pesquisa na web: qual e a capital da Australia? Responde numa frase."}],
-                         timeout=300, extra={"features": {"web_search": True}})
+    # Sem o botao de pesquisa: basta pedir na mensagem
+    txt, dur = perguntar("ia_local_auto.auto", [{"role": "user", "content": "Procura na internet qual e a capital da Australia. Responde numa frase."}],
+                         timeout=300)
     final = resposta_final(txt)
     pesquisa = [l for l in registo_desde(pos) if "pesquisa web" in l or "ddgs" in l or "duckduckgo" in l]
     res["dados"].update({"resposta": final[:300], "segundos": round(dur, 1), "pesquisa": pesquisa})
