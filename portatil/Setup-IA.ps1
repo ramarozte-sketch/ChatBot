@@ -808,14 +808,26 @@ function Obter-Basalt {
     if (-not (Test-Path $uv)) { $uv = (Get-Command uv.exe -ErrorAction SilentlyContinue).Source }
     $uvCmd = if ($uv) { "`"$uv`"" } else { "`"$base`" -m uv" }
     Remove-Item -LiteralPath (Join-Path $raiz '.venv') -Recurse -Force -ErrorAction SilentlyContinue
-    cmd /c "cd /d `"$raiz`" && $uvCmd python install 3.12 >> `"$regB`" 2>&1 & cd /d `"$raiz`" && $uvCmd sync --python 3.12 >> `"$regB`" 2>&1"
+    # Python 3.12 normal (winget), em vez do que o uv descarrega: o uv cria ligacoes de pasta no AppData e o Windows 11 recusa-as
+    # quando o AppData passa por uma juncao ("os error 448: ponto de montagem nao fidedigno")
+    $py12 = $null
+    try { $py12 = (& py -3.12 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1).Trim() } catch { }
+    if (-not $py12 -or -not (Test-Path $py12)) {
+      Instalar-Winget 'Python.Python.3.12' 'Python 3.12 (para o Basalt)' | Out-Null
+      try { $py12 = (& py -3.12 -c "import sys; print(sys.executable)" 2>$null | Select-Object -First 1).Trim() } catch { }
+      if (-not $py12 -or -not (Test-Path $py12)) { $py12 = @(Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe') -ErrorAction SilentlyContinue)[0].FullName }
+    }
+    if (-not $py12 -or -not (Test-Path $py12)) { Aviso "Nao consegui instalar o Python 3.12 para o Basalt. Fica o llama.cpp."; return $false }
+    # Cache e Pythons do uv dentro da pasta do Basalt (fora do AppData) e sem downloads de Python
+    $uvAmb = "set UV_CACHE_DIR=$pasta\uv-cache&& set UV_PYTHON_INSTALL_DIR=$pasta\uv-python&& set UV_PYTHON_DOWNLOADS=never&& set UV_LINK_MODE=copy&&"
+    cmd /c "$uvAmb cd /d `"$raiz`" && $uvCmd sync --python `"$py12`" >> `"$regB`" 2>&1"
     if (-not (Test-Path (Join-Path $raiz '.venv\Scripts\python.exe'))) {
       Aviso "Nao consegui preparar o servidor do Basalt. Ultimas linhas de $regB :"
       Get-Content $regB -Tail 6 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
       Aviso "Fica o llama.cpp."
       return $false
     }
-    Ok "Servidor do Basalt preparado (Python 3.12 proprio)"
+    Ok "Servidor do Basalt preparado (Python 3.12)"
   }
   # 5) Verificacao do proprio Basalt (placa, driver, cuBLAS, Python)
   $docF = Join-Path $pasta 'doctor.txt'
