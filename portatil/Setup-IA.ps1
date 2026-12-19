@@ -492,6 +492,8 @@ if ($script:FwFeitoJunto) {
 # Aviso para a bandeja: enquanto este ficheiro existir (e este processo estiver vivo) nao religa os servicos parados
 $script:bloqueio = Join-Path $HOME 'IA-Local-instalacao.lock'
 try { Set-Content -Path $script:bloqueio -Value $PID -Encoding ASCII } catch { }
+# Instalar volta a ligar tudo: esquece o que foi desligado no Painel ("Desligar tudo")
+Remove-Item (Join-Path $HOME 'IA-Local-desligado.txt') -Force -ErrorAction SilentlyContinue
 # Fecha a bandeja (a versao em memoria ainda religava os servicos); volta a abrir no fim
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Bandeja-IA.ps1*' } | ForEach-Object { try { Stop-Process -Id $_.ProcessId -Force -ErrorAction Stop } catch { } }
 $parados = 0

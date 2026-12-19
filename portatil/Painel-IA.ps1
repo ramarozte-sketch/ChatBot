@@ -360,17 +360,79 @@ foreach ($k in $servicos.Keys) {
   if ((Test-Path $cl) -and -not (A-Escutar 8081)) { Start-Process 'cmd.exe' -ArgumentList '/c', "`"$cl`"" -WindowStyle Minimized }
   Mensagem 'A ligar tudo… o chat demora 1-2 minutos.'; Atualizar
 })
+# Desligar tudo: mata as arvores de processos a partir das janelas dos servicos (cmd) e pelos nomes dos programas, depois o
+# que ainda estiver a escutar nas portas; se o Windows recusar (processos de administrador), repete como administrador.
+# Escreve tudo em IA-Local-registos\desligar.log.
+$script:portasIA = [ordered]@{ 'Chat' = 8080; 'Imagens' = 8188; 'Conectores' = 8765; 'Modelos de texto' = 11434; 'Qwen4 rapido' = 8081 }
+function LogD($t) { try { New-Item -ItemType Directory -Force $regDir | Out-Null; Add-Content (Join-Path $regDir 'desligar.log') ('[' + (Get-Date -Format s) + '] ' + $t) } catch { } }
+function Matar($id, $porque) {
+  $o = (& taskkill /F /T /PID $id 2>&1 | Out-String).Trim()
+  if ($LASTEXITCODE -ne 0) { try { Stop-Process -Id $id -Force -ErrorAction Stop; $o += ' | Stop-Process ok' } catch { $o += " | Stop-Process: $($_.Exception.Message)" } }
+  LogD "  $porque PID $id -> $o"
+}
+function Processos-IA {
+  # Janelas dos servicos (Iniciar-*.cmd, incluindo as de reserva do Qwen4) e os programas que eles arrancam
+  $todos = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+  $janelas = $todos | Where-Object { $_.Name -eq 'cmd.exe' -and $_.CommandLine -match 'Iniciar-(openwebui|comfyui|conectores|qwen4)[^\\]*\.cmd' }
+  $progs = $todos | Where-Object {
+    $_.Name -in @('llama-server.exe', 'basalt.exe', 'ollama.exe', 'ollama app.exe') -or
+    ($_.Name -match '^(python|pythonw|uv|open-webui)\.exe$' -and $_.CommandLine -match 'open[-_]webui|ComfyUI|conectores\\server\.py|serve\.server|basalt|llama') }
+  return @($janelas) + @($progs)
+}
+function Portas-Ocupadas { @($script:portasIA.Keys | Where-Object { A-Escutar $script:portasIA[$_] }) }
+function Desligar-Tudo {
+  LogD '===== Desligar tudo ====='
+  foreach ($k in @('openwebui', 'comfyui', 'conectores', 'ollama', 'qwen4-llamacpp')) { Marcar-Desligado $k }
+  if (Test-Path $ts) { try { $p = Start-Process $ts -ArgumentList 'funnel', 'reset' -WindowStyle Hidden -PassThru; [void]$p.WaitForExit(8000) } catch { } }
+  # 1) primeiro a Ollama app (senao volta a arrancar o ollama serve), depois as janelas (arvore inteira) e os programas
+  Get-Process -Name 'ollama app' -ErrorAction SilentlyContinue | ForEach-Object { Matar $_.Id 'ollama app' }
+  foreach ($p in (Processos-IA)) { if (Get-Process -Id $p.ProcessId -ErrorAction SilentlyContinue) { Matar $p.ProcessId $p.Name } }
+  # 2) o que ainda escuta nas portas (por exemplo arrancado de outra forma)
+  for ($volta = 0; $volta -lt 2; $volta++) {
+    foreach ($n in (Portas-Ocupadas)) {
+      foreach ($id in @(Get-NetTCPConnection -LocalPort $script:portasIA[$n] -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique)) {
+        if ($id -gt 4) { Matar $id "porta $($script:portasIA[$n]) ($n)" }
+      }
+    }
+    for ($i = 0; $i -lt 15 -and (Portas-Ocupadas); $i++) { Start-Sleep -Milliseconds 200 }
+  }
+  $ainda = @(Portas-Ocupadas)
+  # 3) o Windows recusou (processos arrancados como administrador): repete como administrador, com um so pedido
+  if ($ainda) {
+    LogD ("Ainda a correr: " + ($ainda -join ', ') + ' -> a repetir como administrador')
+    $ids = @()
+    foreach ($n in $ainda) { $ids += @(Get-NetTCPConnection -LocalPort $script:portasIA[$n] -State Listen -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique) }
+    $ids += @(Processos-IA | Select-Object -ExpandProperty ProcessId)
+    $ids = @($ids | Where-Object { $_ -gt 4 } | Select-Object -Unique)
+    if ($ids) {
+      $cmdAdm = ($ids | ForEach-Object { "taskkill /F /T /PID $_ 2>`$null | Out-Null" }) -join '; '
+      $cmdAdm += "; taskkill /F /T /IM llama-server.exe 2>`$null | Out-Null; taskkill /F /T /IM basalt.exe 2>`$null | Out-Null; taskkill /F /T /IM ollama.exe 2>`$null | Out-Null"
+      try {
+        $pa = Start-Process powershell -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $cmdAdm
+        [void]$pa.WaitForExit(20000)
+      } catch { LogD "Administrador recusado: $($_.Exception.Message)" }
+      for ($i = 0; $i -lt 25 -and (Portas-Ocupadas); $i++) { Start-Sleep -Milliseconds 200 }
+      $ainda = @(Portas-Ocupadas)
+    }
+  }
+  foreach ($n in $ainda) {
+    $id = Get-NetTCPConnection -LocalPort $script:portasIA[$n] -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty OwningProcess
+    $pr = Get-CimInstance Win32_Process -Filter "ProcessId=$id" -ErrorAction SilentlyContinue
+    LogD "FALHOU $n (porta $($script:portasIA[$n])): PID $id $($pr.Name) $($pr.CommandLine)"
+  }
+  if (-not $ainda) { LogD 'Tudo desligado.' }
+  $arranque.Clear()
+  return $ainda
+}
+
 (E 'desligarTudo').Add_Click({
-  $r = [Windows.MessageBox]::Show('Desligar o chat, as imagens, os conectores e o acesso de fora?', 'IA Local', 'YesNo', 'Question')
+  $r = [Windows.MessageBox]::Show('Desligar o chat, as imagens, os conectores, os modelos e o acesso de fora?', 'IA Local', 'YesNo', 'Question')
   if ($r -eq 'Yes') {
-    # Marca TUDO como desligado primeiro (a bandeja e a tarefa de arranque nao voltam a ligar nada, incluindo o Qwen4 rapido)
-    foreach ($k in @('openwebui', 'comfyui', 'conectores', 'ollama', 'qwen4-llamacpp')) { Marcar-Desligado $k }
-    foreach ($k in @('funnel', 'openwebui', 'comfyui', 'conectores', 'ollama')) { Desligar $k }
-    Parar-Porta 8081 | Out-Null; Parar-Janela 'qwen4-llamacpp'
-    $ainda = @(@{ n = 'Chat'; p = 8080 }, @{ n = 'Imagens'; p = 8188 }, @{ n = 'Conectores'; p = 8765 }, @{ n = 'Modelos de texto'; p = 11434 }, @{ n = 'Qwen4 rapido'; p = 8081 }) |
-      Where-Object { A-Escutar $_.p } | ForEach-Object { $_.n }
-    if ($ainda) { Mensagem ("Nao consegui desligar: " + ($ainda -join ', ') + ". Fecha o Painel e tenta de novo como administrador.") }
-    else { Mensagem 'Tudo desligado.' }
+    Mensagem 'A desligar tudo…'
+    [System.Windows.Forms.Application]::DoEvents()
+    $ainda = @(Desligar-Tudo)
+    if ($ainda) { Mensagem ("Nao consegui desligar: " + ($ainda -join ', ') + ". Os detalhes estao em IA-Local-registos\desligar.log (envia-o ao Claude).") }
+    else { Mensagem 'Tudo desligado. Nada volta a ligar sozinho ate carregares em Ligar.' }
     Atualizar
   }
 })

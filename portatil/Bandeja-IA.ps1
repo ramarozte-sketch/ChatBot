@@ -266,8 +266,9 @@ try {
   }
 } catch { }
 
-# Arranque: liga o que estiver parado (sem duplicar)
-foreach ($k in $servicos.Keys) { Ligar $k }
+# Arranque: liga o que estiver parado (sem duplicar), menos o que foi desligado no Painel ("Desligar tudo" fica desligado
+# ate carregares em Ligar, mesmo depois de reiniciar o PC)
+foreach ($k in $servicos.Keys) { if ((Lista-Desligados) -notcontains $k) { Ligar $k } }
 
 # Ligado a corrente nao adormece (escolha do instalador): o Legion Space / Vantage mudam o plano de energia e voltavam a pôr a suspensao.
 # A cada 5 minutos repoe-se no plano ativo; tambem a rede ligada durante o sono, para o telemovel conseguir acordar o portatil.
