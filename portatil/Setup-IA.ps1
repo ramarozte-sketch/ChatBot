@@ -795,19 +795,36 @@ function Obter-Basalt {
     } catch { }
   }
   if (-not (Test-Path (Join-Path $binB 'cublasLt64_13.dll'))) { Aviso "Falta o cuBLAS 13 para o Basalt (ver $regB). Fica o llama.cpp."; return $false }
-  # 3) Ambiente Python do servidor do Basalt (uv sync na pasta do motor)
-  if (-not (Test-Path (Join-Path $raiz '.venv'))) {
-    Write-Host "  A preparar o servidor do Basalt (Python, 1-3 minutos)..."
-    & $base -m pip install -q --upgrade uv 2>&1 | Out-File -Append $regB
-    Push-Location $raiz
-    try { & $base -m uv sync 2>&1 | Out-File -Append $regB } finally { Pop-Location }
-    if (-not (Test-Path (Join-Path $raiz '.venv'))) { Aviso "Nao consegui preparar o servidor do Basalt (ver $regB). Fica o llama.cpp."; return $false }
+  # 3) Runtime do Visual C++ (o Basalt 0.9 precisa dele)
+  if (-not (Test-Path (Join-Path $env:WINDIR 'System32\vcruntime140_1.dll')) -or -not (Test-Path (Join-Path $env:WINDIR 'System32\msvcp140.dll'))) {
+    Instalar-Winget 'Microsoft.VCRedist.2015+.x64' 'Visual C++ Redistributable' | Out-Null
   }
-  # 4) Verificacao do proprio Basalt (placa, driver, cuBLAS, Python)
-  $doc = (& $exe.FullName doctor 2>&1 | Out-String)
+  # 4) Ambiente Python do servidor do Basalt: o Basalt precisa de Python 3.12-3.14 (o da IA Local e o 3.11), por isso o uv
+  # instala um 3.12 so para ele, dentro da pasta do motor. Corre pelo cmd (o PowerShell 5 trata o progresso do uv como erro).
+  if (-not (Test-Path (Join-Path $raiz '.venv\Scripts\python.exe'))) {
+    Write-Host "  A preparar o servidor do Basalt (Python 3.12 so para ele, 1-3 minutos)..."
+    cmd /c "`"$base`" -m pip install --upgrade uv >> `"$regB`" 2>&1"
+    $uv = Join-Path (Split-Path $base) 'Scripts\uv.exe'
+    if (-not (Test-Path $uv)) { $uv = (Get-Command uv.exe -ErrorAction SilentlyContinue).Source }
+    $uvCmd = if ($uv) { "`"$uv`"" } else { "`"$base`" -m uv" }
+    Remove-Item -LiteralPath (Join-Path $raiz '.venv') -Recurse -Force -ErrorAction SilentlyContinue
+    cmd /c "cd /d `"$raiz`" && $uvCmd python install 3.12 >> `"$regB`" 2>&1 & cd /d `"$raiz`" && $uvCmd sync --python 3.12 >> `"$regB`" 2>&1"
+    if (-not (Test-Path (Join-Path $raiz '.venv\Scripts\python.exe'))) {
+      Aviso "Nao consegui preparar o servidor do Basalt. Ultimas linhas de $regB :"
+      Get-Content $regB -Tail 6 -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "    $_" -ForegroundColor DarkGray }
+      Aviso "Fica o llama.cpp."
+      return $false
+    }
+    Ok "Servidor do Basalt preparado (Python 3.12 proprio)"
+  }
+  # 5) Verificacao do proprio Basalt (placa, driver, cuBLAS, Python)
+  $docF = Join-Path $pasta 'doctor.txt'
+  cmd /c "cd /d `"$raiz`" && `"$($exe.FullName)`" doctor > `"$docF`" 2>&1"
+  $codDoc = $LASTEXITCODE
+  $doc = Get-Content $docF -Raw -ErrorAction SilentlyContinue
   $doc | Out-File -Append $regB
-  if ($LASTEXITCODE -ne 0) { Aviso ("O Basalt diz que falta algo nesta maquina: " + (($doc -split "`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' | ') + ". Fica o llama.cpp."); return $false }
-  # 5) Modelo: o pacote oficial NVFP4 do Qwen4-35B-A3B (mesma qualidade que o UD-IQ4_XS; ~39 GB)
+  if ($codDoc -ne 0) { Aviso ("O Basalt diz que falta algo nesta maquina: " + (($doc -split "`n" | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' | ') + ". Fica o llama.cpp."); return $false }
+  # 6) Modelo: o pacote oficial NVFP4 do Qwen4-35B-A3B (mesma qualidade que o UD-IQ4_XS; ~39 GB)
   $repo = 'jesdga/Qwen4-35B-A3B-Basalt'; $nomeF = 'Qwen4-35B-A3B-NVFP4.basalt'
   $destF = Join-Path $mod $nomeF
   $tam = 0
@@ -820,7 +837,7 @@ function Obter-Basalt {
     Write-Host "  A descarregar o Qwen4 para o Basalt (~39 GB; continua de onde parou se for interrompido)..."
     if (-not (Baixar-Ficheiro "https://huggingface.co/$repo/resolve/main/$nomeF" $destF 'Qwen4 para o Basalt (NVFP4)')) { Aviso "Download do modelo do Basalt incompleto: volta a correr o instalador para continuar. Fica o llama.cpp."; return $false }
   }
-  # 6) Configuracao: porta 8081, nome qwen4-q4 (o mesmo do llama.cpp), contexto 64k com a cache em 4 bits (cabe numa placa de 8 GB)
+  # 7) Configuracao: porta 8081, nome qwen4-q4 (o mesmo do llama.cpp), contexto 64k com a cache em 4 bits (cabe numa placa de 8 GB)
   $cfgB = Join-Path $pasta 'basalt_config.json'
   $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = 65536 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
   [IO.File]::WriteAllText($cfgB, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
