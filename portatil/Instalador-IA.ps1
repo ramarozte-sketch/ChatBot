@@ -122,7 +122,10 @@ try { $dados = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -R
     <!-- Barra lateral com os passos -->
     <Border Background="#1C1B19" BorderBrush="#2A2927" BorderThickness="0,0,1,0">
       <StackPanel Margin="26,30,20,20">
-        <TextBlock Text="IA Local" FontSize="28" FontFamily="Georgia"/>
+        <StackPanel Orientation="Horizontal">
+          <Image x:Name="logoOrbe" Width="36" Height="36" Margin="0,0,10,0" VerticalAlignment="Center"/>
+          <TextBlock FontSize="28" FontWeight="SemiBold" VerticalAlignment="Center"><Run Text="Chatbot "/><Run Text="IA" Foreground="#A78BFA"/></TextBlock>
+        </StackPanel>
         <TextBlock Text="Instalação" Style="{StaticResource Mut}" Margin="0,2,0,28"/>
         <StackPanel x:Name="passos"/>
       </StackPanel>
@@ -280,6 +283,16 @@ try { $dados = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -R
 $ErrorActionPreference = 'Stop'
 $win = [Windows.Markup.XamlReader]::Load((New-Object System.Xml.XmlNodeReader $xaml))
 function E($n) { $win.FindName($n) }
+# Logotipo Chatbot IA (Orbe) no cabecalho e no icone da janela
+try {
+  $orbeF = Join-Path $PSScriptRoot 'marca\chatbot-ia-orbe.png'
+  if (Test-Path $orbeF) {
+    $bi = New-Object System.Windows.Media.Imaging.BitmapImage
+    $bi.BeginInit(); $bi.UriSource = New-Object Uri($orbeF); $bi.CacheOption = 'OnLoad'; $bi.EndInit()
+    (E 'logoOrbe').Source = $bi
+    $win.Icon = $bi
+  }
+} catch { }
 $wa = [Windows.SystemParameters]::WorkArea
 $win.Width = [Math]::Min($win.Width, $wa.Width * 0.94); $win.Height = [Math]::Min($win.Height, $wa.Height * 0.94)
 $win.MinWidth = [Math]::Min($win.MinWidth, $win.Width); $win.MinHeight = [Math]::Min($win.MinHeight, $win.Height)

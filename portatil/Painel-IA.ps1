@@ -106,7 +106,10 @@ foreach ($k in $servicos.Keys) {
     <Grid Margin="0,0,0,16">
       <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
       <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
-        <TextBlock Text="IA Local" FontSize="30" FontFamily="Georgia" Foreground="{StaticResource Fg}"/>
+        <StackPanel Orientation="Horizontal">
+          <Image x:Name="logoOrbe" Width="40" Height="40" Margin="0,0,10,0" VerticalAlignment="Center"/>
+          <TextBlock FontSize="30" FontWeight="SemiBold" VerticalAlignment="Center" Foreground="{StaticResource Fg}"><Run Text="Chatbot "/><Run Text="IA" Foreground="#A78BFA"/></TextBlock>
+        </StackPanel>
         <TextBlock x:Name="resumo" Text="A verificar os serviços…" FontSize="14" Foreground="{StaticResource Mut}" Margin="18,0,0,4" VerticalAlignment="Bottom"/>
       </StackPanel>
       <Button x:Name="abrir" Grid.Column="1" Content="Abrir o chat  ↗" Style="{StaticResource Primary}" Padding="20,11" VerticalAlignment="Center"/>
@@ -199,6 +202,16 @@ $win.Height = [Math]::Min($win.Height, $wa.Height * 0.92)
 $win.MinWidth = [Math]::Min($win.MinWidth, $win.Width)
 $win.MinHeight = [Math]::Min($win.MinHeight, $win.Height)
 function E($n) { $win.FindName($n) }
+# Logotipo Chatbot IA (Orbe) no cabecalho e no icone da janela
+try {
+  $orbeF = Join-Path $PSScriptRoot 'marca\chatbot-ia-orbe.png'
+  if (Test-Path $orbeF) {
+    $bi = New-Object System.Windows.Media.Imaging.BitmapImage
+    $bi.BeginInit(); $bi.UriSource = New-Object Uri($orbeF); $bi.CacheOption = 'OnLoad'; $bi.EndInit()
+    (E 'logoOrbe').Source = $bi
+    $win.Icon = $bi
+  }
+} catch { }
 
 # QR de ligacao do telemovel: mostra a imagem guardada pelo instalador dentro do painel
 $script:qrPng = Join-Path (Join-Path ([Environment]::GetFolderPath('Desktop')) 'IA Local') 'Ligar telemovel.png'

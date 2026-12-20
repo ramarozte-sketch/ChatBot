@@ -23,6 +23,9 @@ WizardStyle=modern
 Uninstallable=yes
 UninstallDisplayName=IA Local
 SetupLogging=yes
+SetupIconFile=marca\chatbot-ia.ico
+WizardSmallImageFile=marca\assistente-pequeno.bmp
+UninstallDisplayIcon={app}\marca\chatbot-ia.ico
 
 [Languages]
 Name: "pt"; MessagesFile: "compiler:Languages\Portuguese.isl"
@@ -53,6 +56,8 @@ Source: "versao.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesnte
 Source: "Gerar-Video.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalador-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "conectores\server.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
+Source: "marca\chatbot-ia.ico"; DestDir: "{app}\marca"; Flags: ignoreversion
+Source: "marca\chatbot-ia-orbe.png"; DestDir: "{app}\marca"; Flags: ignoreversion
 
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Instalador-IA.ps1"""; Description: "Escolher as opções e instalar agora"; Flags: postinstall nowait runhidden skipifsilent

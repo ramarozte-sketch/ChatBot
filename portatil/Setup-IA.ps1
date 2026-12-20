@@ -1904,6 +1904,17 @@ try {
   Ok "Copia de seguranca semanal das conversas (domingo, em Documentos\IA-Local-copias)"
 } catch { Aviso "Nao consegui agendar a copia semanal." }
 
+# Logotipo Chatbot IA (Orbe): icone dos atalhos, do Painel e da janela do instalador
+$marcaDir = Join-Path $webDir 'marca'
+New-Item -ItemType Directory -Force $marcaDir | Out-Null
+foreach ($mf in 'chatbot-ia.ico', 'chatbot-ia-orbe.png') {
+  if (-not (Descarregar "$repoRaw/marca/$mf" (Join-Path $marcaDir "$mf.novo"))) {
+    Remove-Item (Join-Path $marcaDir "$mf.novo") -ErrorAction SilentlyContinue
+    $ml = Join-Path $aqui "marca\$mf"; if (Test-Path $ml) { Copy-Item $ml (Join-Path $marcaDir $mf) -Force }
+  } else { Move-Item (Join-Path $marcaDir "$mf.novo") (Join-Path $marcaDir $mf) -Force }
+}
+$icoIA = Join-Path $marcaDir 'chatbot-ia.ico'
+
 # Painel (janela com o estado dos servicos, ligar/desligar e abrir o chat)
 $painel = Join-Path $webDir 'Painel-IA.ps1'
 $painelLocal = Join-Path $aqui 'Painel-IA.ps1'
@@ -2710,6 +2721,19 @@ try {
   $dg.Save()
   Ok "Atalho 'Diagnostico IA Local' (cria um zip com os registos para enviares)"
 } catch { }
+# Todos os atalhos da IA Local com o logotipo Chatbot IA
+if (Test-Path $icoIA) {
+  try {
+    $wsI = New-Object -ComObject WScript.Shell
+    $sitios = @([Environment]::GetFolderPath('Desktop'), $pastaAtalhos, [Environment]::GetFolderPath('Startup')) | Where-Object { $_ -and (Test-Path $_) } | Select-Object -Unique
+    foreach ($d in $sitios) {
+      foreach ($lf in @(Get-ChildItem $d -Filter '*.lnk' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match 'IA Local|Configurar conectores|Mostrar dados' })) {
+        $l = $wsI.CreateShortcut($lf.FullName); $l.IconLocation = "$icoIA,0"; $l.Save()
+      }
+    }
+    Ok "Atalhos com o logotipo Chatbot IA"
+  } catch { }
+}
 
 $problemas = 0
 function Testar($nome, $url) {

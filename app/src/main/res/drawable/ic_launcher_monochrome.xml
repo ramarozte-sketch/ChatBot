@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Icone monocromatico (temas do Android): contorno do Orbe e a faisca -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.45" android:pathData="M25.48,46.56 a19.22,19.22 0 1,0 38.44,0 a19.22,19.22 0 1,0 -38.44,0 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.45" android:pathData="M44.08,46.56 a19.22,19.22 0 1,0 38.44,0 a19.22,19.22 0 1,0 -38.44,0 Z" />
+    <path android:fillColor="#FFFFFF" android:fillAlpha="0.45" android:pathData="M34.78,62.06 a19.22,19.22 0 1,0 38.44,0 a19.22,19.22 0 1,0 -38.44,0 Z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M54.00,39.74 C56.05,48.73 57.41,50.09 66.40,52.14 C57.41,54.19 56.05,55.55 54.00,64.54 C51.95,55.55 50.59,54.19 41.60,52.14 C50.59,50.09 51.95,48.73 54.00,39.74 Z" />
+</vector>

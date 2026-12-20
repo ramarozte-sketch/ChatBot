@@ -7,4 +7,5 @@
     </style>
     <color name="fundo">#F5F4EF</color>
     <color name="destaque">#D97757</color>
+    <color name="fundo_icone">#FFFFFF</color>
 </resources>
