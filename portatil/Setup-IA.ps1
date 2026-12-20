@@ -2286,6 +2286,7 @@ if (-not $owOk) {
             if ($kNova -match '^sk-[A-Za-z0-9_-]{16,}$') {
               Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kNova" } -TimeoutSec 15 | Out-Null
               $tokenOw = $kNova
+              $apiKey = $kNova
               Add-Type -AssemblyName System.Security
               $cifra = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($kNova), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
               [IO.File]::WriteAllText((Join-Path $webDir 'chave-api.dat'), [Convert]::ToBase64String($cifra))
@@ -2839,6 +2840,13 @@ if ($querFunnel -and $tsIp) {
 Titulo "Codigo QR para o telemovel"
 $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.NetAdapter.Status -eq 'Up' -and $_.InterfaceAlias -notmatch 'Tailscale' } |
        Select-Object -First 1).IPv4Address.IPAddress
+# A chave que vai no QR e no emparelhamento por codigo tem de ser a que o chat aceita agora. Se a configuracao do chat
+# nao chegou a gerar uma chave nova (ex.: verificacao em dois passos), usa a guardada (chave-api.txt / chave-api.dat) que funcione.
+if (-not $apiKey) {
+  foreach ($g in @(Ler-ChavesGuardadas)) {
+    try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $apiKey = $g; Ok "Chave API guardada confirmada para o QR e o telemovel"; break } catch { }
+  }
+}
 $qr = [ordered]@{ t = 'chatlocal'; v = 1; url = "http://$($ip):8080"; key = $apiKey; model = $modeloPrincipal }
 if ($publico) { $qr.remote = $publico } elseif ($tsIp) { $qr.remote = "http://$($tsIp):8080" }
 if ($tsIp) { $qr.tsip = $tsIp }
