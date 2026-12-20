@@ -1586,7 +1586,8 @@ echo ===== %date% %time% $nome parou (codigo %errorlevel%) =====>> "%LOG%"
 $ambWeb = @"
 set OLLAMA_BASE_URL=http://127.0.0.1:11434
 set WEBUI_AUTH=True
-set ENABLE_SIGNUP=True
+rem Sem registo de contas novas (o chat esta aberto a internet pelo Funnel); a primeira conta, a tua, e sempre permitida
+set ENABLE_SIGNUP=False
 set ENABLE_API_KEY=True
 set WEBUI_NAME=Chatbot IA
 set ENABLE_API_KEYS=True
@@ -1605,7 +1606,7 @@ set AIOHTTP_CLIENT_TIMEOUT=3600
 rem Tarefas automaticas desligadas (cada uma gastava 1-2 s no modelo grande); o titulo mantem-se
 set ENABLE_TAGS_GENERATION=False
 set ENABLE_AUTOCOMPLETE_GENERATION=False
-set ENABLE_FOLLOW_UP_GENERATION=False
+set ENABLE_FOLLOW_UP_GENERATION=True
 set ENABLE_SEARCH_QUERY_GENERATION=False
 set ENABLE_RETRIEVAL_QUERY_GENERATION=False
 set AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=15
@@ -2264,8 +2265,46 @@ if (-not $owOk) {
       }
     }
 
-    # Tarefas automaticas (etiquetas, autocompletar, sugestoes de seguimento, pesquisas): cada uma gastava 1-2 s e VRAM no modelo grande
+    # Registo de contas novas fechado: o chat esta aberto a internet pelo Tailscale Funnel e, com o registo aberto,
+    # qualquer pessoa podia criar uma conta (ficava pendente, mas enchia a lista). A tua conta ja existe nesta fase.
     try {
+      $ac = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Headers $h
+      if ($ac.ENABLE_SIGNUP -ne $false -or $ac.DEFAULT_USER_ROLE -ne 'pending') {
+        $ac.ENABLE_SIGNUP = $false
+        # Campos obrigatorios que o Open WebUI pode nao devolver se nunca foram mudados: so se acrescentam os que faltam
+        $padrao = [ordered]@{ SHOW_ADMIN_DETAILS = $true; WEBUI_URL = ''; ENABLE_API_KEYS = $true; ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS = $false
+          API_KEYS_ALLOWED_ENDPOINTS = ''; DEFAULT_USER_ROLE = 'pending'; DEFAULT_GROUP_ID = ''; JWT_EXPIRES_IN = '4w'; ENABLE_COMMUNITY_SHARING = $false
+          ENABLE_MESSAGE_RATING = $true; ENABLE_FOLDERS = $true; ENABLE_AUTOMATIONS = $false; ENABLE_CHANNELS = $false; ENABLE_CALENDAR = $false
+          ENABLE_MEMORIES = $true; ENABLE_MEMORY_SYSTEM_CONTEXT = $true; ENABLE_NOTES = $true; ENABLE_USER_WEBHOOKS = $false; ENABLE_USER_STATUS = $true }
+        foreach ($pk in $padrao.Keys) { if ($ac.PSObject.Properties.Name -notcontains $pk) { $ac | Add-Member -NotePropertyName $pk -NotePropertyValue $padrao[$pk] } }
+        if ($ac.PSObject.Properties.Name -contains 'DEFAULT_USER_ROLE') { $ac.DEFAULT_USER_ROLE = 'pending' }
+        $corpoA = $ac | ConvertTo-Json -Depth 8
+        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoA)) | Out-Null
+      }
+      Ok "Chat fechado a contas novas (so entra a tua conta; tambem pelo endereco publico)"
+    } catch { Aviso "Nao consegui fechar o registo de contas novas: $($_.Exception.Message)" }
+
+    # Tarefas automaticas: etiquetas, autocompletar e pesquisas desligadas (gastavam tempo no modelo grande). As perguntas de
+    # acompanhamento ficam ligadas, mas geradas pelo Qwen4 sem raciocinio (1-2 s) em vez de pensarem a cada resposta.
+    $modTarefas = if ($script:LlamaCfg) { 'qwen4-q4' } else { $null }
+    $feitoSM = $false
+    try {
+      $sm = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/system_model/config' -Headers $h
+      foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
+        if ($sm.PSObject.Properties.Name -contains $k) { $sm.$k = $false }
+      }
+      if ($sm.PSObject.Properties.Name -contains 'ENABLE_FOLLOW_UP_GENERATION') { $sm.ENABLE_FOLLOW_UP_GENERATION = $true }
+      if ($modTarefas) {
+        foreach ($k in 'SYSTEM_MODEL', 'SYSTEM_MODEL_EXTERNAL', 'FOLLOW_UP_GENERATION_MODEL') { if ($sm.PSObject.Properties.Name -contains $k) { $sm.$k = $modTarefas } }
+        $pr = @{ reasoning_effort = 'none'; custom_params = @{ chat_template_kwargs = @{ enable_thinking = $false } } }
+        if ($sm.PSObject.Properties.Name -contains 'SYSTEM_MODEL_PARAMS') { $sm.SYSTEM_MODEL_PARAMS = $pr } else { $sm | Add-Member -NotePropertyName SYSTEM_MODEL_PARAMS -NotePropertyValue $pr }
+      }
+      $corpoS = $sm | ConvertTo-Json -Depth 8
+      Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/system_model/config/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoS)) | Out-Null
+      $feitoSM = $true
+      Ok ("Perguntas de acompanhamento ligadas" + $(if ($modTarefas) { " (geradas pelo Qwen4 sem raciocinio: aparecem em 1-2 s)" } else { "" }) + "; etiquetas e autocompletar desligados")
+    } catch { }
+    if (-not $feitoSM) { try {
       $tc = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/tasks/config' -Headers $h
       foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_FOLLOW_UP_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
         if ($tc.PSObject.Properties.Name -contains $k) { $tc.$k = $false }
@@ -2280,7 +2319,7 @@ if (-not $owOk) {
       }
       if (-not $feitoT) { throw 'sem endpoint' }
       Ok "Tarefas automaticas do chat desligadas (etiquetas, sugestoes, autocompletar); o titulo mantem-se"
-    } catch { Aviso "Nao consegui desligar as tarefas automaticas pela API (ficam desligadas pelas variaveis de ambiente se nunca as alteraste no Open WebUI)." }
+    } catch { Aviso "Nao consegui configurar as tarefas automaticas pela API (ficam como estao no Open WebUI)." } }
 
     # Anexos (PDF, Word, fotos): o Open WebUI processa-os com um modelo de embeddings. O predefinido descarrega-se da internet e
     # pode ficar preso ("a carregar" sem fim); usa o nomic-embed-text que ja esta no Ollama.

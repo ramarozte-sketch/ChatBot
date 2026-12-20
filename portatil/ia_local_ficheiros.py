@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 5.4
+version: 5.5
 """
 import asyncio
 import json
@@ -252,7 +252,7 @@ def _quer_web(texto: str) -> bool:
 
 def _sem_web(t: str) -> str:
     """O pedido do utilizador sem os resultados da pesquisa web juntados pelo filtro."""
-    return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora)", t, maxsplit=1)[0]
+    return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto )", t, maxsplit=1)[0]
 
 
 def _ddg(consulta: str, n: int = 6) -> list:
@@ -842,6 +842,7 @@ class Filter:
         linhas_minimas: int = 15
         ferramenta_id: str = "server:mcp:conectores_rui"
         pesquisa_quando_pedida: bool = True   # pesquisa na web sem o botao quando o pedido o diz ou e sobre algo atual
+        contexto_projetos: bool = True        # junta o codigo da app de que falas (Cockpit, SolarCharge, Kiko...)
 
     def __init__(self):
         self.valves = self.Valves()
@@ -1139,6 +1140,10 @@ class Filter:
             await self._pesquisa_web(body, __event_emitter__)
         except Exception as e:
             _log(f"pesquisa web falhou: {type(e).__name__}: {e}")
+        try:
+            await self._contexto_projetos(body, __event_emitter__)
+        except Exception as e:
+            _log(f"contexto dos projetos falhou: {type(e).__name__}: {e}")
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
         # llama.cpp (qwen4-gsq): o servidor ja limita o raciocinio a 512 tokens; aqui so se pede para pensar de forma curta.
         # Ollama: nao ha limite possivel, por isso o raciocinio fica desligado (respostas diretas).
@@ -1433,6 +1438,37 @@ class Filter:
             urllib.request.urlopen(req, timeout=5).read()
         except Exception:
             pass
+
+    async def _contexto_projetos(self, body: dict, emissor=None) -> None:
+        """Se a mensagem fala de uma das apps do Rui (Cockpit, SolarCharge, Kiko...), junta os excertos de codigo mais
+        relacionados (indice dos repositorios do GitHub no portatil), para o modelo responder sem colares nada."""
+        if not self.valves.contexto_projetos:
+            return
+        msgs = body.get("messages") or []
+        if not msgs or msgs[-1].get("role") != "user":
+            return
+        pergunta = _sem_web(_texto(msgs[-1]))
+        tok = _token()
+        if not tok or not pergunta.strip() or len(pergunta) > 3000:
+            return
+        async with httpx.AsyncClient(timeout=40) as c:
+            r = await c.get(f"{CONECTORES}/estado/projetos-contexto", params={"q": pergunta[:2000]}, headers={"Authorization": f"Bearer {tok}"})
+        if r.status_code != 200:
+            return
+        info = r.json()
+        projetos, excertos = info.get("projetos") or [], (info.get("excertos") or "").strip()
+        if not projetos or not excertos or excertos.startswith("Nao ha ficheiros"):
+            return
+        _log(f"contexto dos projetos: {', '.join(projetos)} ({len(excertos)} caracteres)")
+        if emissor:
+            await emissor({"type": "status", "data": {"description": f"Codigo do projeto {', '.join(projetos)} consultado", "done": True}})
+        ctx = (f"[Codigo do projeto {', '.join(projetos)} (excertos mais relacionados com o pedido, tirados dos ficheiros do portatil). "
+               "Usa-os para responder; diz em que ficheiro esta cada coisa. Se precisares de outro ficheiro, diz qual.]\n\n" + excertos)
+        m = msgs[-1]
+        if isinstance(m.get("content"), list):
+            m["content"] = list(m["content"]) + [{"type": "text", "text": "\n\n" + ctx}]
+        else:
+            m["content"] = f"{m.get('content') or ''}\n\n{ctx}"
 
     async def _pesquisa_web(self, body: dict, emissor=None) -> None:
         """Pesquisa na web feita aqui (DuckDuckGo, sem chave): o Open WebUI 0.14 so pesquisa sozinho com chamadas de

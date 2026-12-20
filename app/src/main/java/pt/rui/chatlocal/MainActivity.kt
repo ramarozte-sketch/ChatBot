@@ -55,7 +55,7 @@ class MainActivity : FragmentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        handleIntent(intent)?.let { text -> vm.toast("Texto recebido: cola-o na caixa de mensagem") ; copyToClipboard(text) }
+        handleIntent(intent)?.let { text -> vm.setDraft(text) }
     }
 
     override fun onStart() {
@@ -86,11 +86,26 @@ class MainActivity : FragmentActivity() {
             }
             Intent.ACTION_SEND -> {
                 val uri = IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java)
+                var pedido: String? = null
                 if (uri != null) {
                     val type = i.type ?: contentResolver.getType(uri).orEmpty()
-                    if (type.startsWith("image/")) vm.addImage(uri) else vm.addTextFile(uri)
+                    if (type.startsWith("image/")) {
+                        vm.addImage(uri)
+                        pedido = "O que vês nesta imagem?"
+                    } else vm.addTextFile(uri)
                 }
-                return i.getStringExtra(Intent.EXTRA_TEXT)
+                return vm.receiveShared(i.getStringExtra(Intent.EXTRA_TEXT)) ?: pedido
+            }
+            // Varias fotos ou ficheiros de uma vez (ex.: galeria)
+            Intent.ACTION_SEND_MULTIPLE -> {
+                val uris = IntentCompat.getParcelableArrayListExtra(i, Intent.EXTRA_STREAM, Uri::class.java).orEmpty()
+                var imagens = 0
+                uris.take(8).forEach { uri ->
+                    val type = contentResolver.getType(uri) ?: i.type.orEmpty()
+                    if (type.startsWith("image/")) { vm.addImage(uri); imagens++ } else vm.addTextFile(uri)
+                }
+                return vm.receiveShared(i.getStringExtra(Intent.EXTRA_TEXT))
+                    ?: if (imagens > 1) "Compara estas imagens." else null
             }
         }
         return null

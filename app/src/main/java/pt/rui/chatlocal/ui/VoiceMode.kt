@@ -48,6 +48,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -58,6 +59,12 @@ import androidx.compose.ui.window.DialogProperties
 @Composable
 fun VoiceOverlay(vm: ChatViewModel, st: UiState) {
     val ctx = LocalContext.current
+    // Maos-livres (ex.: no carro): o ecra nao se apaga enquanto o modo de voz esta aberto
+    val view = LocalView.current
+    DisposableEffect(Unit) {
+        view.keepScreenOn = true
+        onDispose { view.keepScreenOn = false }
+    }
     val recognizer = remember {
         if (SpeechRecognizer.isRecognitionAvailable(ctx)) SpeechRecognizer.createSpeechRecognizer(ctx) else null
     }
@@ -108,6 +115,10 @@ fun VoiceOverlay(vm: ChatViewModel, st: UiState) {
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                     putExtra(RecognizerIntent.EXTRA_LANGUAGE, "pt-PT")
                     putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
+                    // Deixa fazer pausas a meio da frase sem cortar (por defeito parava ao fim de ~1 s de silencio)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, 1800L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, 1500L)
+                    putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 1500L)
                 }
                 recognizer.startListening(intent)
             }

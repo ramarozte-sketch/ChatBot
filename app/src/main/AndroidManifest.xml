@@ -53,6 +53,13 @@
                 <data android:mimeType="image/*" />
                 <data android:mimeType="application/json" />
             </intent-filter>
+            <!-- Varias fotos ou ficheiros de texto de uma vez -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND_MULTIPLE" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/*" />
+                <data android:mimeType="text/*" />
+            </intent-filter>
             <!-- Assistente do telemovel (tecla lateral) -->
             <intent-filter>
                 <action android:name="android.intent.action.ASSIST" />

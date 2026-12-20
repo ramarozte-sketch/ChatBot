@@ -137,6 +137,10 @@ private fun ChatScreen(
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val snack = remember { SnackbarHostState() }
     var input by rememberSaveable { mutableStateOf(sharedText.orEmpty()) }
+    val draft by vm.draft.collectAsState()
+    LaunchedEffect(draft) {
+        draft?.let { d -> input = if (input.isBlank()) d else input + "\n\n" + d; vm.clearDraft() }
+    }
 
     var filesDialog by remember { mutableStateOf(false) }
     if (filesDialog) st.current?.let { FilesDialog(vm, it.id) { filesDialog = false } }

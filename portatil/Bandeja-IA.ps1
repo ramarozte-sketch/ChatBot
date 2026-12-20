@@ -322,9 +322,39 @@ function Manter-Energia {
   } catch { }
 }
 
+# Voltar ao Basalt: se o Qwen4 ficou no llama.cpp de reserva (a placa estava cheia quando o Basalt tentou arrancar),
+# a cada 5 minutos ve se esta tudo parado (sem resposta a ser escrita, sem imagem na fila) e volta a por o Basalt.
+# Se o Basalt voltar a cair para a reserva, espera cada vez mais tempo (ate 2 horas) antes de tentar outra vez.
+$script:basaltProx = (Get-Date).AddMinutes(5)
+$script:basaltEspera = 5
+function Voltar-Basalt {
+  if ((Get-Date) -lt $script:basaltProx) { return }
+  $script:basaltProx = (Get-Date).AddMinutes($script:basaltEspera)
+  $psB = Join-Path $webDir 'Iniciar-Basalt.ps1'
+  if (-not (Test-Path $psB)) { return }
+  if ($script:atualizando -or (Instalacao-EmCurso) -or (LlamaPausado) -or ((Lista-Desligados) -contains 'qwen4-llamacpp')) { return }
+  $c = Get-NetTCPConnection -LocalPort 8081 -State Listen -ErrorAction SilentlyContinue | Select-Object -First 1
+  if (-not $c) { return }
+  $p = Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue
+  if (-not $p) { return }
+  if ($p.ProcessName -ne 'llama-server') { $script:basaltEspera = 5; return }   # ja e o Basalt
+  try { $sl = Invoke-RestMethod 'http://127.0.0.1:8081/slots' -TimeoutSec 3; if (@($sl | Where-Object { $_.is_processing }).Count) { return } } catch { }
+  $lg = Join-Path $regDir 'qwen4-llamacpp.log'
+  if ((Test-Path $lg) -and ((Get-Date) - (Get-Item $lg).LastWriteTime).TotalMinutes -lt 3) { return }   # usado ha pouco
+  try { $q = Invoke-RestMethod 'http://127.0.0.1:8188/queue' -TimeoutSec 3; if (@($q.queue_running).Count -or @($q.queue_pending).Count) { return } } catch { }
+  Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -match 'Iniciar-qwen4-llamacpp-llama\.cmd' } |
+    ForEach-Object { & taskkill /F /T /PID $_.ProcessId 2>$null | Out-Null }
+  Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+  for ($i = 0; $i -lt 20 -and (Escuta 8081); $i++) { Start-Sleep -Milliseconds 500 }
+  $icones['qwen4-llamacpp'].visto = $false
+  Ligar 'qwen4-llamacpp'
+  $script:basaltEspera = [Math]::Min($script:basaltEspera * 2, 120)
+  Aviso-Bandeja 'Qwen4: a voltar ao motor Basalt (2-3x mais rapido). Demora cerca de 1 minuto.'
+}
+
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 4000
-$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia; Vigiar-Conectores })
+$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia; Vigiar-Conectores; if ($icones.Contains('qwen4-llamacpp')) { try { Voltar-Basalt } catch { } } })
 $timer.Start()
 Actualizar
 Start-Sleep -Milliseconds 800

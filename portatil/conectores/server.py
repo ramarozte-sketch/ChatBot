@@ -1811,12 +1811,33 @@ def _ler_llama_log() -> None:
         return
     tam = f.stat().st_size
     pos = _MET["llama_pos"]
-    if pos is None or pos > tam:
-        pos = max(0, tam - 60_000) if pos is None else 0
+    estado = Path.home() / "IA-Local-registos" / "monitor-posicao.txt"
+    so_detetar = False
+    if pos is None:
+        # Ao (re)arrancar os conectores continua onde ficou (antes relia o fim do registo e repetia pedidos antigos)
+        try:
+            guardada = int(estado.read_text().strip())
+        except Exception:
+            guardada = -1
+        if 0 <= guardada <= tam:
+            pos = guardada
+        else:
+            pos, so_detetar = max(0, tam - 60_000), True   # primeira vez: so para saber o motor e o contexto
+    elif pos > tam:
+        pos = 0   # o registo foi rodado (ficheiro novo)
     with f.open("rb") as fh:
         fh.seek(pos)
-        dados = fh.read().decode("utf-8", errors="replace")
-    _MET["llama_pos"] = tam
+        bruto = fh.read()
+    # So ate a ultima linha completa (uma linha a meio seria lida em parte e perdida)
+    corte = bruto.rfind(b"\n") + 1
+    if corte <= 0:
+        return
+    dados = bruto[:corte].decode("utf-8", errors="replace")
+    _MET["llama_pos"] = pos + corte
+    try:
+        estado.write_text(str(_MET["llama_pos"]))
+    except Exception:
+        pass
     for m in _RE_CTX.finditer(dados):
         v = m.group(1) or m.group(2)
         if v and int(v) > 0:
@@ -1825,6 +1846,8 @@ def _ler_llama_log() -> None:
         _MET["motor"] = "Basalt"
     elif "eval time" in dados:
         _MET["motor"] = "llama.cpp"
+    if so_detetar:
+        return
     # Basalt: uma linha "done" por pedido
     for m in _RE_BASALT.finditer(dados):
         tg = int(m.group("tg"))
@@ -2148,6 +2171,68 @@ def sincronizar_github(repositorio: str) -> str:
     finally:
         shutil.rmtree(tmpd, ignore_errors=True)
     return f"{nome} copiado para {destino}. " + indexar(destino.name)
+
+
+def projetos_contexto(pergunta: str) -> dict:
+    """Para o chat: se a mensagem fala de um dos projetos (pelo nome da pasta, ex. 'Cockpit', 'SolarCharge', 'Kiko'),
+    devolve os excertos de codigo mais relacionados, para o modelo responder sem teres de colar nada."""
+    def norm(s: str) -> str:
+        return _re.sub(r"[^a-z0-9]", "", s.lower())
+    genericas = {"app", "apps", "android", "web", "site", "main", "teste", "testes", "projeto", "projetos", "chat", "local", "ia"}
+    q = pergunta.lower()
+    qn = norm(pergunta)
+    palavras = set(_re.findall(r"[a-z0-9à-ú]{4,}", q))
+    nomes = []
+    for raiz in _roots():
+        if raiz.exists():
+            nomes += [p.name for p in raiz.iterdir() if p.is_dir() and p.name not in IGNORAR]
+    achados = []
+    for n in sorted(set(nomes), key=len, reverse=True):
+        nn = norm(n)
+        partes = [w for w in _re.split(r"[^a-z0-9]+", n.lower()) if len(w) >= 4 and w not in genericas]
+        if (len(nn) >= 4 and nn in qn) or any(w in palavras for w in partes):
+            achados.append(n)
+    if not achados:
+        return {"projetos": [], "excertos": ""}
+    partes_txt = []
+    for n in achados[:2]:
+        try:
+            partes_txt.append(procurar(pergunta, n, 5))
+        except Exception as e:
+            partes_txt.append(f"(nao consegui procurar em {n}: {e})")
+    return {"projetos": achados[:2], "excertos": "\n\n".join(partes_txt)[:14000]}
+
+
+def _sincronizar_projetos_diario() -> None:
+    """Uma vez por dia traz do GitHub as versoes novas dos repositorios que ja estao na pasta de projetos."""
+    marca = Path.home() / "IA-Local-registos" / "projetos-sincronizados.txt"
+    while True:
+        try:
+            ultimo = float(marca.read_text().strip()) if marca.exists() else 0.0
+            if time.time() - ultimo > 20 * 3600 and cfg().get("github_token"):
+                locais = {p.name.lower() for r in _roots() if r.exists() for p in r.iterdir() if p.is_dir()}
+                repos = _gh("GET", "/user/repos?per_page=100&affiliation=owner&sort=pushed").json()
+                for r in repos:
+                    if r.get("name", "").lower() not in locais or r.get("archived"):
+                        continue
+                    try:
+                        pasta = next(p for raiz in _roots() for p in raiz.iterdir() if p.name.lower() == r["name"].lower())
+                        empurrado = r.get("pushed_at") or ""
+                        feito = (pasta / ".ia-local-sincronizado").read_text().strip() if (pasta / ".ia-local-sincronizado").exists() else ""
+                        if empurrado and empurrado == feito:
+                            continue
+                        sincronizar_github(r["full_name"])
+                        (pasta / ".ia-local-sincronizado").write_text(empurrado)
+                    except Exception:
+                        pass
+                marca.parent.mkdir(parents=True, exist_ok=True)
+                marca.write_text(str(time.time()))
+        except Exception:
+            pass
+        time.sleep(3600)
+
+
+threading.Thread(target=_sincronizar_projetos_diario, daemon=True).start()
 
 
 @mcp.tool(title="Projetos: procurar no código", annotations=READ)
@@ -2559,6 +2644,10 @@ class ChaveDeAcesso:
             return
         if token and headers.get("authorization", "") != f"Bearer {token}" and chave_q != token:
             await self._resp(send, 401, b'{"error":"chave invalida"}')
+            return
+        if path.rstrip("/").endswith("/estado/projetos-contexto") and scope.get("method") == "GET":
+            info = await asyncio.to_thread(projetos_contexto, (query.get("q") or [""])[0][:2000])
+            await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
             return
         if path.rstrip("/").endswith("/estado/atualizacao") and scope.get("method") == "GET":
             info = await asyncio.to_thread(atualizacao_estado, (query.get("f") or [""])[0] == "1")

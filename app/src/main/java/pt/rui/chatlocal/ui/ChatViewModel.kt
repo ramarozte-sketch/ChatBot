@@ -161,6 +161,24 @@ class ChatViewModel(private val app: Application) {
     private val _ui = MutableStateFlow(UiState())
     val ui: StateFlow<UiState> = _ui.asStateFlow()
 
+    /** Texto partilhado por outra app com a Chat Local ja aberta: vai direto para a caixa de mensagem. */
+    private val _draft = MutableStateFlow<String?>(null)
+    val draft: StateFlow<String?> = _draft.asStateFlow()
+    fun setDraft(text: String?) { _draft.value = text }
+    fun clearDraft() { _draft.value = null }
+
+    /** Partilha de outra app: um link sozinho vira anexo (a pagina) com o pedido de resumo; o resto vai para a caixa. */
+    fun receiveShared(text: String?): String? {
+        val t = text?.trim().orEmpty()
+        if (t.isEmpty()) return null
+        val link = Regex("^https?://\\S+$").matchEntire(t)
+        if (link != null) {
+            addLink(t)
+            return "Resume esta página em português, com os pontos principais."
+        }
+        return t
+    }
+
     private var job: Job? = null
     private var call: Call? = null
     private var silentCount = 0
@@ -1091,11 +1109,22 @@ class ChatViewModel(private val app: Application) {
         if (_ui.value.voice != VoiceState.LISTENING) return
         if (text.isBlank()) {
             silentCount++
-            if (silentCount >= 2) _ui.update { it.copy(voice = VoiceState.PAUSED) }
+            if (silentCount >= 3) _ui.update { it.copy(voice = VoiceState.PAUSED) }
             else _ui.update { it.copy(listenTick = it.listenTick + 1) }
             return
         }
         silentCount = 0
+        // Comandos de voz (maos-livres): sair, repetir a ultima resposta
+        val cmd = text.lowercase().trim().trimEnd('.', '!', '?')
+        if (Regex("^(parar|para|sair|sai|termina|terminar|fecha|adeus|obrigado,? (é|e) tudo|obrigada,? (é|e) tudo|chega|acabou)$").matches(cmd)) {
+            say("Até já.") {}
+            _ui.update { it.copy(voice = VoiceState.OFF, voiceInfo = null) }
+            return
+        }
+        if (Regex("^(repete|repete isso|podes repetir|outra vez|o que disseste)$").matches(cmd)) {
+            val ultima = _ui.value.current?.messages?.lastOrNull { it.role == "assistant" }?.displayed()?.content.orEmpty()
+            if (ultima.isNotBlank()) { speakForVoice(ultima); return }
+        }
         if (send(text)) _ui.update { it.copy(voice = VoiceState.THINKING) }
         else _ui.update { it.copy(voice = VoiceState.PAUSED, voiceInfo = _ui.value.toast) }
     }
@@ -1787,6 +1816,8 @@ class ChatViewModel(private val app: Application) {
                 val s = _ui.value.settings
                 if (s.notifications && finalText.isNotBlank() && done != null) {
                     ChatLocalApp.notifyDone(app, done.title, speakable(finalText).take(300))
+                } else if (s.notifications && failed) {
+                    ChatLocalApp.notifyDone(app, "A resposta falhou", (err ?: "Erro desconhecido").take(200))
                 }
                 if (_ui.value.voice == VoiceState.THINKING) {
                     speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)
@@ -2158,10 +2189,11 @@ class ChatViewModel(private val app: Application) {
             } catch (e: Exception) {
                 _ui.update { it.copy(imageError = e.message ?: e.toString()) }
                 toast("Imagem: ${e.message ?: e}")
+                if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "A imagem não foi gerada", (e.message ?: e.toString()).take(200))
             } finally {
                 _ui.update { it.copy(imageBusy = false, imageStatus = null) }
                 GenerationService.stop(app)
-                if (ok && _ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "Imagem pronta", title)
+                if (ok && _ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "Imagem pronta", "Toca para a ver na Chat Local.")
             }
         }
     }
@@ -2187,11 +2219,13 @@ class ChatViewModel(private val app: Application) {
                 imageApi.free(comfy)
                 saveVideoToGallery(bytes)
                 toast("Vídeo guardado na galeria (Pictures/Chat Local)")
+                if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "Vídeo pronto", "Guardado na galeria (Pictures/Chat Local).")
             } catch (e: CancellationException) {
                 // cancelado
             } catch (e: Exception) {
                 _ui.update { it.copy(imageError = e.message ?: e.toString()) }
                 toast("Vídeo: ${e.message ?: e}")
+                if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "O vídeo não foi gerado", (e.message ?: e.toString()).take(200))
             } finally {
                 _ui.update { it.copy(imageBusy = false, imageStatus = null) }
                 GenerationService.stop(app)

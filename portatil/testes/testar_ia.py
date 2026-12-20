@@ -661,6 +661,97 @@ def t_web(res):
     assert feita, "A pesquisa na web nao devolveu resultados: " + (" | ".join(pesquisa)[:300] or "nenhuma pesquisa no registo")
 
 
+@teste("pesquisa_noticias", "Pesquisa na web de uma noticia de hoje (resultados reais e fontes citadas)", rapido=False)
+def t_noticias(res):
+    pos = REG_OW.stat().st_size if REG_OW.exists() else 0
+    txt, dur = perguntar("ia_local_auto.auto", [{"role": "user", "content": "Quais sao as noticias de hoje em Portugal? Resume as 3 principais."}], timeout=600)
+    final = resposta_final(txt)
+    pesquisa = [l for l in registo_desde(pos) if "pesquisa web" in l or "ddgs" in l or "duckduckgo" in l]
+    res["dados"].update({"resposta": final[:400], "segundos": round(dur, 1), "pesquisa": pesquisa})
+    assert any(re.search(r"-> [1-9]\d* resultados", l) for l in pesquisa), \
+        "A pergunta sobre noticias de hoje nao fez pesquisa (ou nao houve resultados): " + (" | ".join(pesquisa)[:300] or "nada no registo")
+    assert not re.search(r"n[aã]o tenho acesso|sem acesso [aà] internet", final, re.IGNORECASE), "Diz que nao tem internet: " + final[:150]
+    assert re.search(r"\[\d\]", final), "A resposta nao cita as fontes ([1], [2]...): " + final[:200]
+
+
+def _png_teste() -> bytes:
+    """Imagem 256x256 simples (quadrado vermelho em fundo branco), sem bibliotecas."""
+    import struct
+    import zlib
+    w = h = 256
+    linhas = bytearray()
+    for y in range(h):
+        linhas.append(0)
+        for x in range(w):
+            dentro = 64 <= x < 192 and 64 <= y < 192
+            linhas += bytes((220, 40, 40)) if dentro else bytes((255, 255, 255))
+    def bloco(tipo, dados):
+        return struct.pack(">I", len(dados)) + tipo + dados + struct.pack(">I", zlib.crc32(tipo + dados) & 0xFFFFFFFF)
+    return (b"\x89PNG\r\n\x1a\n" + bloco(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + bloco(b"IDAT", zlib.compress(bytes(linhas), 9)) + bloco(b"IEND", b""))
+
+
+@teste("editar_foto", "Editar uma foto anexada (Qwen-Image-Edit): devolve a imagem alterada", rapido=False)
+def t_editar_foto(res):
+    m = next((x for x in MODELOS if x.startswith("ia_local_media.editar")), None)
+    if not m:
+        res["detalhe"] = "editor de imagens nao instalado"
+        return "saltado"
+    import base64
+    url = "data:image/png;base64," + base64.b64encode(_png_teste()).decode()
+    msg = [{"role": "user", "content": [{"type": "text", "text": "muda o quadrado vermelho para azul"},
+                                        {"type": "image_url", "image_url": {"url": url}}]}]
+    txt, dur = perguntar(m, msg, timeout=1200)
+    res["dados"].update({"modelo": m, "resposta": txt[:300], "segundos": round(dur, 1)})
+    assert not re.search(r"n[aã]o (recebi|encontrei) (a |nenhuma )?(foto|imagem)|anexa uma", txt, re.IGNORECASE), "Nao usou a foto anexada: " + txt[:200]
+    assert re.search(r"!\[|\.png|\.jpg|/files/|data:image", txt), "Resposta sem imagem editada: " + txt[:200]
+
+
+@teste("conectores_casa", "Conectores da casa e do carro (Tesla, painel solar, TV, soundbar) respondem")
+def t_casa(res):
+    if not CON_KEY:
+        res["detalhe"] = "sem a chave dos conectores"
+        return "saltado"
+    _, s = mcp("initialize", {"protocolVersion": "2025-03-26", "capabilities": {}, "clientInfo": {"name": "teste-ia-local", "version": "1"}})
+    mcp("notifications/initialized", {}, s)
+    estados, falhas, n = {}, [], 10
+    for ferramenta in ("tesla_estado", "solar_producao", "tv_estado", "soundbar_estado"):
+        n += 1
+        t0 = time.time()
+        try:
+            r, s = mcp("tools/call", {"name": ferramenta, "arguments": {}}, s, n)
+        except Exception as e:
+            falhas.append(f"{ferramenta}: {e}")
+            continue
+        texto = json.dumps(r.get("result") or r.get("error") or {}, ensure_ascii=False)
+        segundos = round(time.time() - t0, 1)
+        if re.search(r"n[aã]o (est[aá]|foi) configurad|sem token|falta (o|a) (token|chave)|config\.json", texto, re.IGNORECASE):
+            estados[ferramenta] = f"nao configurado ({segundos} s)"
+        elif "error" in r or (r.get("result") or {}).get("isError") or re.search(r'"erro"|Traceback', texto):
+            estados[ferramenta] = f"ERRO ({segundos} s)"
+            falhas.append(f"{ferramenta}: {texto[:160]}")
+        else:
+            estados[ferramenta] = f"ok ({segundos} s)"
+    res["dados"]["conectores"] = estados
+    res["detalhe"] = ", ".join(f"{k.split('_')[0]}: {v}" for k, v in estados.items())
+    assert not falhas, "Conectores com erro: " + " | ".join(falhas)[:400]
+
+
+@teste("desligar_preparado", "O 'Desligar tudo' consegue fechar tudo (tarefa do sistema e nada preso noutra sessao)")
+def t_desligar(res):
+    if os.name != "nt":
+        return "saltado"
+    import subprocess
+    q = subprocess.run(["schtasks", "/query", "/tn", "IA Local (libertar servicos)"], capture_output=True, text=True)
+    res["dados"]["tarefa"] = "existe" if q.returncode == 0 else (q.stderr or q.stdout).strip()[:200]
+    ps = ("$r=@(); foreach($p in 8080,8188,8765,8081,11434){ foreach($c in @(Get-NetTCPConnection -LocalPort $p -State Listen -EA 0)){ "
+          "$pr=Get-Process -Id $c.OwningProcess -EA 0; if($pr -and $pr.SessionId -eq 0){ $r+=\"$p:$($pr.ProcessName)\" } } }; $r -join ','")
+    s0 = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True, timeout=60).stdout.strip()
+    res["dados"]["sessao_0"] = s0 or "nenhum"
+    assert q.returncode == 0, "Falta a tarefa 'IA Local (libertar servicos)': volta a correr o instalador"
+    res["detalhe"] = ("servicos da sessao de arranque (a tarefa fecha-os): " + s0) if s0 else "pronto"
+
+
 @teste("imagem", "Gerar uma imagem no ComfyUI pelo chat", rapido=False)
 def t_imagem(res):
     m = next((x for x in MODELOS if x.startswith("ia_local_media.imagem")), None)
@@ -673,7 +764,7 @@ def t_imagem(res):
 
 
 TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_velocidade, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar, t_anexo,
-          t_excel, t_word, t_pptx, t_pdf, t_csv, t_web, t_imagem]
+          t_casa, t_desligar, t_excel, t_word, t_pptx, t_pdf, t_csv, t_web, t_noticias, t_imagem, t_editar_foto]
 
 
 # ---------------------------------------------------------------- relatorio
