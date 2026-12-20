@@ -263,6 +263,41 @@ class ApiClient {
         }
     }
 
+    // ---------------- Conta do chat (Open WebUI) ----------------
+    /** Muda o nome e/ou a palavra-passe da conta do chat. Usa a chave API; a palavra-passe atual e obrigatoria para mudar a palavra-passe. */
+    suspend fun changeAccount(ep: Endpoint, senhaAtual: String, novaSenha: String?, novoNome: String?): String = withContext(Dispatchers.IO) {
+        val msgs = mutableListOf<String>()
+        if (!novoNome.isNullOrBlank()) {
+            val perfil = Request.Builder().url(ep.base + "/api/v1/auths/").auth(ep).get().build()
+            val atual = medium.newCall(perfil).execute().use { r ->
+                if (!r.isSuccessful) throw IOException(httpError(r.code, r.body?.string().orEmpty()))
+                JSONObject(r.body?.string().orEmpty())
+            }
+            val corpo = JSONObject()
+                .put("name", novoNome.trim())
+                .put("profile_image_url", atual.optString("profile_image_url", ""))
+                .put("bio", if (atual.isNull("bio")) JSONObject.NULL else atual.optString("bio"))
+                .put("gender", if (atual.isNull("gender")) JSONObject.NULL else atual.optString("gender"))
+                .put("date_of_birth", if (atual.isNull("date_of_birth")) JSONObject.NULL else atual.optString("date_of_birth"))
+            val req = Request.Builder().url(ep.base + "/api/v1/auths/update/profile").auth(ep)
+                .post(corpo.toString().toRequestBody(json)).build()
+            medium.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) throw IOException(httpError(r.code, r.body?.string().orEmpty()))
+            }
+            msgs += "nome"
+        }
+        if (!novaSenha.isNullOrBlank()) {
+            val corpo = JSONObject().put("password", senhaAtual).put("new_password", novaSenha)
+            val req = Request.Builder().url(ep.base + "/api/v1/auths/update/password").auth(ep)
+                .post(corpo.toString().toRequestBody(json)).build()
+            medium.newCall(req).execute().use { r ->
+                if (!r.isSuccessful) throw IOException(httpError(r.code, r.body?.string().orEmpty()))
+            }
+            msgs += "palavra-passe"
+        }
+        if (msgs.isEmpty()) "Nada para alterar" else "Alterado: " + msgs.joinToString(" e ")
+    }
+
     // ---------------- Libertar a placa grafica ----------------
     /** Pede ao Ollama para descarregar os modelos de texto da memoria (antes de gerar imagens). */
     suspend fun unloadTextModels(ep: Endpoint) = withContext(Dispatchers.IO) {

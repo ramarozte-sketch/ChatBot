@@ -13,6 +13,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Dialpad
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.Delete
@@ -66,6 +67,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var imgMsg by remember { mutableStateOf<String?>(null) }
     var routineEdit by remember { mutableStateOf<Routine?>(null) }
     var pairDialog by remember { mutableStateOf(false) }
+    var accountDialog by remember { mutableStateOf(false) }
     var fastMenu by remember { mutableStateOf(false) }
     var backupImages by remember { mutableStateOf(false) }
     var backupMsg by remember { mutableStateOf<String?>(null) }
@@ -142,6 +144,11 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 Icon(Icons.Filled.QrCodeScanner, null, modifier = Modifier.size(20.dp))
                 Spacer(Modifier.width(8.dp))
                 Text("Ler código QR do portátil")
+            }
+            OutlinedButton(onClick = { accountDialog = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
+                Icon(Icons.Filled.Person, null, modifier = Modifier.size(20.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("Conta do chat (nome e palavra-passe)")
             }
             OutlinedButton(onClick = { pairDialog = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.Dialpad, null, modifier = Modifier.size(20.dp))
@@ -677,6 +684,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         }
     }
 
+    if (accountDialog) AccountDialog(vm, onDismiss = { accountDialog = false })
     if (pairDialog) PairDialog(vm, onDismiss = { pairDialog = false }, onDone = { pairDialog = false; s = vm.ui.value.settings; onBack() })
     routineEdit?.let { r ->
         RoutineDialog(
@@ -1101,5 +1109,64 @@ private fun PairDialog(vm: ChatViewModel, onDismiss: () -> Unit, onDone: () -> U
             }) { Text(if (busy) "A ligar…" else "Ligar") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+@Composable
+private fun AccountDialog(vm: ChatViewModel, onDismiss: () -> Unit) {
+    val scope = rememberCoroutineScope()
+    var nome by remember { mutableStateOf("") }
+    var senhaAtual by remember { mutableStateOf("") }
+    var novaSenha by remember { mutableStateOf("") }
+    var confirma by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var msg by remember { mutableStateOf<String?>(null) }
+    val mudaSenha = novaSenha.isNotBlank()
+    val valido = senhaAtual.isNotBlank() && (nome.isNotBlank() || mudaSenha) &&
+        (!mudaSenha || novaSenha == confirma)
+    AlertDialog(
+        onDismissRequest = { if (!busy) onDismiss() },
+        title = { Text("Conta do chat") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text("Para alterar, confirma a palavra-passe atual. Deixa a nova em branco se só queres mudar o nome.", style = MaterialTheme.typography.bodySmall)
+                OutlinedTextField(
+                    value = senhaAtual, onValueChange = { senhaAtual = it }, label = { Text("Palavra-passe atual") },
+                    singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = nome, onValueChange = { nome = it }, label = { Text("Novo nome (opcional)") },
+                    singleLine = true, modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = novaSenha, onValueChange = { novaSenha = it }, label = { Text("Nova palavra-passe (opcional)") },
+                                        singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth(),
+                )
+                if (mudaSenha) {
+                    OutlinedTextField(
+                        value = confirma, onValueChange = { confirma = it }, label = { Text("Confirma a nova palavra-passe") },
+                        singleLine = true, visualTransformation = PasswordVisualTransformation(),
+                        isError = confirma.isNotEmpty() && confirma != novaSenha,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password), modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+                msg?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error) }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !busy && valido, onClick = {
+                busy = true
+                msg = null
+                scope.launch {
+                    vm.changeChatAccount(senhaAtual, novaSenha.ifBlank { null }, nome.ifBlank { null })
+                        .onSuccess { r -> vm.toast(r); onDismiss() }
+                        .onFailure { msg = it.message ?: "Não consegui alterar" }
+                    busy = false
+                }
+            }) { Text(if (busy) "A guardar…" else "Guardar") }
+        },
+        dismissButton = { TextButton(enabled = !busy, onClick = onDismiss) { Text("Cancelar") } },
     )
 }

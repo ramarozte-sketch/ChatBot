@@ -1355,6 +1355,12 @@ class ChatViewModel(private val app: Application) {
     /** Procura o portatil na rede de casa (para emparelhar com o codigo). */
     suspend fun discoverLaptop(): String? = LanScan.findLaptop(app)
 
+    /** Muda o nome e/ou a palavra-passe da conta do chat no portatil (ou em casa / fora). */
+    suspend fun changeChatAccount(senhaAtual: String, novaSenha: String?, novoNome: String?): Result<String> = safely {
+        val ep = localEndpoint()
+        api.changeAccount(ep, senhaAtual, novaSenha, novoNome)
+    }
+
     /** Emparelha com o codigo de 6 digitos mostrado no Painel IA Local. */
     suspend fun pairWithCode(ip: String, code: String): Result<String> = safely {
         val json = laptop.pair(ip.trim(), code)
