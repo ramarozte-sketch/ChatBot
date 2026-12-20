@@ -1697,7 +1697,55 @@ if ($script:BasaltCfg) {
   $tmp32 = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 (Basalt, 32k)' $bc.raiz ('"' + $bc.exe + '" serve --config "' + $bc.config32k + '"')
   $script:BasaltLauncher32k = Join-Path $webDir 'Iniciar-qwen4-basalt-32k.cmd'
   Move-Item -LiteralPath $tmp32 -Destination $script:BasaltLauncher32k -Force
-  $script:LlamaLauncher = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 (Basalt)' $bc.raiz ('"' + $bc.exe + '" serve --config "' + $bc.config + '"')
+  # Arranque do Basalt com seguranca: antes de carregar tira da placa os modelos do ComfyUI e do Ollama (o Basalt precisa
+  # de ~5,5 GB livres; com uma imagem acabada de gerar ficava "no VRAM is left" e repetia para sempre, sem Qwen4);
+  # se mesmo assim nao carregar tenta com 32k e, por fim, passa para o llama.cpp (que funciona com pouca memoria na placa)
+  $psBasalt = Join-Path $webDir 'Iniciar-Basalt.ps1'
+  $reservaB = if ($script:LlamaReserva) { $script:LlamaReserva } else { '' }
+  $txtB = @'
+$ErrorActionPreference = 'SilentlyContinue'
+$exe = '__EXE__'; $raiz = '__RAIZ__'; $reserva = '__RESERVA__'; $oculto = '__OCULTO__'
+$configs = @('__CFG64__', '__CFG32__')
+function Agora { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+function Parar-Pedido {
+  # Pausa para uma imagem pesada (os conectores fecham o Basalt) ou desligado no Painel: nao volta a arrancar
+  $fp = Join-Path $HOME 'IA-Local-pausa-llama.txt'
+  if (Test-Path $fp) { try { if ([double]((Get-Content $fp -Raw).Trim()) -gt (Agora)) { return $true } } catch { } }
+  $fd = Join-Path $HOME 'IA-Local-desligado.txt'
+  if ((Test-Path $fd) -and (@(Get-Content $fd) -contains 'qwen4-llamacpp')) { return $true }
+  return $false
+}
+function Libertar-Placa {
+  try { Invoke-RestMethod 'http://127.0.0.1:8188/free' -Method Post -ContentType 'application/json' -Body '{"unload_models": true, "free_memory": true}' -TimeoutSec 5 | Out-Null; Write-Output '[IA Local] ComfyUI: modelos tirados da placa grafica' } catch { }
+  try {
+    foreach ($m in @((Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 5).models)) {
+      if (-not $m.name) { continue }
+      Invoke-RestMethod 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body (@{ model = $m.name; keep_alive = 0 } | ConvertTo-Json) -TimeoutSec 30 | Out-Null
+      Write-Output "[IA Local] Ollama: $($m.name) tirado da placa grafica"
+    }
+  } catch { }
+  Start-Sleep -Seconds 3
+}
+foreach ($c in $configs) {
+  if (-not (Test-Path $c)) { continue }
+  if (Parar-Pedido) { exit 0 }
+  Libertar-Placa
+  Write-Output "[IA Local] a arrancar o Basalt ($c)"
+  $p = Start-Process -FilePath $exe -ArgumentList 'serve', '--config', "`"$c`"" -WorkingDirectory $raiz -NoNewWindow -Wait -PassThru
+  if ($p.ExitCode -eq 0) { exit 0 }
+  Write-Output "[IA Local] o Basalt parou (codigo $($p.ExitCode))"
+  if (Parar-Pedido) { exit 0 }
+  Start-Sleep -Seconds 3
+}
+if ($reserva -and (Test-Path $reserva)) {
+  Write-Output '[IA Local] o Basalt nao carregou: a usar o llama.cpp (reserva) ate o Qwen4 voltar a arrancar'
+  Start-Process wscript.exe -ArgumentList '//B', "`"$oculto`"", "`"$reserva`""
+}
+exit 1
+'@
+  $txtB = $txtB.Replace('__EXE__', $bc.exe).Replace('__RAIZ__', $bc.raiz).Replace('__RESERVA__', $reservaB).Replace('__OCULTO__', $oculto).Replace('__CFG64__', $bc.config).Replace('__CFG32__', $bc.config32k)
+  Escrever-Utf8 $psBasalt $txtB
+  $script:LlamaLauncher = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 (Basalt)' $bc.raiz ('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $psBasalt + '"')
   $script:LlamaLauncherSeguro = $null
   if (-not $script:LlamaCfg) { $script:LlamaCfg = @{ alias = 'qwen4-q4'; q4 = $true } }
   if ($linhasExtra -notmatch 'qwen4-llamacpp') { $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$($script:LlamaLauncher)`"`r`n" }
