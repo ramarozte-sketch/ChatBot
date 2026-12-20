@@ -1588,6 +1588,7 @@ set OLLAMA_BASE_URL=http://127.0.0.1:11434
 set WEBUI_AUTH=True
 set ENABLE_SIGNUP=True
 set ENABLE_API_KEY=True
+set WEBUI_NAME=Chatbot IA
 set ENABLE_API_KEYS=True
 set USER_PERMISSIONS_FEATURES_API_KEYS=True
 set CORS_ALLOW_ORIGIN=*
@@ -1613,6 +1614,8 @@ if ($script:LlamaCfg) {
   # Qwen4 comprimido: servidor llama.cpp local (OpenAI-compativel) ligado ao Open WebUI
   $ambWeb += "`r`nset ENABLE_OPENAI_API=True`r`nset OPENAI_API_BASE_URL=http://127.0.0.1:8081/v1`r`nset OPENAI_API_KEY=sem-chave"
 }
+# Antes de arrancar repoe o logotipo Chatbot IA (uma atualizacao do Open WebUI volta a por os icones originais)
+$ambWeb += "`r`nif exist `"%USERPROFILE%\open-webui\marca\aplicar_marca.py`" `"%USERPROFILE%\open-webui\Scripts\python.exe`" `"%USERPROFILE%\open-webui\marca\aplicar_marca.py`""
 $launcherWeb = Novo-ServicoCmd 'openwebui' 'Open WebUI (chat)' '%USERPROFILE%\open-webui' '"%USERPROFILE%\open-webui\Scripts\open-webui.exe" serve --host 0.0.0.0 --port 8080' $ambWeb
 $launcherComfy = $null; $launcherCon = $null
 $linhasExtra = ''
@@ -1907,11 +1910,21 @@ try {
 # Logotipo Chatbot IA (Orbe): icone dos atalhos, do Painel e da janela do instalador
 $marcaDir = Join-Path $webDir 'marca'
 New-Item -ItemType Directory -Force $marcaDir | Out-Null
-foreach ($mf in 'chatbot-ia.ico', 'chatbot-ia-orbe.png') {
-  if (-not (Descarregar "$repoRaw/marca/$mf" (Join-Path $marcaDir "$mf.novo"))) {
-    Remove-Item (Join-Path $marcaDir "$mf.novo") -ErrorAction SilentlyContinue
-    $ml = Join-Path $aqui "marca\$mf"; if (Test-Path $ml) { Copy-Item $ml (Join-Path $marcaDir $mf) -Force }
-  } else { Move-Item (Join-Path $marcaDir "$mf.novo") (Join-Path $marcaDir $mf) -Force }
+# (inclui os icones do chat web: o Open WebUI copia-os ao arrancar, via marca\aplicar_marca.py no lancador)
+New-Item -ItemType Directory -Force (Join-Path $marcaDir 'web') | Out-Null
+$marcaFich = @('chatbot-ia.ico', 'chatbot-ia-orbe.png', 'aplicar_marca.py') + @('apple-touch-icon.png', 'favicon-96x96.png', 'favicon.ico', 'favicon.png', 'favicon.svg', 'logo.png', 'site.webmanifest', 'splash-dark.png', 'splash.png', 'web-app-manifest-192x192.png', 'web-app-manifest-512x512.png' | ForEach-Object { "web/$_" })
+foreach ($mf in $marcaFich) {
+  $dst = Join-Path $marcaDir ($mf -replace '/', '\')
+  if (-not (Descarregar "$repoRaw/marca/$mf" "$dst.novo")) {
+    Remove-Item "$dst.novo" -ErrorAction SilentlyContinue
+    $ml = Join-Path $aqui ("marca\" + ($mf -replace '/', '\')); if (Test-Path $ml) { Copy-Item $ml $dst -Force }
+  } else { Move-Item "$dst.novo" $dst -Force }
+}
+# Aplica ja (o Open WebUI ainda esta parado nesta fase); depois o lancador volta a aplicar a cada arranque
+$pyWeb = Join-Path $webDir 'Scripts\python.exe'
+if ((Test-Path $pyWeb) -and (Test-Path (Join-Path $marcaDir 'aplicar_marca.py'))) {
+  & $pyWeb (Join-Path $marcaDir 'aplicar_marca.py') 2>&1 | Out-Null
+  Ok "Chat web com o logotipo Chatbot IA (icone do separador, ecra de arranque e app instalada)"
 }
 $icoIA = Join-Path $marcaDir 'chatbot-ia.ico'
 
