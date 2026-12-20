@@ -2237,7 +2237,20 @@ function Ler-ChavesGuardadas {
     $dj = Get-Content (Join-Path $webDir 'dados-ia-local.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($dj.api_key_dpapi) { $ss = ConvertTo-SecureString $dj.api_key_dpapi; $l += [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)) }
   } catch { }
-  return @($l | Where-Object { $_ -and ([string]$_ -match '^[\x21-\x7e]{20,}$') })
+  # Chave colada a mao (chave-api.txt): passa a ficar cifrada e o ficheiro de texto e apagado
+  try {
+    $txtK = Join-Path $webDir 'chave-api.txt'
+    if (Test-Path $txtK) {
+      $kt = (Get-Content $txtK -Raw).Trim()
+      if ($kt -match '^sk-[A-Za-z0-9_-]{16,}$') {
+        $l = @($kt) + $l
+        $cifra = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($kt), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+        [IO.File]::WriteAllText((Join-Path $webDir 'chave-api.dat'), [Convert]::ToBase64String($cifra))
+        Remove-Item $txtK -Force
+      }
+    }
+  } catch { }
+  return @($l | Where-Object { $_ -and ([string]$_ -match '^sk-[A-Za-z0-9_-]{16,}$') })
 }
 if (-not $owOk) {
   Aviso "O Open WebUI nao arrancou. Ultimas linhas do registo ($logWeb):"
@@ -2264,7 +2277,7 @@ if (-not $owOk) {
           try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $tokenOw = $g; break } catch { }
         }
         if ($tokenOw) { Ok "Sessao iniciada com a chave guardada (a verificacao em dois passos esta ligada)" }
-        else { Aviso "A conta tem verificacao em dois passos e nao ha chave guardada que funcione: a configuracao do chat fica como estava." }
+        else { Aviso "A conta tem verificacao em dois passos e nao ha chave API guardada que funcione: a configuracao do chat fica como estava. Para resolver: no chat web, Definicoes > Conta > Chaves API > criar, e cola a chave no ficheiro 'chave-api.txt' na pasta open-webui; depois corre o instalador outra vez." }
       }
     } catch { Aviso "Nao consegui criar nem entrar na conta do Open WebUI. Se ja tinhas uma conta com outros dados, apaga a pasta open-webui\data e corre de novo." }
   }
@@ -2273,7 +2286,7 @@ if (-not $owOk) {
     # O Open WebUI 0.14 devolve a chave existente MASCARADA ("sk-" + reticencias + 4 letras): nao serve para nada e estragava a
     # chave da app (erro "Unexpected char 0xe2 in Authorization value"). So aceita chaves completas; senao reaproveita a ultima
     # chave boa guardada neste portatil (se ainda funcionar) ou cria uma nova.
-    function Chave-Boa($k) { return ($k -and ([string]$k -match '^[\x21-\x7e]{20,}$')) }
+    function Chave-Boa($k) { return ($k -and ([string]$k -match '^sk-[A-Za-z0-9_-]{16,}$')) }
     function Chave-Funciona($k) { try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $k" } -TimeoutSec 15 | Out-Null; return $true } catch { return $false } }
     try { $apiKey = [string](Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Headers $h).api_key } catch { $apiKey = '' }
     if (-not (Chave-Boa $apiKey)) {
@@ -2332,10 +2345,6 @@ if (-not $owOk) {
       if ($true) {
         $ac.ENABLE_SIGNUP = $false
         $ac.ENABLE_MEMORIES = $true
-        # Verificacao em dois passos: so se houver chave API guardada que funcione (e o que o instalador usa da proxima vez)
-        $chavesBoas = @(Ler-ChavesGuardadas | Where-Object { $kx = $_; try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kx" } -TimeoutSec 15 | Out-Null; $true } catch { $false } })
-        $mfaPode = $UsarMfa -and $chavesBoas.Count -gt 0
-        if ($ac.PSObject.Properties.Name -contains 'ENABLE_MFA') { $ac.ENABLE_MFA = [bool]$mfaPode } elseif ($mfaPode) { $ac | Add-Member -NotePropertyName ENABLE_MFA -NotePropertyValue $true }
         # Campos obrigatorios que o Open WebUI pode nao devolver se nunca foram mudados: so se acrescentam os que faltam
         $padrao = [ordered]@{ SHOW_ADMIN_DETAILS = $true; WEBUI_URL = ''; ENABLE_API_KEYS = $true; ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS = $false
           API_KEYS_ALLOWED_ENDPOINTS = ''; DEFAULT_USER_ROLE = 'pending'; DEFAULT_GROUP_ID = ''; JWT_EXPIRES_IN = '4w'; ENABLE_COMMUNITY_SHARING = $false
@@ -2343,13 +2352,15 @@ if (-not $owOk) {
           ENABLE_MEMORIES = $true; ENABLE_MEMORY_SYSTEM_CONTEXT = $true; ENABLE_NOTES = $true; ENABLE_USER_WEBHOOKS = $false; ENABLE_USER_STATUS = $true }
         foreach ($pk in $padrao.Keys) { if ($ac.PSObject.Properties.Name -notcontains $pk) { $ac | Add-Member -NotePropertyName $pk -NotePropertyValue $padrao[$pk] } }
         if ($ac.PSObject.Properties.Name -contains 'DEFAULT_USER_ROLE') { $ac.DEFAULT_USER_ROLE = 'pending' }
-        $corpoA = $ac | ConvertTo-Json -Depth 8
-        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoA)) | Out-Null
+        # A verificacao em dois passos so muda no fim (precisa da sessao com palavra-passe); aqui fica como esta.
+        # Com a chave API o Open WebUI recusa gravar esta configuracao (inclui os campos da verificacao): fica como estava.
+        if (-not ([string]$h.Authorization).StartsWith('Bearer sk-')) {
+          foreach ($mk in 'ENABLE_MFA', 'MFA_ALLOW_OAUTH_BYPASS', 'MFA_ALLOW_TRUSTED_HEADER_BYPASS') { if ($ac.PSObject.Properties.Name -contains $mk) { $ac.PSObject.Properties.Remove($mk) } }
+          $corpoA = $ac | ConvertTo-Json -Depth 8
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoA)) | Out-Null
+        }
       }
       Ok "Chat fechado a contas novas (so entra a tua conta; tambem pelo endereco publico)"
-      # A sessao com palavra-passe deixa de valer quando a verificacao em dois passos liga: o resto usa a chave guardada
-      if ($mfaPode) { $kMfa = $chavesBoas[0]; if ($kMfa) { $h = @{ Authorization = "Bearer $kMfa" } } }
-      if ($mfaPode) { Ok "Verificacao em dois passos ligada: no proximo inicio de sessao no chat web aparece um codigo QR para o Google Authenticator (a app do telemovel usa a chave e nao e afetada)" }
     } catch { Aviso "Nao consegui configurar as contas do chat: $($_.Exception.Message)" }
 
     # Voz do chat web: ditado com o Whisper do portatil e leitura com a voz Piper (antes usava o reconhecimento do browser)
@@ -2719,6 +2730,22 @@ if (-not $owOk) {
 }
 
 # ---------------------------------------------------------------
+# Verificacao em dois passos no chat web: liga-se no FIM (quando liga, o Open WebUI termina todas as sessoes com
+# palavra-passe, incluindo a do instalador). So com uma chave API (sk-...) guardada e testada: e com ela que o instalador
+# configura o chat das proximas vezes, e a app e o teste usam-na tambem.
+if ($h -and $UsarMfa -and -not ([string]$h.Authorization).StartsWith('Bearer sk-')) {
+  try {
+    $kOk = @(Ler-ChavesGuardadas | Where-Object { $kx = $_; try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kx" } -TimeoutSec 15 | Out-Null; $true } catch { $false } })
+    if ($kOk.Count -gt 0) {
+      $ac2 = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Headers $h
+      if ($ac2.ENABLE_MFA -ne $true) {
+        if ($ac2.PSObject.Properties.Name -contains 'ENABLE_MFA') { $ac2.ENABLE_MFA = $true } else { $ac2 | Add-Member -NotePropertyName ENABLE_MFA -NotePropertyValue $true }
+        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes(($ac2 | ConvertTo-Json -Depth 8))) | Out-Null
+      }
+      Ok "Verificacao em dois passos ligada: no proximo inicio de sessao no chat web aparece um codigo QR para o Google Authenticator (a app do telemovel usa a chave e nao e afetada)"
+    } else { Aviso "Verificacao em dois passos nao ligada: falta uma chave API guardada que funcione (volta a correr o instalador)." }
+  } catch { Aviso "Nao consegui ligar a verificacao em dois passos: $($_.Exception.Message)" }
+}
 Titulo "Tailscale (entrar na conta)"
 $tsIp = ''
 $ts = Join-Path $env:ProgramFiles 'Tailscale\tailscale.exe'
