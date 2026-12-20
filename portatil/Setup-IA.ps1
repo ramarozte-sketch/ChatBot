@@ -470,6 +470,10 @@ $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de 
 # Basalt por defeito nas placas RTX 50 (Blackwell): mais rapido que o llama.cpp com a mesma qualidade (60-140 tok/s vs 20-40);
 # so fica o llama.cpp se desmarcares a opcao no instalador ou se o Basalt nao arrancar
 $UsarBasalt = [bool](Resp 'basalt' ($gpuNome -match 'RTX\s*50\d\d|RTX PRO \d+ Blackwell|Blackwell'))
+$UsarMfa = [bool](Resp 'mfa' $true)
+$Contexto128 = [bool](Resp 'contexto128' $false)
+# Modelo grande opcional (Qwen3.8-Flash-Next, 176B MoE; pacote mais pequeno 65,6 GiB): so com 96 GB de RAM e o motor Basalt
+$UsarFlashNext = [bool](Resp 'flashnext' $false) -and $UsarBasalt -and ($ramDet -ge 88)
 $acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
 $tampaFechada = [bool](Resp 'tampa' (PerguntarSimNao "Continuar a funcionar com a tampa fechada (so ligado a corrente)?" $false))
 $querWhisper = [bool](Resp 'whisper' $true)
@@ -877,7 +881,31 @@ function Obter-Basalt {
   $cfgB = Join-Path $pasta 'basalt_config.json'
   # Amostragem recomendada para o Qwen4 sem raciocinio (temp 0.7, top-p 0.8, top-k 20): sem ela o Basalt amostra com
   # temperatura 1 e sem cortes, e aparecem palavras de outras linguas ('conocida', 'Julyo') nas respostas em portugues
-  $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = 65536; temperature = 0.7; 'top-p' = 0.8; 'top-k' = 20; 'min-p' = 0.0 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
+  # Contexto: 64k (predefinido) ou 128k (opcao "Contexto maior" no instalador; a cache em 4 bits custa ~0,5 GB a mais na placa)
+  $ctxB = if ($Contexto128) { 131072 } else { 65536 }
+  $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = $ctxB; temperature = 0.7; 'top-p' = 0.8; 'top-k' = 20; 'min-p' = 0.0 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
+  # Modelo grande opcional: Qwen3.8-Flash-Next (176B MoE, ~6B ativos). So com RAM suficiente: o pacote mais pequeno
+  # (UD-IQ1_S) tem 65,6 GiB; com 128 GB ou mais vai o NVFP4 (qualidade quase igual ao original). Fica no seletor como
+  # 'qwen3.8-flash-next'; o Basalt troca de modelo quando o pedes (demora 1-2 minutos a carregar).
+  if ($UsarFlashNext) {
+    $repoFN = 'jesdga/Qwen3.8-Flash-Next-Basalt'
+    $nomeFN = if ($ramDet -ge 120) { 'Qwen3.8-FN-NVFP4-DQ6_K.basalt' } else { 'Qwen3.8-FN-UD-IQ1_S.basalt' }
+    $destFN = Join-Path $mod $nomeFN
+    $tamFN = 0
+    try { $tamFN = [int64](@((Invoke-RestMethod "https://huggingface.co/api/models/${repoFN}?blobs=true" -TimeoutSec 30).siblings | Where-Object { $_.rfilename -eq $nomeFN })[0].size) } catch { }
+    $temFN = if (Test-Path -LiteralPath $destFN) { (Get-Item -LiteralPath $destFN).Length } else { 0 }
+    $okFN = $true
+    if (-not $tamFN -or $temFN -lt $tamFN) {
+      $livre = 0; try { $livre = (Get-PSDrive ((Split-Path -Qualifier $HOME).TrimEnd(':'))).Free / 1GB } catch { }
+      $precisa = ([Math]::Max($tamFN, 70GB) - $temFN) / 1GB + 5
+      if ($livre -gt 0 -and $livre -lt $precisa) { Aviso ("Espaco insuficiente para o Qwen3.8-Flash-Next ({0:N0} GB livres; preciso de {1:N0} GB)." -f $livre, $precisa); $okFN = $false }
+      elseif (-not (Baixar-Ficheiro "https://huggingface.co/$repoFN/resolve/main/$nomeFN" $destFN "Qwen3.8-Flash-Next ($nomeFN)")) { Aviso "Download do Qwen3.8-Flash-Next incompleto: volta a correr o instalador para continuar."; $okFN = $false }
+    }
+    if ($okFN) {
+      $j.models += [ordered]@{ model = $destFN; alias = 'qwen3.8-flash-next'; gpu = 0; kv = 'nvfp4'; 'max-context' = 32768; temperature = 0.7; 'top-p' = 0.8; 'top-k' = 20; 'min-p' = 0.0 }
+      Ok "Qwen3.8-Flash-Next pronto no Basalt (escolhe 'qwen3.8-flash-next' no seletor; a troca de modelo demora 1-2 minutos)"
+    }
+  }
   [IO.File]::WriteAllText($cfgB, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
   $script:BasaltCfg = @{ exe = $exe.FullName; raiz = $raiz; config = $cfgB; config32k = $null }
   # Configuracao de reserva (contexto 32k e rascunho MTP, a recomendada para 8 GB), usada se a de 64k nao arrancar
@@ -1403,7 +1431,7 @@ if ($SemConectores) {
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
-  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn growattServer piper-tts psutil numpy faster-whisper openpyxl python-docx python-pptx fpdf2 | Out-Host
+  & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn "growattServer<2" piper-tts psutil numpy faster-whisper openpyxl python-docx python-pptx fpdf2 | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
 
   # Voz natural em portugues de Portugal (Piper)
@@ -1719,8 +1747,17 @@ function Parar-Pedido {
   if ((Test-Path $fd) -and (@(Get-Content $fd) -contains 'qwen4-llamacpp')) { return $true }
   return $false
 }
+function VRAM-Livre {
+  try { return [int](((& nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits) | Select-Object -First 1).Trim()) } catch { return 0 }
+}
 function Libertar-Placa {
+  # So tira os modelos de imagem e do Ollama da placa se faltar espaco (o Basalt precisa de ~6 GB livres); assim a imagem
+  # seguinte nao tem de voltar a carregar o modelo
+  $livre = VRAM-Livre
+  if ($livre -ge 6200) { Write-Output "[IA Local] placa grafica com $livre MB livres: nao e preciso libertar"; return }
   try { Invoke-RestMethod 'http://127.0.0.1:8188/free' -Method Post -ContentType 'application/json' -Body '{"unload_models": true, "free_memory": true}' -TimeoutSec 5 | Out-Null; Write-Output '[IA Local] ComfyUI: modelos tirados da placa grafica' } catch { }
+  Start-Sleep -Seconds 2
+  if ((VRAM-Livre) -ge 6200) { return }
   try {
     foreach ($m in @((Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 5).models)) {
       if (-not $m.name) { continue }
@@ -2188,6 +2225,20 @@ while (((Get-Date) - $inicio).TotalMinutes -lt 15) {
   if ($l -match 'parou \(codigo') { break }
 }
 $apiKey = ''
+# Chaves API guardadas neste portatil (cifradas com DPAPI, so esta conta do Windows)
+function Ler-ChavesGuardadas {
+  $l = @()
+  try {
+    Add-Type -AssemblyName System.Security
+    $dat = Join-Path $webDir 'chave-api.dat'
+    if (Test-Path $dat) { $l += [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String((Get-Content $dat -Raw).Trim()), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)) }
+  } catch { }
+  try {
+    $dj = Get-Content (Join-Path $webDir 'dados-ia-local.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($dj.api_key_dpapi) { $ss = ConvertTo-SecureString $dj.api_key_dpapi; $l += [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)) }
+  } catch { }
+  return @($l | Where-Object { $_ -and ([string]$_ -match '^[\x21-\x7e]{20,}$') })
+}
 if (-not $owOk) {
   Aviso "O Open WebUI nao arrancou. Ultimas linhas do registo ($logWeb):"
   if (Test-Path $logWeb) { Get-Content $logWeb -Tail 30 -Encoding UTF8 | ForEach-Object { Write-Host "    $_" -ForegroundColor Yellow } }
@@ -2205,7 +2256,16 @@ if (-not $owOk) {
       $r = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/signin' -Method Post -ContentType 'application/json' `
         -Body (@{ email = $owEmail; password = $owPass } | ConvertTo-Json)
       $tokenOw = $r.token
-      Ok "Sessao iniciada ($owEmail)"
+      if ($tokenOw) { Ok "Sessao iniciada ($owEmail)" }
+      else {
+        # Com a verificacao em dois passos ligada, entrar com a palavra-passe pede o codigo do telemovel: o instalador usa
+        # entao a chave API guardada neste portatil (cifrada so para a tua conta do Windows)
+        foreach ($g in @(Ler-ChavesGuardadas)) {
+          try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $tokenOw = $g; break } catch { }
+        }
+        if ($tokenOw) { Ok "Sessao iniciada com a chave guardada (a verificacao em dois passos esta ligada)" }
+        else { Aviso "A conta tem verificacao em dois passos e nao ha chave guardada que funcione: a configuracao do chat fica como estava." }
+      }
     } catch { Aviso "Nao consegui criar nem entrar na conta do Open WebUI. Se ja tinhas uma conta com outros dados, apaga a pasta open-webui\data e corre de novo." }
   }
   if ($tokenOw) {
@@ -2269,8 +2329,13 @@ if (-not $owOk) {
     # qualquer pessoa podia criar uma conta (ficava pendente, mas enchia a lista). A tua conta ja existe nesta fase.
     try {
       $ac = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Headers $h
-      if ($ac.ENABLE_SIGNUP -ne $false -or $ac.DEFAULT_USER_ROLE -ne 'pending') {
+      if ($true) {
         $ac.ENABLE_SIGNUP = $false
+        $ac.ENABLE_MEMORIES = $true
+        # Verificacao em dois passos: so se houver chave API guardada que funcione (e o que o instalador usa da proxima vez)
+        $chavesBoas = @(Ler-ChavesGuardadas | Where-Object { $kx = $_; try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kx" } -TimeoutSec 15 | Out-Null; $true } catch { $false } })
+        $mfaPode = $UsarMfa -and $chavesBoas.Count -gt 0
+        if ($ac.PSObject.Properties.Name -contains 'ENABLE_MFA') { $ac.ENABLE_MFA = [bool]$mfaPode } elseif ($mfaPode) { $ac | Add-Member -NotePropertyName ENABLE_MFA -NotePropertyValue $true }
         # Campos obrigatorios que o Open WebUI pode nao devolver se nunca foram mudados: so se acrescentam os que faltam
         $padrao = [ordered]@{ SHOW_ADMIN_DETAILS = $true; WEBUI_URL = ''; ENABLE_API_KEYS = $true; ENABLE_API_KEYS_ENDPOINT_RESTRICTIONS = $false
           API_KEYS_ALLOWED_ENDPOINTS = ''; DEFAULT_USER_ROLE = 'pending'; DEFAULT_GROUP_ID = ''; JWT_EXPIRES_IN = '4w'; ENABLE_COMMUNITY_SHARING = $false
@@ -2282,7 +2347,41 @@ if (-not $owOk) {
         Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoA)) | Out-Null
       }
       Ok "Chat fechado a contas novas (so entra a tua conta; tambem pelo endereco publico)"
-    } catch { Aviso "Nao consegui fechar o registo de contas novas: $($_.Exception.Message)" }
+      # A sessao com palavra-passe deixa de valer quando a verificacao em dois passos liga: o resto usa a chave guardada
+      if ($mfaPode) { $kMfa = $chavesBoas[0]; if ($kMfa) { $h = @{ Authorization = "Bearer $kMfa" } } }
+      if ($mfaPode) { Ok "Verificacao em dois passos ligada: no proximo inicio de sessao no chat web aparece um codigo QR para o Google Authenticator (a app do telemovel usa a chave e nao e afetada)" }
+    } catch { Aviso "Nao consegui configurar as contas do chat: $($_.Exception.Message)" }
+
+    # Voz do chat web: ditado com o Whisper do portatil e leitura com a voz Piper (antes usava o reconhecimento do browser)
+    if ($okConectores) {
+      try {
+        $tokV = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token
+        $au = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/audio/config' -Headers $h
+        $stt = $au.stt; $tts = $au.tts
+        $padS = [ordered]@{ OPENAI_API_BASE_URL = ''; OPENAI_API_KEY = ''; ENGINE = ''; MODEL = ''; WHISPER_MODEL = ''; DEEPGRAM_API_KEY = ''; AZURE_API_KEY = ''
+                            AZURE_REGION = ''; AZURE_LOCALES = ''; AZURE_BASE_URL = ''; AZURE_MAX_SPEAKERS = ''; MISTRAL_API_KEY = ''; MISTRAL_API_BASE_URL = ''; MISTRAL_USE_CHAT_COMPLETIONS = $false }
+        $padT = [ordered]@{ OPENAI_API_BASE_URL = ''; OPENAI_API_KEY = ''; API_KEY = ''; ENGINE = ''; MODEL = ''; VOICE = ''; SPLIT_ON = 'punctuation'; AZURE_SPEECH_REGION = ''
+                            AZURE_SPEECH_BASE_URL = ''; AZURE_SPEECH_OUTPUT_FORMAT = ''; MISTRAL_API_KEY = ''; MISTRAL_API_BASE_URL = '' }
+        if (-not $stt) { $stt = New-Object PSObject }; if (-not $tts) { $tts = New-Object PSObject }
+        foreach ($pk in $padS.Keys) { if ($stt.PSObject.Properties.Name -notcontains $pk -or $null -eq $stt.$pk) { $stt | Add-Member -Force -NotePropertyName $pk -NotePropertyValue $padS[$pk] } }
+        foreach ($pk in $padT.Keys) { if ($tts.PSObject.Properties.Name -notcontains $pk -or $null -eq $tts.$pk) { $tts | Add-Member -Force -NotePropertyName $pk -NotePropertyValue $padT[$pk] } }
+        if ($querWhisper) { $stt.ENGINE = 'openai'; $stt.OPENAI_API_BASE_URL = 'http://127.0.0.1:8765/v1'; $stt.OPENAI_API_KEY = $tokV; $stt.MODEL = 'whisper-1' }
+        $tts.ENGINE = 'openai'; $tts.OPENAI_API_BASE_URL = 'http://127.0.0.1:8765/v1'; $tts.OPENAI_API_KEY = $tokV; $tts.MODEL = 'tts-1'; $tts.VOICE = 'pt-PT'
+        $corpoAu = @{ stt = $stt; tts = $tts } | ConvertTo-Json -Depth 6
+        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/audio/config/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoAu)) | Out-Null
+        Ok ("Voz do chat web: " + $(if ($querWhisper) { "ditado pelo Whisper e " } else { "" }) + "leitura com a voz portuguesa do portatil")
+      } catch { Aviso "Nao consegui ligar a voz do portatil ao chat web: $($_.Exception.Message)" }
+    }
+
+    # Memoria pessoal: o chat lembra-se de preferencias entre conversas (Definicoes > Personalizacao > Memoria)
+    try {
+      $mem = @(Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/memories/' -Headers $h)
+      if (-not ($mem | Where-Object { $_.content -match 'portugu' })) {
+        $cm = @{ content = 'Escrevo em portugues de Portugal (pt-PT): responde sempre em portugues de Portugal, nunca do Brasil.' } | ConvertTo-Json
+        Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/memories/add' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($cm)) | Out-Null
+      }
+      Ok "Memoria pessoal do chat ligada (diz 'lembra-te que...' numa conversa para guardar algo)"
+    } catch { Aviso "Nao consegui ligar a memoria pessoal do chat: $($_.Exception.Message)" }
 
     # Tarefas automaticas: etiquetas, autocompletar e pesquisas desligadas (gastavam tempo no modelo grande). As perguntas de
     # acompanhamento ficam ligadas, mas geradas pelo Qwen4 sem raciocinio (1-2 s) em vez de pensarem a cada resposta.

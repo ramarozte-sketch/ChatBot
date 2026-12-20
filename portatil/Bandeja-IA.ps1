@@ -322,6 +322,40 @@ function Manter-Energia {
   } catch { }
 }
 
+# Novidades: uma vez por semana ve (em segundo plano) se ha versao nova do Basalt ou do pacote do Qwen4, e avisa
+$script:novJob = $null
+function Verificar-Novidades {
+  $marca = Join-Path $regDir 'novidades-verificadas.txt'
+  if ($script:novJob) {
+    if ($script:novJob.State -in 'Completed', 'Failed', 'Stopped') {
+      $msgs = @(Receive-Job $script:novJob -ErrorAction SilentlyContinue)
+      Remove-Job $script:novJob -Force -ErrorAction SilentlyContinue
+      $script:novJob = $null
+      try { Set-Content $marca (Get-Date -Format o) } catch { }
+      if ($msgs) { Aviso-Bandeja (($msgs -join ' ') + " Para instalar: corre o instalador (IA-Local-Setup.exe) ou 'Atualizar tudo'.") }
+    }
+    return
+  }
+  try { if ((Test-Path $marca) -and ((Get-Date) - [datetime](Get-Content $marca -Raw).Trim()).TotalDays -lt 7) { return } } catch { }
+  $bas = Join-Path $HOME 'IA-Local-basalt'
+  if (-not (Test-Path $bas)) { try { Set-Content $marca (Get-Date -Format o) } catch { }; return }
+  $script:novJob = Start-Job -ArgumentList $bas -ScriptBlock {
+    param($bas)
+    $out = @()
+    try {
+      $tags = @(Get-ChildItem $bas -Directory -Filter 'motor-*' | ForEach-Object { $_.Name -replace '^motor-', '' })
+      $rel = Invoke-RestMethod 'https://api.github.com/repos/jesdga95/basalt/releases/latest' -Headers @{ 'User-Agent' = 'IA-Local' } -TimeoutSec 20
+      if ($rel.tag_name -and ($tags -notcontains $rel.tag_name)) { $out += "Ha uma versao nova do motor Basalt ($($rel.tag_name))." }
+    } catch { }
+    try {
+      $pack = Get-ChildItem (Join-Path $bas 'modelos') -Filter 'Qwen4-35B-A3B-*.basalt' -ErrorAction SilentlyContinue | Select-Object -First 1
+      $info = Invoke-RestMethod 'https://huggingface.co/api/models/jesdga/Qwen4-35B-A3B-Basalt' -TimeoutSec 20
+      if ($pack -and $info.lastModified -and ([datetime]$info.lastModified) -gt $pack.LastWriteTime.AddDays(1)) { $out += "O pacote do Qwen4 para o Basalt foi atualizado." }
+    } catch { }
+    $out
+  }
+}
+
 # Voltar ao Basalt: se o Qwen4 ficou no llama.cpp de reserva (a placa estava cheia quando o Basalt tentou arrancar),
 # a cada 5 minutos ve se esta tudo parado (sem resposta a ser escrita, sem imagem na fila) e volta a por o Basalt.
 # Se o Basalt voltar a cair para a reserva, espera cada vez mais tempo (ate 2 horas) antes de tentar outra vez.
@@ -354,7 +388,7 @@ function Voltar-Basalt {
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 4000
-$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia; Vigiar-Conectores; if ($icones.Contains('qwen4-llamacpp')) { try { Voltar-Basalt } catch { } } })
+$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia; Vigiar-Conectores; if ($icones.Contains('qwen4-llamacpp')) { try { Voltar-Basalt } catch { } }; try { Verificar-Novidades } catch { } })
 $timer.Start()
 Actualizar
 Start-Sleep -Milliseconds 800

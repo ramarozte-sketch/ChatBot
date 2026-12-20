@@ -2334,6 +2334,29 @@ def _carregar_voz():
         return _voz
 
 
+def _wav_para_mp3(wav: bytes) -> tuple[bytes, bytes]:
+    """O Open WebUI guarda a voz como .mp3: converte o WAV do Piper (PyAV, que ja vem com o Whisper); se falhar, devolve o WAV."""
+    try:
+        import av  # type: ignore
+        entrada = av.open(io.BytesIO(wav), format="wav")
+        saida_buf = io.BytesIO()
+        saida = av.open(saida_buf, mode="w", format="mp3")
+        fluxo_in = entrada.streams.audio[0]
+        fluxo = saida.add_stream("mp3", rate=fluxo_in.rate or 22050)
+        fluxo.bit_rate = 64000
+        for quadro in entrada.decode(fluxo_in):
+            quadro.pts = None
+            for p in fluxo.encode(quadro):
+                saida.mux(p)
+        for p in fluxo.encode(None):
+            saida.mux(p)
+        saida.close()
+        entrada.close()
+        return saida_buf.getvalue(), b"audio/mpeg"
+    except Exception:
+        return wav, b"audio/wav"
+
+
 def sintetizar(texto: str, velocidade: float = 1.0) -> bytes:
     voz = _carregar_voz()
     buf = io.BytesIO()
@@ -2737,6 +2760,35 @@ class ChaveDeAcesso:
         if path.rstrip("/").endswith("/estado/json"):
             info = await asyncio.to_thread(estado_portatil)
             await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
+            return
+        # Voz do chat web (Open WebUI) no formato da OpenAI: ditado com o Whisper e leitura com a voz Piper do portatil
+        if path.rstrip("/").endswith("/v1/audio/transcriptions") and scope.get("method") == "POST":
+            try:
+                from starlette.requests import Request as _Req
+                form = await _Req(scope, receive).form()
+                f = form.get("file")
+                dados = await f.read() if hasattr(f, "read") else bytes(f or b"")
+                texto = await asyncio.to_thread(transcrever, dados)
+                await self._resp(send, 200, json.dumps({"text": texto}, ensure_ascii=False).encode())
+            except Exception as e:
+                await self._resp(send, 500, json.dumps({"error": {"message": str(e)}}).encode())
+            return
+        if path.rstrip("/").endswith("/v1/audio/speech") and scope.get("method") == "POST":
+            body = b""
+            while True:
+                msg = await receive()
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            try:
+                pedido = json.loads(body or b"{}")
+                texto = str(pedido.get("input") or "")[:4000]
+                vel = float(pedido.get("speed") or 1.0)
+                wav = await asyncio.to_thread(sintetizar, texto, vel)
+                audio, tipo = await asyncio.to_thread(_wav_para_mp3, wav)
+                await self._resp(send, 200, audio, tipo)
+            except Exception as e:
+                await self._resp(send, 500, json.dumps({"error": {"message": str(e)}}).encode())
             return
         if path.rstrip("/").endswith("/stt") and scope.get("method") == "POST":
             body = b""

@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 5.5
+version: 5.6
 """
 import asyncio
 import json
@@ -248,6 +248,29 @@ def _quer_web(texto: str) -> bool:
     if PEDE_WEB_2.search(t):
         return True
     return bool(AGORA_WEB.search(t)) and ("?" in t or re.match(r"^\W*(qual|quais|quem|quando|onde|como|quanto|o que|que|h[aá]|diz|sabes)", t, re.IGNORECASE))
+
+
+_CTX_CACHE = {"t": 0.0, "n": 65536}
+
+
+def _ctx_llama() -> int:
+    """Contexto do servidor do Qwen4 (64k por defeito; 128k se escolhido no instalador). Lido do servidor, com cache de 1 min."""
+    if time.time() - _CTX_CACHE["t"] < 60:
+        return _CTX_CACHE["n"]
+    n = 0
+    try:
+        r = httpx.get("http://127.0.0.1:8081/v1/models", timeout=3).json()
+        for m in r.get("data") or []:
+            n = int(m.get("context_length") or (m.get("meta") or {}).get("n_ctx") or 0) or n
+    except Exception:
+        pass
+    if not n:
+        try:
+            n = int((httpx.get("http://127.0.0.1:8081/props", timeout=3).json().get("default_generation_settings") or {}).get("n_ctx") or 0)
+        except Exception:
+            pass
+    _CTX_CACHE.update(t=time.time(), n=n if n >= 8192 else 65536)
+    return _CTX_CACHE["n"]
 
 
 def _sem_web(t: str) -> str:
@@ -1159,7 +1182,7 @@ class Filter:
             # (resultados da pesquisa web, anexos): o pedido em si nao passa de ~40k.
             # Contagem exata: o pedido fica abaixo de ~36k tokens, deixando ~29k para o que o Open WebUI junta depois do filtro
             # (descricoes das ferramentas dos conectores, resultados da pesquisa web, ficheiros anexados) e para a resposta
-            orcamento = 36000 - (12000 if body.get("tool_ids") else 0) - (6000 if (body.get("features") or {}).get("web_search") else 0) \
+            orcamento = max(36000, (await asyncio.to_thread(_ctx_llama)) - 29536) - (12000 if body.get("tool_ids") else 0) - (6000 if (body.get("features") or {}).get("web_search") else 0) \
                 - (10000 if body.get("files") else 0)
             body["messages"], encolheu = await asyncio.to_thread(_caber, body["messages"], max(12000, orcamento), _contador_llama())
             if encolheu and __event_emitter__:

@@ -359,7 +359,7 @@ function Atualizar-Rec {
   $script:rec = $r
   $script:modelosDefinidos = $false
 }
-(E 'cbRam').Add_SelectionChanged({ Atualizar-Rec })
+(E 'cbRam').Add_SelectionChanged({ Atualizar-Rec; if (Get-Command Atualizar-Func -ErrorAction SilentlyContinue) { Atualizar-Func } })
 (E 'cbVram').Add_SelectionChanged({ Atualizar-Rec; Atualizar-Func })
 Atualizar-Rec
 
@@ -371,6 +371,8 @@ $func = [ordered]@{
   qwenedit = @{ t = 'Editor de imagens estilo Nano Banana (Qwen-Image-Edit 2511)'; d = 'O melhor modelo aberto para editar fotos e criar imagens a partir de instruções (muda o fundo, a roupa, o estilo, junta fotos; escreve texto). ~24 GB. Demora 1-3 minutos por imagem numa placa de 8 GB.'; v = $false }
   video    = @{ t = 'Gerador de vídeos (Wan 2.2 5B)'; d = 'Vídeos curtos a partir de texto, no ComfyUI (~18 GB). Lento numa placa de 8 GB.'; v = $false }
   basalt   = @{ t = 'Motor Basalt para o Qwen4 (recomendado)'; d = 'Motor feito para placas RTX 50: a mesma resposta 2-3x mais depressa que o llama.cpp (60-140 tok/s). Mais ~39 GB de download. Usa o mesmo nome (qwen4-q4); se não arrancar, fica o llama.cpp.'; v = $true }
+  contexto128 = @{ t = 'Contexto maior no Qwen4 (128 mil tokens)'; d = 'Cabem documentos e código muito longos sem cortes. Fica um pouco mais lento (o dobro da memória de conversa na placa). Por defeito são 64 mil tokens.'; v = $false }
+  flashnext = @{ t = 'Modelo maior Qwen3.8-Flash-Next (176B, precisa de 96 GB de RAM)'; d = 'Mais forte que o Qwen4-35B em várias tarefas, mas é enorme: 66 GB de download na versão mais pequena (acima de 120 GB de RAM: a versão NVFP4, quase igual ao original). Só fica disponível com RAM suficiente. Aparece no seletor como qwen3.8-flash-next.'; v = $false }
   conect   = @{ t = 'Conectores e voz natural'; d = 'Tesla, solar, TV, soundbar, GitHub e ficheiros do portátil; voz portuguesa (Piper).'; v = $true }
   whisper  = @{ t = 'Ditado pelo portátil (Whisper)'; d = 'Transcrição de voz mais precisa em português de Portugal (~0,5 GB).'; v = $true }
   repos    = @{ t = 'Copiar os teus projetos do GitHub'; d = 'A IA passa a conhecer o código das tuas apps (precisa do token do GitHub).'; v = $true }
@@ -379,6 +381,7 @@ $func = [ordered]@{
   acoesauto = @{ t = 'Aceitar ações automaticamente no chat do PC'; d = 'Desligado (manual): no chat web a IA pede a tua autorização antes de trancar o carro, ligar a TV ou escrever ficheiros. Ligado (automático): faz sem perguntar. Na app do telemóvel escolhes nas Definições.'; v = $false }
   tailscale= @{ t = 'Acesso fora de casa (Tailscale)'; d = 'Liga o telemóvel ao portátil em qualquer lado, de forma segura.'; v = $true }
   funnel   = @{ t = 'Endereço público (Funnel)'; d = 'Para o Cockpit no Tesla e a app sem Tailscale no telemóvel.'; v = $true }
+  mfa      = @{ t = 'Verificação em dois passos no chat web'; d = 'Ao entrar no chat pelo browser pede também um código do telemóvel (Google Authenticator, Microsoft Authenticator...). Recomendado com o endereço público ligado. A app do telemóvel não é afetada.'; v = $true }
   arranque = @{ t = 'Arrancar com o Windows'; d = 'A IA fica pronta sempre que ligas o portátil.'; v = $true }
   acordado = @{ t = 'Não adormecer ligado à corrente'; d = 'Para o telemóvel encontrar sempre o portátil.'; v = $true }
   tampa    = @{ t = 'Funcionar com a tampa fechada'; d = 'Só quando está ligado à corrente.'; v = $false }
@@ -451,6 +454,11 @@ function Atualizar-Func {
   $blackwell = $gpuNome -match 'RTX\s*50\d\d|RTX PRO \d+ Blackwell|Blackwell'
   $cbFunc.basalt.IsEnabled = $blackwell -and -not $semGpu
   if (-not $cbFunc.basalt.IsEnabled) { $cbFunc.basalt.IsChecked = $false }
+  $comBasalt = [bool]$cbFunc.basalt.IsChecked -and [bool]$cbFunc.basalt.IsEnabled
+  $cbFunc.contexto128.IsEnabled = $comBasalt
+  if (-not $comBasalt) { $cbFunc.contexto128.IsChecked = $false }
+  $cbFunc.flashnext.IsEnabled = $comBasalt -and ((RamSel) -ge 88)
+  if (-not $cbFunc.flashnext.IsEnabled) { $cbFunc.flashnext.IsChecked = $false }
   if ([bool]$cbFunc.video.IsChecked -and -not $semGpu) { $cbFunc.imagens.IsChecked = $true; $cbFunc.imagens.IsEnabled = $false }
   elseif (-not $semGpu) { $cbFunc.imagens.IsEnabled = $true }
   if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.flux.IsChecked = $false; $cbFunc.qwenedit.IsChecked = $false; $cbFunc.video.IsChecked = $false }
@@ -458,7 +466,7 @@ function Atualizar-Func {
   foreach ($k in 'whisper', 'repos', 'executar', 'acoesauto') { $cbFunc[$k].IsEnabled = $con }
   $cbFunc.funnel.IsEnabled = [bool]$cbFunc.tailscale.IsChecked
 }
-foreach ($k in 'imagens', 'conect', 'tailscale', 'video') { $cbFunc[$k].Add_Click({ Atualizar-Func }) }
+foreach ($k in 'imagens', 'conect', 'tailscale', 'video', 'basalt') { $cbFunc[$k].Add_Click({ Atualizar-Func }) }
 if ($conCfg -and $conCfg.PSObject.Properties['permitir_executar']) { $cbFunc.executar.IsChecked = [bool]$conCfg.permitir_executar }
 if ($conCfg -and $conCfg.PSObject.Properties['aceitar_acoes_web']) { $cbFunc.acoesauto.IsChecked = ([string]$conCfg.aceitar_acoes_web -eq 'auto') }
 Atualizar-Func
@@ -678,6 +686,9 @@ function Comecar {
     semTailscale = -not [bool]$cbFunc.tailscale.IsChecked; funnel = [bool]$cbFunc.funnel.IsChecked -and [bool]$cbFunc.tailscale.IsChecked
     semArranque = -not [bool]$cbFunc.arranque.IsChecked; acordado = [bool]$cbFunc.acordado.IsChecked; tampa = [bool]$cbFunc.tampa.IsChecked
     basalt = [bool]$cbFunc.basalt.IsChecked -and [bool]$cbFunc.basalt.IsEnabled
+    contexto128 = [bool]$cbFunc.contexto128.IsChecked -and [bool]$cbFunc.contexto128.IsEnabled
+    flashnext = [bool]$cbFunc.flashnext.IsChecked -and [bool]$cbFunc.flashnext.IsEnabled
+    mfa = [bool]$cbFunc.mfa.IsChecked
     modeloGrande = $g; modeloRapido = $r; modelosExtra = $ex
     contexto = [int](((E 'cbCtx').SelectedItem -replace '\D', '')) * 1024
     contextoManual = ([int](((E 'cbCtx').SelectedItem -replace '\D', '')) * 1024) -ne [int]$script:rec.contexto
