@@ -28,6 +28,18 @@ def main() -> int:
                     mudou += 1
             except OSError:
                 pass
+    # Selecao de varias perguntas na seccao "Acompanhamento" do chat (script servido de /static)
+    tag = '<script src="/static/ia-local-acompanhamento.js" defer></script>'
+    for raiz in (base / "frontend", base / "build"):
+        idx = raiz / "index.html"
+        if idx.exists():
+            try:
+                html = idx.read_text(encoding="utf-8")
+                if tag not in html and "</head>" in html:
+                    idx.write_text(html.replace("</head>", "\t" + tag + "\n\t</head>", 1), encoding="utf-8")
+                    mudou += 1
+            except OSError:
+                pass
     # Icone do separador do browser na raiz do frontend
     for raiz in (base / "frontend", base / "build"):
         if (raiz / "favicon.png").exists():
