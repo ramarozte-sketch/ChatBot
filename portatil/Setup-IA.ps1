@@ -2276,7 +2276,23 @@ if (-not $owOk) {
         foreach ($g in @(Ler-ChavesGuardadas)) {
           try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $tokenOw = $g; break } catch { }
         }
-        if ($tokenOw) { Ok "Sessao iniciada com a chave guardada (a verificacao em dois passos esta ligada)" }
+        if (-not $tokenOw) {
+          # Sem chave guardada: o instalador cria uma chave API nova diretamente na base de dados do chat (as chaves que
+          # ja existem, como a da app do telemovel, continuam a valer). Fica guardada cifrada para as proximas vezes.
+          try {
+            $pyChave = Join-Path $webDir 'criar_chave_api.py'
+            if (-not (Descarregar "$repoRaw/criar_chave_api.py" $pyChave)) { Copy-Item (Join-Path $aqui 'criar_chave_api.py') $pyChave -Force }
+            $kNova = ([string](& $pyWeb $pyChave (Join-Path $webDir 'data\webui.db') $owEmail 2>$null | Select-Object -Last 1)).Trim()
+            if ($kNova -match '^sk-[A-Za-z0-9_-]{16,}$') {
+              Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kNova" } -TimeoutSec 15 | Out-Null
+              $tokenOw = $kNova
+              Add-Type -AssemblyName System.Security
+              $cifra = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($kNova), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
+              [IO.File]::WriteAllText((Join-Path $webDir 'chave-api.dat'), [Convert]::ToBase64String($cifra))
+            }
+          } catch { }
+        }
+        if ($tokenOw) { Ok "Sessao iniciada com a chave API do instalador (a verificacao em dois passos esta ligada)" }
         else { Aviso "A conta tem verificacao em dois passos e nao ha chave API guardada que funcione: a configuracao do chat fica como estava. Para resolver: no chat web, Definicoes > Conta > Chaves API > criar, e cola a chave no ficheiro 'chave-api.txt' na pasta open-webui; depois corre o instalador outra vez." }
       }
     } catch { Aviso "Nao consegui criar nem entrar na conta do Open WebUI. Se ja tinhas uma conta com outros dados, apaga a pasta open-webui\data e corre de novo." }

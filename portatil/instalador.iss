@@ -45,6 +45,7 @@ Source: "Mostrar-Dados.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_media.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_auto.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_ficheiros.py"; DestDir: "{app}"; Flags: ignoreversion
+Source: "criar_chave_api.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "ia_local_pasta.py"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Testar-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "testes\testar_ia.py"; DestDir: "{app}\testes"; Flags: ignoreversion
