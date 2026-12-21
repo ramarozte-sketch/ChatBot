@@ -1394,9 +1394,8 @@ class Filter:
             msgs = body.get("messages") or []
             if not msgs or msgs[-1].get("role") != "assistant":
                 return body
-            pedido = next((m for m in reversed(msgs[:-1]) if m.get("role") == "user"), None)
-            if not pedido or not PEDIDO.search(_texto(pedido)):
-                return body
+            # Garantia: qualquer bloco de codigo longo na resposta vira ficheiro (nunca linha a linha no chat),
+            # mesmo que o pedido nao tenha dito "ficheiro" nem "criar".
             texto = _texto(msgs[-1])
             blocos = [b for b in BLOCO.finditer(texto) if b.group(2).count("\n") + 1 >= self.valves.linhas_minimas]
             chat = _chat_id(body)
@@ -1405,7 +1404,7 @@ class Filter:
                 msgs[-1]["content"] = texto + "\n\n\u26A0\uFE0F Nao foi gravado nenhum ficheiro (a resposta nao trouxe o codigo). Pede outra vez: \"escreve o ficheiro completo\"."
                 body["messages"] = msgs
                 return body
-            if not blocos or not chat or not token:
+            if not blocos:
                 return body
             b = max(blocos, key=lambda x: len(x.group(2)))
             lang = (b.group(1) or "").lower()
@@ -1420,10 +1419,18 @@ class Filter:
                 headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=20) as r:
-                if r.status != 200:
-                    return body
-            aviso = f"Ficheiro **{nome}** criado no portatil ({codigo.count(chr(10)) + 1} linhas). Abre-o na aba Ficheiros (app) ou no Painel IA Local."
+            gravado = False
+            if chat and token:
+                try:
+                    with urllib.request.urlopen(req, timeout=20) as r:
+                        gravado = r.status == 200
+                except Exception:
+                    gravado = False
+            if gravado:
+                aviso = f"Ficheiro **{nome}** criado no portatil ({codigo.count(chr(10)) + 1} linhas). Abre-o na aba Ficheiros (app) ou no Painel IA Local."
+            else:
+                # Nao mostrar o codigo no chat mesmo quando nao foi possivel gravar: pede-se o ficheiro outra vez
+                aviso = "\u26A0\uFE0F Nao consegui gravar o ficheiro. Pede outra vez: \"escreve o ficheiro completo\"."
             novo = texto[: b.start()] + aviso + texto[b.end():]
             msgs[-1]["content"] = novo
             body["messages"] = msgs
