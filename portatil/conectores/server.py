@@ -1144,6 +1144,9 @@ def pc_executar(comando: str, pasta: str = "", tempo_max_s: int = 120) -> str:
 def pc_python(codigo: str, pasta: str = "", tempo_max_s: int = 120) -> str:
     """Corre um programa Python no portatil (numa pasta autorizada) e devolve o que ele escreve. Para criar um Excel/Word/CSV pede antes a ferramenta "Ficheiros: criar"; os ficheiros que este programa gravar tambem sao copiados para a aba Ficheiros da conversa."""
     cwd = _safe(pasta) if pasta else _roots()[0]
+    if not os.path.isdir(cwd):
+        # Antes o Windows devolvia "[WinError 267] O nome do diretorio e invalido" sem explicar nada
+        return f"Pasta invalida: {pasta or cwd}. Deixa o campo 'pasta' vazio ou indica uma pasta existente no portatil. Para ler um ficheiro desta conversa, usa 'Ficheiros: ler' primeiro."
     with tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8") as f:
         f.write(codigo)
         nome = f.name
