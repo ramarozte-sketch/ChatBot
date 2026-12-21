@@ -2282,7 +2282,10 @@ if (-not $owOk) {
           try {
             $pyChave = Join-Path $webDir 'criar_chave_api.py'
             if (-not (Descarregar "$repoRaw/criar_chave_api.py" $pyChave)) { Copy-Item (Join-Path $aqui 'criar_chave_api.py') $pyChave -Force }
-            $kNova = ([string](& $pyWeb $pyChave (Join-Path $webDir 'data\webui.db') $owEmail 2>$null | Select-Object -Last 1)).Trim()
+            # Erros visiveis (antes iam para o lado): ficam no registo do instalador para o diagnostico
+            $saidaChave = & $pyWeb $pyChave (Join-Path $webDir 'data\webui.db') $owEmail 2>&1
+            $kNova = ([string]($saidaChave | Where-Object { $_ -match '^sk-' } | Select-Object -Last 1)).Trim()
+            if (-not $kNova) { Aviso ("Nao consegui criar a chave API diretamente no chat: " + (($saidaChave | Select-Object -Last 2) -join ' | ')) }
             if ($kNova -match '^sk-[A-Za-z0-9_-]{16,}$') {
               Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kNova" } -TimeoutSec 15 | Out-Null
               $tokenOw = $kNova
@@ -2291,7 +2294,7 @@ if (-not $owOk) {
               $cifra = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($kNova), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
               [IO.File]::WriteAllText((Join-Path $webDir 'chave-api.dat'), [Convert]::ToBase64String($cifra))
             }
-          } catch { }
+          } catch { Aviso ("Chave API do instalador: " + $_.Exception.Message) }
         }
         if ($tokenOw) { Ok "Sessao iniciada com a chave API do instalador (a verificacao em dois passos esta ligada)" }
         else { Aviso "A conta tem verificacao em dois passos e nao ha chave API guardada que funcione: a configuracao do chat fica como estava. Para resolver: no chat web, Definicoes > Conta > Chaves API > criar, e cola a chave no ficheiro 'chave-api.txt' na pasta open-webui; depois corre o instalador outra vez." }
