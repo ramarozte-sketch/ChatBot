@@ -192,6 +192,19 @@ enum class Profile(val label: String, val instruction: String, val temperature: 
 /** Escolha automatica do modelo (rapido para perguntas simples, grande para codigo e analise). */
 const val AUTO_MODEL = "✦ Automático"
 
+/** Editor de imagens do portátil (Qwen-Image-Edit), servido pelo Open WebUI. */
+const val EDIT_MODEL = "ia_local_media.editar"
+
+/** Nome do modelo para mostrar (os do portátil têm nomes técnicos). */
+fun modelLabel(id: String): String = when (id) {
+    EDIT_MODEL -> "Editar foto (com instruções)"
+    "ia_local_media.imagem" -> "Criar imagem (rápida)"
+    "ia_local_media.imagem_flux" -> "Criar imagem (Flux)"
+    "ia_local_media.video" -> "Criar vídeo"
+    "ia_local_auto.auto" -> "Automático do portátil"
+    else -> id
+}
+
 /** Prefixo dos modelos da nuvem no seletor de modelos. */
 const val CLOUD_PREFIX = "☁ "
 

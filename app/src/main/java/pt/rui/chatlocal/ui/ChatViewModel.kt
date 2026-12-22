@@ -41,6 +41,7 @@ import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
 import pt.rui.chatlocal.data.CLOUD_PREFIX
 import pt.rui.chatlocal.data.AUTO_MODEL
+import pt.rui.chatlocal.data.EDIT_MODEL
 import pt.rui.chatlocal.data.Profile
 import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Conversation
@@ -1599,8 +1600,15 @@ class ChatViewModel(private val app: Application) {
                         Endpoint.cloud(s)
                     } else localEndpoint()
                 }
+                // Editar fotos: com uma foto anexada (ou a continuar a imagem anterior) o pedido vai para o editor do portatil,
+                // mesmo que o modelo escolhido seja o Flux, que so cria imagens novas e ignorava a foto
+                val aEditar = if (isCloud) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
+                if (aEditar.isNotEmpty()) {
+                    realModel = EDIT_MODEL
+                    updateAssistant(assistant.id) { it.copy(model = EDIT_MODEL) }
+                }
                 // Conectores disponiveis (servidor MCP no portatil)
-                val tools: List<McpTool> = if (s.connectorsEnabled && _ui.value.connectors.any { it.enabled }) {
+                val tools: List<McpTool> = if (aEditar.isEmpty() && s.connectorsEnabled && _ui.value.connectors.any { it.enabled }) {
                     setStatus("A ligar aos conectores…")
                     val (list, failed) = loadTools()
                     setStatus(null)
@@ -1632,6 +1640,7 @@ class ChatViewModel(private val app: Application) {
                 }
                 // Imagem anexada + pedido para a alterar ("adiciona ovelhas...", "tira o fundo"): edita mesmo essa imagem no portatil
                 run {
+                    if (aEditar.isNotEmpty()) return@run
                     val ultimo = history.lastOrNull { it.role == "user" } ?: return@run
                     val anexo = ultimo.attachments.firstOrNull { it.isImage } ?: return@run
                     if (!pedidoEditarImagem(ultimo.content)) return@run
@@ -1646,9 +1655,9 @@ class ChatViewModel(private val app: Application) {
                     synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
                     return@launch
                 }
-                val imageTool = s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
+                val imageTool = aEditar.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
-                val payload = buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
+                val payload = if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
                 val toolUses = mutableListOf<ToolUse>()
                 var viaProxy = true
                 var attempt = 0
@@ -1893,7 +1902,8 @@ class ChatViewModel(private val app: Application) {
         val links = if (st.settings.autoReadLinks) {
             LINK_RE.findAll(user.content).map { it.value.trimEnd('.', ',', ')', ';', '!', '?') }.distinct().take(2).toList()
         } else emptyList()
-        val doSearch = st.settings.webSearch && user.content.isNotBlank() && !cur.model.startsWith("ia_local_media.")
+        val doSearch = st.settings.webSearch && user.content.isNotBlank() && !cur.model.startsWith("ia_local_media.") &&
+            !(user.attachments.any { it.isImage } && pedidoEditarImagem(user.content))
         if (links.isEmpty() && !doSearch) return
 
         val ctx = StringBuilder()
@@ -2280,6 +2290,50 @@ class ChatViewModel(private val app: Application) {
         return (o.outWidth.takeIf { it > 0 } ?: 1024) to (o.outHeight.takeIf { it > 0 } ?: 1024)
     }
 
+    /** Fotos a enviar ao editor do portatil: as anexadas agora ou, a continuar a edicao, a ultima imagem da conversa. Vazio = nao e edicao. */
+    private fun imagensAEditar(history: List<Message>, model: String): List<Attachment> {
+        if (EDIT_MODEL !in _ui.value.models) return emptyList()
+        val user = history.lastOrNull { it.role == "user" } ?: return emptyList()
+        val txt = user.content.trim()
+        if (txt.isBlank() || txt.startsWith("/") || model == "ia_local_media.video") return emptyList()
+        val fotos = user.attachments.filter { it.isImage }.take(3)
+        if (fotos.isNotEmpty()) return if (model.startsWith("ia_local_media.") || pedidoEditarImagem(txt)) fotos else emptyList()
+        val anterior = history.lastOrNull { it.role == "assistant" } ?: return emptyList()
+        val temImagem = anterior.images.isNotEmpty() || anterior.displayed().content.contains("](data:image/")
+        val continua = temImagem && !CRIAR_NOVA.containsMatchIn(txt) && pedidoEditarImagem(txt)
+        return if (model == EDIT_MODEL || continua) listOfNotNull(ultimaImagem(history)) else emptyList()
+    }
+
+    /** A imagem mais recente da conversa, gerada ou anexada (os videos sao webp e ficam de fora). */
+    private fun ultimaImagem(history: List<Message>): Attachment? {
+        for (m in history.asReversed()) {
+            val c = m.displayed().content
+            val i = c.lastIndexOf("](data:image/")
+            if (m.role == "assistant" && i >= 0) {
+                val uri = c.substring(i + 2).substringBefore(')')
+                val mime = uri.substringAfter("data:").substringBefore(';')
+                if (mime != "image/webp") return Attachment("imagem", mime, base64 = uri.substringAfter("base64,").filterNot { it.isWhitespace() })
+            }
+            m.images.lastOrNull()?.let { n ->
+                val f = File(store.imagesDir, n)
+                if (f.isFile) return Attachment(n, if (n.endsWith(".png")) "image/png" else "image/jpeg", base64 = Base64.encodeToString(f.readBytes(), Base64.NO_WRAP))
+            }
+            if (m.role == "user") m.attachments.lastOrNull { it.isImage }?.let { return it }
+        }
+        return null
+    }
+
+    /** O editor so precisa da instrucao e das fotos (sem historico nem instrucoes de sistema). */
+    private fun editPayload(instrucao: String, fotos: List<Attachment>): JSONArray {
+        val parts = JSONArray().put(JSONObject().put("type", "text").put("text", instrucao.trim()))
+        fotos.forEach { f ->
+            parts.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:${f.mime};base64,${f.base64}")))
+        }
+        return JSONArray().put(JSONObject().put("role", "user").put("content", parts))
+    }
+
+    private val CRIAR_NOVA = Regex("(?i)\\b(cria|criar|gera|gerar|desenha|desenhar|nova imagem|outra imagem|imagem nova|faz(er)? (um|uma|outra?)|make a|create|draw)\\b")
+
     /** Verdadeiro se o texto pede para ALTERAR a imagem anexada (e nao para a descrever ou analisar). */
     private fun pedidoEditarImagem(t: String): Boolean {
         val x = t.trim()
@@ -2287,7 +2341,9 @@ class ChatViewModel(private val app: Application) {
         if (Regex("(?i)\\b(descreve|descri[cç][aã]o|analisa|an[aá]lise|explica|que\\s+\\w+\\s+(?:é|e)\\b|o\\s+que\\s+(?:é|e|vês|ves)|identifica|quantos|quantas|l[êe]\\s+o\\s+texto|traduz|resume|diz-?me|who|what|describe)\\b").containsMatchIn(x)) return false
         // Pedido de estilo ("quero a fotografia ao estilo GTA 6", "em desenho animado", "como se fosse uma pintura")
         if (Regex("(?i)\\b(ao\\s+estilo|em\\s+estilo|no\\s+estilo|estilo|style|ao\\s+jeito|[àa]\\s+maneira|como\\s+se\\s+fosse|vers[aã]o\\s+(em|de|ao|estilo)|em\\s+(desenho|cartoon|anime|pintura|aguarela|banda\\s+desenhada|pixel|lego|3d)|cartoon|anime|pixar|ghibli|gta|caricatura|aguarela)\\b").containsMatchIn(x)) return true
-        return Regex("(?i)\\b(adiciona|adicionar|acrescenta|acrescentar|p[õo]e|p[õo]r|coloca|colocar|insere|inserir|remove|remover|tira|tirar|retira|apaga|elimina|muda|mudar|altera|alterar|troca|trocar|substitui|transforma|converte|edita|editar|aplica|torna|faz|fazer|add|remove|change|replace|make|turn)\\b").containsMatchIn(x)
+        // Escrever texto na foto: escreve "Feliz Natal" / escreve Feliz Natal em baixo
+        if (Regex("(?i)\\bescrev\\w*\\b.*([\"“”«»]|\\b(na|no|em cima|em baixo|por cima|por baixo|ao centro)\\b)").containsMatchIn(x)) return true
+        return Regex("(?i)\\b(adiciona|adicionar|acrescenta|acrescentar|p[õo]e|p[õo]r|coloca|colocar|insere|inserir|remove|remover|tira|tirar|retira|apaga|elimina|muda|mudar|altera|alterar|troca|trocar|substitui|transforma|converte|edita|editar|aplica|torna|junta|juntar|combina|combinar|mistura|decora|pinta|ilumina|veste|limpa|faz|fazer|add|remove|change|replace|make|turn)\\b").containsMatchIn(x)
     }
 
     /** Núcleo img2img: envia a imagem ao ComfyUI com a instrução e guarda o resultado. */

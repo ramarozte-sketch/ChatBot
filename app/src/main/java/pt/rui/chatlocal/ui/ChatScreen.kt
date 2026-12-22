@@ -61,6 +61,7 @@ import pt.rui.chatlocal.data.Project
 import pt.rui.chatlocal.data.ResponseStyle
 import pt.rui.chatlocal.data.Source
 import pt.rui.chatlocal.data.ToolUse
+import pt.rui.chatlocal.data.modelLabel
 import pt.rui.chatlocal.ui.theme.RespostaStyle
 import java.util.Locale
 
@@ -385,7 +386,7 @@ private fun TopBar(
                 ) {
                     Column {
                         Text(
-                            st.selectedModel.ifBlank { "Escolher modelo" },
+                            modelLabel(st.selectedModel).ifBlank { "Escolher modelo" },
                             style = MaterialTheme.typography.titleMedium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -410,7 +411,7 @@ private fun TopBar(
                     }
                     st.models.forEach { m ->
                         DropdownMenuItem(
-                            text = { Text(m) },
+                            text = { Text(modelLabel(m)) },
                             leadingIcon = {
                                 if (m == st.selectedModel) Icon(Icons.Filled.Check, null, tint = MaterialTheme.colorScheme.primary)
                                 else Spacer(Modifier.size(24.dp))
@@ -1157,7 +1158,7 @@ private fun ToolUsesView(uses: List<ToolUse>) {
 
 private fun statsText(m: Alt): String {
     val parts = mutableListOf<String>()
-    if (m.model.isNotBlank()) parts += m.model
+    if (m.model.isNotBlank()) parts += modelLabel(m.model)
     if (m.durationMs > 0 && m.tokens > 0) {
         val secs = m.durationMs / 1000.0
         val tps = m.tokens / secs.coerceAtLeast(0.1)
@@ -1258,8 +1259,8 @@ private fun Composer(
     var photoUri by rememberSaveable { mutableStateOf<Uri?>(null) }
     val s = st.settings
 
-    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
-        uri?.let(vm::addImage)
+    val pickImage = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(3)) { uris ->
+        uris.take(3).forEach(vm::addImage)   // o editor junta até 3 fotos
     }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let(vm::addTextFile)
@@ -1404,7 +1405,7 @@ private fun Composer(
                                 },
                             )
                             DropdownMenuItem(
-                                text = { Text("Imagem ou captura de ecrã") },
+                                text = { Text("Fotos ou capturas (até 3)") },
                                 leadingIcon = { Icon(Icons.Outlined.Image, null) },
                                 onClick = {
                                     attachMenu = false

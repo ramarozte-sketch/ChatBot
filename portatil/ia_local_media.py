@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 2.4
+version: 2.5
 """
 import base64
 import json
@@ -152,7 +152,7 @@ def _escrever_texto(png: bytes, textos: list, em_baixo: bool = False) -> bytes:
     d0 = ImageDraw.Draw(im)
     linhas = []   # (texto, fonte, altura, cor)
     for i, t in enumerate(textos):
-        tam = int(H * (0.12 if i == 0 else 0.05))
+        tam = int(min(H, W) * (0.12 if i == 0 else 0.05))   # pelo lado menor: numa foto ao alto o titulo tapava metade
         while True:
             f = _fonte(tam)
             partes, atual = [], ""
@@ -192,6 +192,15 @@ def _escrever_texto(png: bytes, textos: list, em_baixo: bool = False) -> bytes:
         d1.text((x, y), t, font=f, fill=cor, stroke_width=max(1, int(f.size * 0.035)), stroke_fill="#0B1530")
     s = io.BytesIO()
     im.convert("RGB").save(s, "PNG")
+    return s.getvalue()
+
+
+def _direita(dados: bytes) -> bytes:
+    """A foto na orientacao certa (os telemoveis guardam-na deitada e com uma marca de rotacao)."""
+    import io
+    from PIL import Image, ImageOps
+    s = io.BytesIO()
+    ImageOps.exif_transpose(Image.open(io.BytesIO(dados))).convert("RGB").save(s, "PNG")
     return s.getvalue()
 
 
@@ -572,16 +581,15 @@ def _traduzir_edicao(pedido: str) -> str:
     return txt
 
 
-def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
-    # Com 2-3 fotos nao se usa a Lightning (4 passos). Experimental: ainda por confirmar no portatil se junta melhor as fotos.
-    varias = len(nomes) >= 2
+def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list, lento: bool = False) -> dict:
+    # "alta qualidade" no pedido: sem a Lightning (12 passos em vez de 4, cerca de 6 vezes mais demorado). Experimental.
     wf = {
         "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": cfg["unet"]}},
         "5": {"class_type": "CLIPLoader", "inputs": {"clip_name": cfg["clip"], "type": "qwen_image", "device": "default"}},
         "6": {"class_type": "VAELoader", "inputs": {"vae_name": cfg["vae"]}},
     }
     modelo_base = "1"
-    if not varias:
+    if not lento:
         wf["2"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": cfg["lora"], "strength_model": 1.0}}
         modelo_base = "2"
     wf["3"] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": [modelo_base, 0], "shift": 3.0}}
@@ -590,9 +598,7 @@ def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
     neg = {"clip": ["5", 0], "prompt": "", "vae": ["6", 0]}
     for i, n in enumerate(nomes[:3], start=1):
         wf[f"1{i}"] = {"class_type": "LoadImage", "inputs": {"image": n}}
-        # com varias fotos, as de referencia (2a, 3a) ficam mais pequenas: menos trabalho para o codificador de texto,
-        # que ja esta sob pressao de memoria; a 1a (a base) mantem a resolucao
-        mpx = 1.0 if (i == 1 or not varias) else 0.6
+        mpx = 1.0
         wf[f"2{i}"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": [f"1{i}", 0], "upscale_method": "lanczos", "megapixels": mpx, "resolution_steps": 1}}
         pos[f"image{i}"] = [f"2{i}", 0]
         neg[f"image{i}"] = [f"2{i}", 0]
@@ -604,7 +610,7 @@ def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
         wf["9"] = {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}}
     wf["10"] = {"class_type": "KSampler", "inputs": {
         "model": ["4", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["9", 0],
-        "seed": secrets.randbelow(2**31 - 1) + 1, "steps": 12 if varias else 4, "cfg": 2.5 if varias else 1.0,
+        "seed": secrets.randbelow(2**31 - 1) + 1, "steps": 12 if lento else 4, "cfg": 2.5 if lento else 1.0,
         "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}}
     wf["30"] = {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["6", 0]}}
     wf["31"] = {"class_type": "SaveImage", "inputs": {"images": ["30", 0], "filename_prefix": "IA-Local-Edit"}}
@@ -643,7 +649,9 @@ class Pipe:
             return "O ComfyUI nao esta a correr. Liga-o pelo icone 'Imagens' junto ao relogio e tenta outra vez."
         if modelo.endswith("video"):
             return self._video(pedido)
-        if modelo.endswith("editar"):
+        ult = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+        tem_foto = isinstance(ult.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in ult["content"])
+        if modelo.endswith("editar") or tem_foto:   # com uma foto na mensagem e para a editar: os outros modelos ignoravam-na
             return self._editar(pedido, msgs, body)
         if modelo.endswith("imagem_flux"):
             return self._imagem_flux(pedido)
@@ -754,6 +762,17 @@ class Pipe:
             pedido_en = _melhorar_pedido(pedido, "image", bool(_COM_TEXTO.search(pedido)))   # imagem nova: descricao do desenho, sem letras
         else:
             pedido_en = _traduzir_edicao(pedido)
+        if por_cima and len(imagens) == 1 and len(resto) <= 12 and not re.search(r"\b(corrig|troca|substitu|muda|alter|errad|apaga|remov|tira)\w*", pedido, re.IGNORECASE):
+            # So escrever um texto na foto: escreve-se por cima da original, sem a redesenhar (imediato e a foto fica igual)
+            try:
+                png = _escrever_texto(_direita(imagens[0]), textos, bool(re.search(r"\b(em baixo|no fundo|rodap[eé]|na parte de baixo)\b", pedido, re.IGNORECASE)))
+                pasta = Path.home() / "Imagens IA"
+                pasta.mkdir(parents=True, exist_ok=True)
+                (pasta / f"edicao-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)
+                yield f"*Texto na imagem: {' / '.join(textos)}*\n\n![imagem](data:image/png;base64," + base64.b64encode(png).decode() + ")\n"
+                return
+            except Exception as e:
+                print(f"[ia_local_media] texto direto falhou, sigo pelo editor: {type(e).__name__}: {e}", flush=True)
         yield f"*Instrucao usada: {pedido_en}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if por_cima else "")
         _libertar_texto()
         pausado, _ = _preparar_placa(20)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
@@ -761,7 +780,7 @@ class Pipe:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
             nomes = [_carregar_comfy(b) for b in imagens]
-            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes)
+            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes, bool(re.search(r"\b(alta|m[aá]xima|mais|melhor) qualidade\b", pedido, re.IGNORECASE)))
             saida = None
             for tipo, v in _executar(wf, 900, "A processar..."):
                 if tipo == "p":
