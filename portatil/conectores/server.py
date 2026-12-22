@@ -630,7 +630,10 @@ def _obter_apk(projeto: str) -> str:
     except RuntimeError as e:
         erros.append(str(e))
     try:
-        arts = [a for a in _gh("GET", f"/repos/{nome}/actions/artifacts", params={"per_page": 50}).json().get("artifacts") or [] if not a.get("expired")]
+        todos = _gh("GET", f"/repos/{nome}/actions/artifacts", params={"per_page": 50}).json().get("artifacts") or []
+        arts = [a for a in todos if not a.get("expired")]
+        if todos and not arts:
+            erros.append(f"o APK da compilacao de {todos[0]['created_at'][:10]} ja foi apagado pelo GitHub (guarda-os 90 dias); e preciso compilar outra vez em Actions > Run workflow")
         do_ramo = [a for a in arts if (a.get("workflow_run") or {}).get("head_branch") == ramo] or arts
         # primeiro os que dizem "apk" ou "release" no nome; os relatorios de testes ficam para o fim
         do_ramo.sort(key=lambda a: a["created_at"], reverse=True)
