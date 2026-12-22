@@ -144,7 +144,7 @@ private fun ChatScreen(
     }
 
     var filesDialog by remember { mutableStateOf(false) }
-    if (filesDialog) st.current?.let { FilesDialog(vm, it.id) { filesDialog = false } }
+    if (filesDialog) st.current?.let { FilesDialog(vm, it) { filesDialog = false } }
     var renameTarget by remember { mutableStateOf<Conversation?>(null) }
     var deleteTarget by remember { mutableStateOf<Conversation?>(null) }
     var projectEdit by remember { mutableStateOf<Project?>(null) }

@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.3
+version: 6.4
 """
 import asyncio
 import difflib
@@ -707,8 +707,31 @@ def _guardar_versao(chat: str, nome: str, texto: str) -> None:
         _log(f"nao guardei a versao anterior: {e}")
 
 
+def _marcar_conversa(body: dict, request) -> None:
+    """A app do telemovel diz de que conversa e o pedido (cabecalho X-IA-Local-Conversa): os ficheiros ficam na pasta dessa conversa
+    e aparecem na app. Antes a pasta saia da primeira mensagem, com um nome que a app nao conhecia (e igual em conversas parecidas)."""
+    try:
+        cid = str(request.headers.get("x-ia-local-conversa") or "") if request is not None else ""
+    except Exception:
+        cid = ""
+    if not re.fullmatch(r"app-[A-Za-z0-9-]{8,60}", cid):
+        return
+    antiga = _pasta_chat(_chat_id(body)) if not (body.get("metadata") or {}).get("chat_id") else ""
+    if not isinstance(body.get("metadata"), dict):
+        body["metadata"] = {}
+    body["metadata"]["ia_local_conversa"] = cid
+    raiz = Path.home() / "IA-Local-ficheiros"
+    try:   # conversa comecada com a app antiga: leva os ficheiros atras
+        if antiga.startswith("web-tel-") and (raiz / antiga).is_dir() and not (raiz / _pasta_chat(cid)).exists():
+            (raiz / antiga).rename(raiz / _pasta_chat(cid))
+    except OSError as e:
+        _log(f"pasta da conversa: {e}")
+
+
 def _chat_id(body: dict) -> str:
     md = body.get("metadata") or {}
+    if md.get("ia_local_conversa"):
+        return str(md["ia_local_conversa"])
     cid = str(md.get("chat_id") or body.get("chat_id") or "")
     if cid:
         return cid
@@ -2046,6 +2069,7 @@ class Filter:
         modelo_pedido = str(body.get("model") or "")
         if "ia_local_media" in modelo_pedido:
             return body   # gerar/editar imagens e videos: o pedido segue tal como foi escrito
+        _marcar_conversa(body, __request__)
         # Historico sem raciocinios antigos (ocupavam o contexto e faziam cortar as respostas)
         for m in body.get("messages") or []:
             if m.get("role") == "assistant" and isinstance(m.get("content"), str):

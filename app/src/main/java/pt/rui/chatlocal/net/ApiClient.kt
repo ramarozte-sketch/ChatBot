@@ -129,6 +129,8 @@ class ApiClient {
         thinking: Boolean,
         tools: JSONArray? = null,
         viaProxy: Boolean = true,
+        /** Identifica a conversa no portatil, para os ficheiros criados ficarem na pasta dela. */
+        convId: String = "",
     ): Call {
         val body = JSONObject()
             .put("model", model)
@@ -148,6 +150,7 @@ class ApiClient {
             .url(ep.base + path)
             .auth(ep)
             .header("Accept", "text/event-stream")
+            .apply { if (convId.isNotBlank() && ep.local) header("X-IA-Local-Conversa", "app-$convId") }
             .post(body.toString().toRequestBody(json))
             .build()
         return http.newCall(req)

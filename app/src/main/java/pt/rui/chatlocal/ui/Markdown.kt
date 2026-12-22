@@ -18,6 +18,7 @@ import java.nio.ByteBuffer
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.height
 import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
@@ -366,7 +367,9 @@ private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean
         )
     } else {
         val bmp = remember(data) { BitmapFactory.decodeByteArray(data, 0, data.size) }
-        if (bmp != null) Image(bmp.asImageBitmap(), alt, Modifier.fillMaxWidth().clip(shape), contentScale = ContentScale.FillWidth)
+        var aberta by remember { mutableStateOf(false) }
+        if (bmp != null) Image(bmp.asImageBitmap(), alt, Modifier.fillMaxWidth().clip(shape).clickable { aberta = true }, contentScale = ContentScale.FillWidth)
+        if (aberta) PictureViewer(remember(b64) { ChatPicture(alt.ifBlank { "Imagem" }, mime, b64 = b64) }) { aberta = false }
     }
 }
 

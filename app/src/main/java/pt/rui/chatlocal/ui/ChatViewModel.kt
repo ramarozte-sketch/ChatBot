@@ -1668,7 +1668,7 @@ class ChatViewModel(private val app: Application) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
                     val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS
-                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && !emptyRetry, if (offerTools) toolsJson else null, viaProxy)
+                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && !emptyRetry, if (offerTools) toolsJson else null, viaProxy, conv.id)
                     call = c
                     try {
                         api.stream(c) { d ->
@@ -2094,6 +2094,7 @@ class ChatViewModel(private val app: Application) {
     fun setImagePrompt(p: String) = _ui.update { it.copy(imagePrompt = p) }
     fun clearImageError() = _ui.update { it.copy(imageError = null) }
 
+    val imagesDir: File get() = store.imagesDir
     fun imageFile(img: GeneratedImage): File = File(store.imagesDir, img.file)
 
     /** Endereco do ComfyUI: o configurado, ou o do portatil na porta 8188. */

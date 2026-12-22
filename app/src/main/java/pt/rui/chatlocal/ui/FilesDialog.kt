@@ -2,6 +2,9 @@ package pt.rui.chatlocal.ui
 
 import android.content.Intent
 import android.net.Uri
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -9,23 +12,43 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import pt.rui.chatlocal.data.Conversation
+import java.security.MessageDigest
 import org.json.JSONObject
 
-/** Mesmo calculo da pasta que o portatil usa (server.py: _slug). */
-private fun folderFor(convId: String): String =
-    "telemovel-" + (convId.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.', '_').ifBlank { "x" }).take(40)
+private fun slug(t: String): String = t.replace(Regex("[^A-Za-z0-9._-]+"), "-").trim('-', '.', '_').ifBlank { "x" }.take(40)
+
+/**
+ * Pastas do portatil onde podem estar os ficheiros desta conversa: criados por um conector ("telemovel-"), pelo filtro do chat
+ * ("web-app-"; antes da versao 5.2 "web-tel-" + hash da primeira mensagem) ou no chat do PC, se a conversa estiver sincronizada.
+ */
+private fun foldersFor(c: Conversation): Set<String> {
+    val sha = { t: String -> MessageDigest.getInstance("SHA-1").digest(t.toByteArray()).joinToString("") { "%02x".format(it) }.take(12) }
+    val first = c.messages.firstOrNull { it.role == "user" }?.content.orEmpty()
+    return setOfNotNull("telemovel-" + slug(c.id), "web-" + slug("app-" + c.id), c.remoteId?.let { "web-" + slug(it) },
+        first.takeIf { it.isNotBlank() }?.let { "web-tel-" + sha(it.trim()) })
+}
 
 /** Aba "Ficheiros": os que a IA criou no portatil. Com [convId], so os desta conversa. */
 @Composable
-fun FilesDialog(vm: ChatViewModel, convId: String?, onClose: () -> Unit) {
+fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
+    val convId = conv?.id
+    val pics by produceState(emptyList<ChatPicture>(), conv) { value = conv?.let { c -> withContext(Dispatchers.Default) { picturesOf(c, vm.imagesDir) } }.orEmpty() }
+    var viewing by remember { mutableStateOf<ChatPicture?>(null) }
     val scope = rememberCoroutineScope()
     val ctx = LocalContext.current
     val clip = LocalClipboardManager.current
@@ -37,7 +60,7 @@ fun FilesDialog(vm: ChatViewModel, convId: String?, onClose: () -> Unit) {
     LaunchedEffect(Unit) {
         vm.laptopFiles().onSuccess { arr ->
             val all = (0 until arr.length()).map { arr.getJSONObject(it) }
-            groups = if (convId == null) all else all.filter { it.optString("pasta") == folderFor(convId) }
+            groups = if (convId == null) all else foldersFor(conv!!).let { ps -> all.filter { it.optString("pasta") in ps } }
         }.onFailure { error = it.message }
     }
     LaunchedEffect(open) {
@@ -45,6 +68,7 @@ fun FilesDialog(vm: ChatViewModel, convId: String?, onClose: () -> Unit) {
         open?.let { (f, n) -> vm.laptopFileText(f, n).onSuccess { text = it }.onFailure { text = "Não consegui abrir: ${it.message}" } }
     }
 
+    viewing?.let { p -> PictureViewer(p) { viewing = null } }
     AlertDialog(
         onDismissRequest = { if (open != null) open = null else onClose() },
         title = { Text(open?.second ?: if (convId == null) "Ficheiros no portátil" else "Ficheiros desta conversa") },
@@ -69,10 +93,25 @@ fun FilesDialog(vm: ChatViewModel, convId: String?, onClose: () -> Unit) {
                 }
             } else {
                 Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (pics.isNotEmpty()) {
+                        Text("Imagens (${pics.size})", style = MaterialTheme.typography.titleSmall)
+                        pics.forEach { p ->
+                            Row(
+                                Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { viewing = p }.padding(4.dp),
+                                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Box(Modifier.size(72.dp).clip(RoundedCornerShape(8.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
+                                    pictureBitmap(p, 256)?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                                }
+                                Text(p.label, maxLines = 2, modifier = Modifier.weight(1f))
+                            }
+                        }
+                        if (error != null || !groups.isNullOrEmpty()) Text("Ficheiros", style = MaterialTheme.typography.titleSmall)
+                    }
                     when {
                         error != null -> Text(error!!, color = MaterialTheme.colorScheme.error)
                         groups == null -> Text("A procurar no portátil…")
-                        groups!!.isEmpty() -> Text("Ainda não há ficheiros" + if (convId != null) " nesta conversa. Pede à IA para criar um (ex.: \"cria o ficheiro snake.html\")." else ".")
+                        groups!!.isEmpty() -> if (pics.isEmpty()) Text("Ainda não há ficheiros" + if (convId != null) " nesta conversa. Pede à IA para criar um (ex.: \"cria o ficheiro snake.html\")." else ".")
                         else -> groups!!.forEach { g ->
                             if (convId == null) Text(g.optString("titulo"), style = MaterialTheme.typography.titleSmall)
                             val fs = g.optJSONArray("ficheiros")
