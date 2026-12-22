@@ -1799,7 +1799,7 @@ class ChatViewModel(private val app: Application) {
                         }
                         toolUses += ToolUse(tool?.title ?: pc.name, args.toString(), outcome.first.take(3000), outcome.second)
                         updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
-                        payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(8000)))
+                        payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(28000)))
                     }
                     setStatus(null)
                     if (onlyImages) {
@@ -2054,7 +2054,8 @@ class ChatViewModel(private val app: Application) {
                 append("\n\nTens acesso a conectores (ferramentas): ").append(names).append(". ")
                 append("O conector do portátil inclui Tesla (Tessie), produção solar Growatt, TV Sony Bravia, soundbar Samsung, GitHub e ficheiros do PC. ")
                 append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
-                append("Depois de usares um conector, responde com base no resultado, de forma curta.")
+                append("Depois de usares um conector, responde com base no resultado, de forma curta. ")
+                append("Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (uma vez por zona) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir.")
             }
             if (withImages) {
                 append("\n\nQuando o utilizador pedir uma imagem, um desenho ou uma ilustração, usa a ferramenta gerar_imagem ")
@@ -2496,7 +2497,7 @@ class ChatViewModel(private val app: Application) {
             "^(lembra-te|lembra te|memoriza|guarda na memória|guarda na memoria)\\s*(?:que|de que|:)?\\s+(.+)",
             RegexOption.IGNORE_CASE,
         )
-        private const val MAX_TOOL_ROUNDS = 6
+        private const val MAX_TOOL_ROUNDS = 24   // ler, alterar, compilar, corrigir erros, compilar outra vez
         const val OAUTH_REDIRECT = "pt.rui.chatlocal:/oauth"
         private const val IMAGE_TOOL = "gerar_imagem"
         private val IMAGE_TOOL_JSON: JSONObject

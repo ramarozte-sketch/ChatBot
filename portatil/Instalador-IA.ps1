@@ -553,7 +553,7 @@ Campo 'growatt_password' 'Solar: palavra-passe' '' (Ja 'growatt_password') $true
 Campo 'bravia_ip' 'TV Sony: IP' 'ex.: 192.168.1.40' (Ja 'bravia_ip')
 Campo 'bravia_psk' 'TV Sony: chave' 'Controlo IP › chave pré-partilhada' (Ja 'bravia_psk') $true
 Campo 'smartthings_token' 'Soundbar (SmartThings)' 'account.smartthings.com/tokens' (Ja 'smartthings_token') $true
-Campo 'github_token' 'GitHub' 'github.com › Settings › Tokens (Contents, Actions)' (Ja 'github_token') $true
+Campo 'github_token' 'GitHub' 'github.com › Settings › Tokens (Contents, Actions, Workflows: Read and write)' (Ja 'github_token') $true
 
 # ---------------------------------------------------------------- Pagina 4: instalacao
 $etapas = @(

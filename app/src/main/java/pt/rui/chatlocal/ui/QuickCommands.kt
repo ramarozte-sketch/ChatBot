@@ -28,7 +28,7 @@ object QuickCommands {
     /** "quero que obtenhas o apk mais recente do projeto raspadinha": nome do projeto, ou null se nao for um pedido desses. */
     fun apkProject(n: String): String? {
         if (n.length > 160 || !Regex("\\bapk\\b").containsMatchIn(n)) return null
-        if (Regex("\\b(cri\\w*|compil\\w*|ger[ae]\\w*|corrig\\w*|erros?|porque|como|alter\\w*|mud\\w*|analis\\w*|assin\\w*|nao)\\b").containsMatchIn(n)) return null
+        if (Regex("\\b(cri\\w*|compil\\w*|ger[ae]\\w*|corrig\\w*|erros?|porque|como|alter\\w*|mud\\w*|ajust\\w*|adicion\\w*|acrescent\\w*|melhor\\w*|troc\\w*|substitu\\w*|remov\\w*|retir\\w*|atualiz\\w*|codigo|commit|analis\\w*|assin\\w*|nao)\\b").containsMatchIn(n)) return null
         if (!Regex("\\b(obt\\w*|descarreg\\w*|sac\\w*|tra(z|gas|zer)|da me|manda\\w*|envi\\w*|coloc\\w*|poe|busc\\w*|arranj\\w*|quero|preciso|instal\\w*|recente|ultim[oa])\\b").containsMatchIn(n)) return null
         val m = Regex("\\b(?:projeto|app|aplicacao|repositorio|repo|jogo)(?: d[aoe])? ([a-z0-9 ]+)").find(n)
             ?: Regex("\\bapk(?: mais recente| recente| atual| final)? d[aoe] ([a-z0-9 ]+)").find(n) ?: return null
@@ -38,6 +38,10 @@ object QuickCommands {
 
     fun match(text: String): QuickAction? {
         val n = normalize(text)
+        // "compila o projeto raspadinha": so compilar, sem alteracoes ao codigo
+        if (n.length <= 80) Regex("^(?:quero que )?(?:compila|compiles|recompila|volta a compilar)(?: o apk| a app| o projeto| a aplicacao| o repositorio)?(?: d[aoe])?(?: projeto| app| o| a)? ([a-z0-9 ]+?)(?: e (?:da me|devolve|envia|manda|poe|entrega|instala|coloca)[a-z ]*)?$").find(n)
+            ?.groupValues?.get(1)?.takeIf { it.split(' ').size <= 3 && it != "apk" && !Regex("\\b(e|com|para|isto|isso|codigo|agora)\\b").containsMatchIn(it) }
+            ?.let { return tool("github_compilar", "Compilar $it no GitHub (pode demorar uns minutos)", "projeto" to it) }
         apkProject(n)?.let { return tool("github_apk", "Ir buscar o APK de $it", "projeto" to it) }
         if (n.isEmpty() || n.length > 80) return null
         fun r(p: String) = Regex("^$p$").matchEntire(n)
@@ -127,6 +131,10 @@ object QuickCommands {
     /** Transforma o resultado (muitas vezes JSON) em frases simples. */
     fun format(tool: String, raw: String): String {
         val t = raw.replace(FILE_MARK, "").trim()
+        if (tool == "github_compilar") {
+            if (t.startsWith("AINDA A COMPILAR")) return "Ainda está a compilar no GitHub. Repete o pedido daqui a um minuto."
+            if (t.startsWith("A COMPILACAO FALHOU")) return "A compilação falhou. Escreve \"corrige os erros\" e eu trato disso.\n\n```\n" + t.substringAfter('\n').take(2500) + "\n```"
+        }
         val o = runCatching { JSONObject(t) }.getOrNull() ?: return t
         return when (tool) {
             "tesla_estado" -> {

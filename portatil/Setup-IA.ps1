@@ -445,7 +445,7 @@ if (-not $SemConectores) {
     $resp.smartthings_token = Perguntar "Token SmartThings"
   }
   if (-not (Atual 'github_token')) {
-    Write-Host "   - GitHub: token em https://github.com/settings/personal-access-tokens (Contents e Actions)" -ForegroundColor DarkGray
+    Write-Host "   - GitHub: token em https://github.com/settings/personal-access-tokens (Contents, Actions e Workflows: Read and write)" -ForegroundColor DarkGray
     $resp.github_token = Perguntar "Token do GitHub"
   }
 }

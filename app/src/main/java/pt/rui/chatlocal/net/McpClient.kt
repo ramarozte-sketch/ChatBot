@@ -39,7 +39,11 @@ class McpClient {
     private var sessionUrl: String? = null
     private var nextId = 1
 
+    /** Compilar no GitHub demora minutos e a resposta so vem no fim. */
+    private val slow = http.newBuilder().readTimeout(15, TimeUnit.MINUTES).callTimeout(15, TimeUnit.MINUTES).build()
+
     private fun post(url: String, key: String, body: JSONObject): JSONObject? {
+        val long = body.optJSONObject("params")?.optString("name") in setOf("github_compilar", "github_apk")
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json, text/event-stream")
@@ -60,7 +64,7 @@ class McpClient {
             }
             .post(body.toString().toRequestBody(json))
             .build()
-        http.newCall(req).execute().use { r ->
+        (if (long) slow else http).newCall(req).execute().use { r ->
             r.header("Mcp-Session-Id")?.let { sessionId = it; sessionUrl = url }
             val text = r.body?.string().orEmpty()
             if (r.code == 401) throw McpAuthRequired(r.header("WWW-Authenticate"))

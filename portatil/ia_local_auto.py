@@ -17,7 +17,7 @@ LLAMA = "http://127.0.0.1:8081"
 # Mesmas pistas que a app do telemovel usa para escolher o modelo grande
 CODE_HINT = re.compile(
     r"(c[oó]digo|kotlin|java|javascript|\bjs\b|html|css|python|script|fun[cç][aã]o|classe|compil|gradle|erro|exception|bug|"
-    r"app\b|apk|cockpit|github|commit|refator|implement|analisa|explica(-me)? (em detalhe|porqu)|compara|plano|"
+    r"app\b|apk|cockpit|github|commit|reposit[oó]rio|refator|implement|analisa|explica(-me)? (em detalhe|porqu)|compara|plano|"
     r"resum[eo] (este|o) (documento|ficheiro)|```)",
     re.IGNORECASE,
 )

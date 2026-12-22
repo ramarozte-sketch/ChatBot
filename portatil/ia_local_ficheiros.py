@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.4
+version: 6.5
 """
 import asyncio
 import difflib
@@ -60,6 +60,25 @@ VALIDA = re.compile(r"\b(valid(a|ar|es)|verific(a|ar|ues)|confirm(a|ar|es)|test(
 # Mensagens que nao sao sobre o ficheiro, mesmo numa conversa que ja tem um
 CONVERSA = re.compile(r"^\W*(obrigad\w*|ok|okay|certo|sim|n[aã]o|boa|perfeito|fixe|[oó]timo|excelente|ol[aá]|bom dia|boa (tarde|noite)|est[aá]s? a[ií]|ent[aã]o)\W*$|\b(investiga|explica|diz-?me|onde (est[aá]|fica))\b"
                       r"|\b(github|p[uú]blic\w*|apk|play store|commit|push|email|e-mail)\b", re.IGNORECASE)
+# Trabalho num projeto do GitHub (alterar codigo no repositorio, compilar, APK): faz-se com os conectores, nao gerando um ficheiro solto
+REPO = re.compile(r"\bapk\b|\b(re)?compil(a|ar|es|e|ado|a[cç][aã]o)\b.{0,60}\b(app|projeto|reposit[oó]rio|repo|github)\b|\b(app|projeto|reposit[oó]rio|repo|github)\b.{0,200}\b(re)?compil(a|ar|es|e|a[cç][aã]o)\b"
+                  r"|\b(no|do|ao|num|meu)\s+(reposit[oó]rio|repo|github)\b|\bcommit\b", re.IGNORECASE)
+DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Passos: 1) github_listar para ver os ficheiros "
+             "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; 4) no fim, github_compilar, que "
+             "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez. So dizes que esta feito o que as ferramentas confirmaram.]")
+
+
+def _e_repo(texto: str, anteriores: list, tem_ficheiro: bool) -> bool:
+    """O pedido e sobre um projeto do GitHub? "Agora muda a cor para azul" tambem, se a conversa vinha disso."""
+    if PERGUNTA.search(texto):
+        return False
+    if REPO.search(texto):
+        return not CRIAR.search(texto) or bool(re.search(r"\b(reposit[oó]rio|repo|github|commit|(re)?compil\w+|projeto)\b", texto, re.IGNORECASE))
+    if tem_ficheiro or not any(REPO.search(t) for t in anteriores[-6:]) or CRIAR.search(texto):
+        return False
+    return bool(ALTERA.search(texto) or CORRIGE.search(texto))
+
+
 PERGUNTA = re.compile(r"^\s*(como|o que|porque|porqu[eê]|qual|quais|quando|onde|quem|explica|diz-?me|o que [eé]|podes explicar)\b", re.IGNORECASE)
 LEVE = ("Raciocina de forma muito breve (no maximo 3 ou 4 frases curtas) e responde logo. Nao reescrevas nem recordes o enunciado, nao faças rascunhos longos. "
         "NUNCA escrevas codigo no raciocinio: o codigo so aparece na resposta final.")
@@ -2173,6 +2192,13 @@ class Filter:
                     antes = next((_texto(m) for m in reversed(msgs0) if m.get("role") == "assistant"), "")
                     if len(antes) > 80:
                         txt0 += "\n\n[A tua resposta anterior, a que o pedido se pode referir:]\n" + antes[:4000]
+            if u0 and not tem_anexos and not alvo.get("agora") and _e_repo(txt0, [_pedido_limpo(_texto(m)) for m in msgs0 if m.get("role") == "user" and m is not u0], tem_meu):
+                if not body.get("tools"):   # a app do telemovel ja manda as suas ferramentas
+                    body["tool_ids"] = list(dict.fromkeys(list(body.get("tool_ids") or []) + [self.valves.ferramenta_id]))
+                _juntar_instrucao(u0, DICA_REPO)
+                body["messages"] = msgs0
+                _log("pedido: projeto do GitHub (conectores)")
+                return body
             conversa_curta = len(sem_cam.strip()) < 25 and CONVERSA.search(sem_cam) and not analisa and not alvo.get("agora")
             if u0 and (p_alvo or alvo.get("falta")) and not base_disco[1] and not ja_tem and not conversa_curta:
                 lido = await self._ler_alvo(p_alvo, sem_cam, modelo0, msgs0, __event_emitter__) if p_alvo else ""

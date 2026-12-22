@@ -486,8 +486,105 @@ def _gh(method: str, path: str, **kw: Any) -> httpx.Response:
          "Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     r = httpx.request(method, GH + path, headers=h, timeout=60, follow_redirects=True, **kw)
     if r.status_code >= 400:
-        raise RuntimeError(f"GitHub {r.status_code}: {r.text[:300]}")
+        dica = ""
+        if r.status_code == 403 or (r.status_code == 404 and method != "GET"):
+            falta = "Workflows: Read and write" if "workflow" in r.text.lower() else "Actions: Read and write" if "/actions/" in path else "Contents: Read and write"
+            dica = f" (o token do GitHub guardado no portatil precisa da permissao '{falta}' neste repositorio)"
+        raise RuntimeError(f"GitHub {r.status_code}: {r.text[:300]}{dica}")
     return r
+
+
+# Codigo de um projeto: tanto pode estar solto no repositorio como dentro de um .zip (ex.: Raspadinha). Dentro de um zip o caminho
+# escreve-se "raspadinha.zip/raspadinha/app/build.gradle.kts".
+_LIXO_REPO = re.compile(r"(^|/)(node_modules|build|\.gradle|\.idea|__pycache__|dist)/")
+
+
+def _nome_repo(repositorio: str) -> str:
+    r = str(repositorio or "").strip().strip("/")
+    r = re.sub(r"^(https?://)?github\.com/", "", r).removesuffix(".git")
+    return r if re.fullmatch(r"[\w.-]+/[\w.-]+", r) else _achar_repo(r)["full_name"]
+
+
+def _gh_bytes(repo: str, caminho: str, ref: str = "") -> bytes:
+    from urllib.parse import quote
+    h = {"Authorization": f"Bearer {need('github_token', 'o token do GitHub')}", "Accept": "application/vnd.github.raw+json", "X-GitHub-Api-Version": "2022-11-28"}
+    r = httpx.get(f"{GH}/repos/{repo}/contents/{quote(caminho)}", params={"ref": ref} if ref else None, headers=h, timeout=120, follow_redirects=True)
+    if r.status_code >= 400:
+        raise RuntimeError(f"GitHub {r.status_code}: nao consegui ler {caminho}")
+    return r.content
+
+
+def _arvore(repo: str, ref: str = "") -> list:
+    """Ficheiros do repositorio: [(caminho, sha, tamanho)]."""
+    ref = ref or _gh("GET", f"/repos/{repo}").json().get("default_branch") or "main"
+    t = _gh("GET", f"/repos/{repo}/git/trees/{ref}", params={"recursive": "1"}).json().get("tree") or []
+    return [(i["path"], i["sha"], i.get("size") or 0) for i in t if i["type"] == "blob"]
+
+
+def _abrir_zip(dados: bytes):
+    import zipfile
+    return zipfile.ZipFile(io.BytesIO(dados))
+
+
+def _partir(caminho: str) -> tuple:
+    """'x.zip/a/b.kt' -> ('x.zip', 'a/b.kt'); sem zip -> (caminho, '')."""
+    c = caminho.strip().replace("\\", "/").strip("/").removeprefix("./")
+    m = re.match(r"(?i)(.+?\.zip)(?:!?/+(.*))?$", c)
+    return (m.group(1), m.group(2) or "") if m and m.group(2) else (c, "")
+
+
+def _localizar(repo: str, caminho: str, ref: str = "") -> tuple:
+    """Onde esta mesmo o ficheiro: (caminho no git, sha, caminho dentro do zip). Aceita so o nome ou o fim do caminho."""
+    git, dentro = _partir(caminho)
+    arv = _arvore(repo, ref)
+    por = {p: sha for p, sha, _ in arv}
+    if not dentro and git in por:
+        return git, por[git], ""
+    zips = [p for p in por if p.lower().endswith(".zip")]
+    if dentro:
+        zips = [z for z in zips if z.lower() == git.lower()] or [z for z in zips if z.lower().endswith("/" + git.lower())]
+        if not zips:
+            raise RuntimeError(f"Nao existe {git} em {repo}")
+    alvo = dentro or git
+    achados = [] if dentro else [(p, por[p], "") for p in por if p.lower().endswith("/" + alvo.lower()) and not _LIXO_REPO.search(p)]
+    if not achados:
+        for z in zips:
+            nomes = [n for n in _abrir_zip(_gh_bytes(repo, z, ref)).namelist() if not n.endswith("/")]
+            exato = [n for n in nomes if n == alvo]
+            achados += [(z, por[z], n) for n in exato or [n for n in nomes if n.lower().endswith("/" + alvo.lower()) and not _LIXO_REPO.search(n)]]
+    if len(achados) == 1:
+        return achados[0]
+    if achados:
+        raise RuntimeError("Ha varios ficheiros com esse nome, diz qual: " + "; ".join(f"{a}/{c}" if c else a for a, _, c in achados[:10]))
+    raise RuntimeError(f"Nao encontrei '{caminho}' em {repo}. Ve os caminhos com github_listar.")
+
+
+def _ler_repo(repo: str, caminho: str, ref: str = "") -> tuple:
+    git, sha, dentro = _localizar(repo, caminho, ref)
+    dados = _gh_bytes(repo, git, ref)
+    return git, sha, dentro, (_abrir_zip(dados).read(dentro) if dentro else dados), dados
+
+
+def _gravar_repo(repo: str, git: str, sha: str, dentro: str, novo: bytes, dados_git: bytes, mensagem: str, ref: str = "") -> str:
+    """Commit de um ficheiro; se estiver dentro de um zip, refaz o zip mantendo tudo o resto igual."""
+    import zipfile
+    if dentro:
+        saida, trocou = io.BytesIO(), False
+        with _abrir_zip(dados_git) as z, zipfile.ZipFile(saida, "w", zipfile.ZIP_DEFLATED) as o:
+            for i in z.infolist():
+                e = i.filename == dentro
+                trocou |= e
+                o.writestr(i, novo if e else z.read(i))   # (o ZipInfo guarda data, permissoes e compressao)
+            if not trocou:
+                o.writestr(dentro, novo)
+        novo = saida.getvalue()
+    from urllib.parse import quote
+    corpo: dict[str, Any] = {"message": mensagem.strip() or "Alteracao pedida na IA local", "content": base64.b64encode(novo).decode()}
+    if sha:
+        corpo["sha"] = sha
+    if ref:
+        corpo["branch"] = ref
+    return str(_gh("PUT", f"/repos/{repo}/contents/{quote(git)}", json=corpo).json().get("commit", {}).get("sha") or "")
 
 
 @mcp.tool(title="GitHub: repositórios", annotations=READ)
@@ -499,28 +596,76 @@ def github_repositorios() -> str:
 
 @mcp.tool(title="GitHub: listar pasta", annotations=READ)
 def github_listar(repositorio: str, pasta: str = "") -> str:
-    """Lista ficheiros e pastas de um repositorio (ex.: repositorio='ramarozte-sketch/ChatBot', pasta='app/src')."""
-    itens = _gh("GET", f"/repos/{repositorio}/contents/{pasta.strip('/')}").json()
-    if isinstance(itens, dict):
-        itens = [itens]
-    return "\n".join(f"{'[pasta] ' if i['type'] == 'dir' else ''}{i['path']}" for i in itens)
+    """Lista os ficheiros de um projeto do GitHub, incluindo os que estao dentro de ficheiros .zip. repositorio = nome do projeto
+    (ex.: 'raspadinha' ou 'ramarozte-sketch/ChatBot'). Sem pasta mostra o projeto todo; com pasta, so essa (ex.: 'app/src')."""
+    repo = _nome_repo(repositorio)
+    git, dentro = _partir(pasta)
+    linhas = []
+    for p, _, tam in _arvore(repo):
+        if p.lower().endswith(".zip"):
+            if pasta and not p.lower().startswith(git.lower()):
+                continue
+            try:
+                linhas += [f"{p}/{i.filename} ({i.file_size})" for i in _abrir_zip(_gh_bytes(repo, p)).infolist()
+                           if not i.is_dir() and not _LIXO_REPO.search(i.filename) and i.filename.startswith(dentro)]
+            except Exception as e:
+                linhas.append(f"{p} (zip que nao consegui abrir: {type(e).__name__})")
+        elif not _LIXO_REPO.search(p) and (not pasta or (not dentro and (p == git or p.startswith(git + "/")))):
+            linhas.append(f"{p} ({tam})")
+    if not linhas:
+        return f"Nada em '{pasta}' no repositorio {repo}."
+    if len(linhas) > 400:
+        from collections import Counter
+        base = len(pasta.strip("/").split("/")) if pasta.strip("/") else 0
+        c = Counter("/".join(l.split("/")[:base + 2]) if l.count("/") > base + 1 else l for l in linhas)
+        return f"{repo}: {len(linhas)} ficheiros; pastas (pede uma com pasta=...):\n" + "\n".join(f"{k}{f'/ ({n} ficheiros)' if n > 1 else ''}" for k, n in list(c.items())[:300])
+    return f"{repo} (caminho e tamanho em bytes):\n" + "\n".join(linhas)
 
 
 @mcp.tool(title="GitHub: ler ficheiro", annotations=READ)
-def github_ler(repositorio: str, caminho: str) -> str:
-    """Le o conteudo de um ficheiro de um repositorio."""
-    j = _gh("GET", f"/repos/{repositorio}/contents/{caminho.strip('/')}").json()
-    if j.get("encoding") == "base64" and j.get("content"):
-        texto = base64.b64decode(j["content"]).decode("utf-8", errors="replace")
-    else:
-        dl = j.get("download_url")
-        texto = httpx.get(dl, timeout=60, follow_redirects=True).text if dl else "(ficheiro vazio)"
-    return texto[:60000]
+def github_ler(repositorio: str, caminho: str, procurar: str = "", linha_inicial: int = 1) -> str:
+    """Le um ficheiro de um projeto do GitHub (tambem dentro de um .zip: 'raspadinha.zip/raspadinha/app/build.gradle.kts'; chega o fim do
+    caminho, ex.: 'MainActivity.kt'). Num ficheiro grande usa procurar='texto' para ver so as zonas onde aparece, ou linha_inicial para continuar."""
+    repo = _nome_repo(repositorio)
+    git, _, dentro, dados, _ = _ler_repo(repo, caminho)
+    onde = f"{git}/{dentro}" if dentro else git
+    if b"\0" in dados[:4000]:
+        return f"{onde} e um ficheiro binario ({len(dados)} bytes)."
+    ls = dados.decode("utf-8", errors="replace").replace("\r\n", "\n").split("\n")
+    if procurar.strip():
+        q = procurar.strip().lower()
+        nl = [k for k, l in enumerate(ls) if q in l.lower()]
+        if not nl:
+            return f"'{procurar}' nao aparece em {onde} ({len(ls)} linhas)."
+        zonas: list = []
+        for k in nl:
+            a, b = max(0, k - 12), min(len(ls), k + 13)
+            if zonas and a <= zonas[-1][1]:
+                zonas[-1][1] = b
+            else:
+                zonas.append([a, b])
+        txt = ""
+        for n, (a, b) in enumerate(zonas):
+            z = f"--- linhas {a + 1}-{b} ---\n" + "\n".join(l[:2000] for l in ls[a:b]) + "\n"
+            if len(txt) + len(z) > 24000:
+                txt += f"(mais {len(zonas) - n} zonas: usa um texto mais especifico)"
+                break
+            txt += z
+        return f"{onde} ({len(ls)} linhas, {len(nl)} ocorrencias)\n{txt}"
+    a = max(1, int(linha_inicial)) - 1
+    txt, k = "", a
+    while k < len(ls) and len(txt) + len(ls[k]) < 26000:
+        txt += ls[k] + "\n"
+        k += 1
+    if k == a and k < len(ls):
+        txt, k = ls[k][:26000] + " (linha cortada)\n", k + 1
+    return f"{onde} (linhas {a + 1}-{k} de {len(ls)})\n{txt}" + (f"(continua: linha_inicial={k + 1}, ou usa procurar)" if k < len(ls) else "")
 
 
 @mcp.tool(title="GitHub: estado das compilações", annotations=READ)
 def github_compilacoes(repositorio: str) -> str:
     """Ultimas execucoes do GitHub Actions de um repositorio (estado e resultado)."""
+    repositorio = _nome_repo(repositorio)
     runs = _gh("GET", f"/repos/{repositorio}/actions/runs", params={"per_page": 5}).json().get("workflow_runs", [])
     return "\n".join(
         f"#{r['run_number']} {r['name']} [{r['head_branch']}] {r['status']}/{r.get('conclusion')} - {r['display_title'][:60]} ({r['created_at']})"
@@ -531,22 +676,28 @@ def github_compilacoes(repositorio: str) -> str:
 @mcp.tool(title="GitHub: erro da última compilação", annotations=READ)
 def github_ultimo_erro(repositorio: str) -> str:
     """Linhas com erros do log da ultima compilacao falhada no GitHub Actions."""
-    runs = _gh("GET", f"/repos/{repositorio}/actions/runs", params={"status": "failure", "per_page": 1}).json().get("workflow_runs", [])
-    if not runs:
-        return "Nao ha compilacoes falhadas."
-    jobs = _gh("GET", f"/repos/{repositorio}/actions/runs/{runs[0]['id']}/jobs").json().get("jobs", [])
+    repo = _nome_repo(repositorio)
+    runs = _gh("GET", f"/repos/{repo}/actions/runs", params={"status": "failure", "per_page": 1}).json().get("workflow_runs", [])
+    return _erros_run(repo, runs[0]["id"]) if runs else "Nao ha compilacoes falhadas."
+
+
+def _erros_run(repo: str, run_id: int, limite: int = 20000) -> str:
+    jobs = _gh("GET", f"/repos/{repo}/actions/runs/{run_id}/jobs").json().get("jobs", [])
     job = next((j for j in jobs if j.get("conclusion") == "failure"), None)
     if not job:
         return "Nao encontrei o passo que falhou."
-    log = _gh("GET", f"/repos/{repositorio}/actions/jobs/{job['id']}/logs").text.splitlines()
-    import re
-    err = re.compile(r"(?i)(error|exception|failed|e: |unresolved|FAILURE)")
-    keep = set()
-    for i, l in enumerate(log):
-        if err.search(l):
-            keep.update(range(max(0, i - 3), min(len(log), i + 6)))
-    keep.update(range(max(0, len(log) - 30), len(log)))
-    return "\n".join(log[i] for i in sorted(keep))[-20000:]
+    log = [re.sub(r"^\S+Z ", "", l) for l in _gh("GET", f"/repos/{repo}/actions/jobs/{job['id']}/logs").text.splitlines()]
+    # Primeiro os erros do compilador (dizem o ficheiro e a linha); so se nao houver, tudo o que fala de erros
+    comp = list(dict.fromkeys(l.strip() for l in log if re.search(r"^\s*(e: |error:|ERROR:)|\.(kt|java|xml|kts|gradle):\d+.*error|error: ", l)))
+    errado = re.compile(r"(?i)(error|exception|failed|unresolved|FAILURE|what went wrong)")
+    keep = set(range(max(0, len(log) - (10 if comp else 30)), len(log)))
+    if not comp:
+        for i, l in enumerate(log):
+            if errado.search(l):
+                keep.update(range(max(0, i - 3), min(len(log), i + 6)))
+    passo = next((p["name"] for p in job.get("steps") or [] if p.get("conclusion") == "failure"), "")
+    resto = "\n".join(log[i] for i in sorted(keep))
+    return f"Falhou no passo: {passo or job['name']}\n" + ("\n".join(comp)[:limite * 3 // 4] + "\n...\n" if comp else "") + resto[-(limite // 4 if comp else limite):]
 
 
 def _simples(t: str) -> str:
@@ -611,7 +762,8 @@ async def github_apk(projeto: str) -> str:
     return await asyncio.to_thread(_obter_apk, projeto)   # o download demora: nao pode parar os outros conectores
 
 
-def _obter_apk(projeto: str) -> str:
+def _obter_apk(projeto: str, run: dict | None = None) -> str:
+    """run = compilacao acabada de fazer: so interessa o APK dela (ou a release que ela publicou)."""
     import tempfile
     import zipfile
     repo = _achar_repo(projeto)
@@ -623,6 +775,8 @@ def _obter_apk(projeto: str) -> str:
     try:
         for r in _gh("GET", f"/repos/{nome}/releases", params={"per_page": 15}).json():
             apks = {a["name"]: a for a in r.get("assets") or [] if a["name"].lower().endswith(".apk")}
+            if run and apks and max(a.get("updated_at") or "" for a in apks.values()) < run["created_at"]:
+                break
             if apks and not r.get("draft"):
                 a = apks[_melhor_apk(list(apks))]
                 cands.append((a.get("updated_at") or r.get("published_at") or "", "release", r.get("tag_name") or r.get("name") or "", a))
@@ -630,7 +784,7 @@ def _obter_apk(projeto: str) -> str:
     except RuntimeError as e:
         erros.append(str(e))
     try:
-        todos = _gh("GET", f"/repos/{nome}/actions/artifacts", params={"per_page": 50}).json().get("artifacts") or []
+        todos = _gh("GET", f"/repos/{nome}/actions/" + (f"runs/{run['id']}/artifacts" if run else "artifacts"), params={"per_page": 50}).json().get("artifacts") or []
         arts = [a for a in todos if not a.get("expired")]
         if todos and not arts:
             erros.append(f"o APK da compilacao de {todos[0]['created_at'][:10]} ja foi apagado pelo GitHub (guarda-os 90 dias); e preciso compilar outra vez em Actions > Run workflow")
@@ -650,7 +804,9 @@ def _obter_apk(projeto: str) -> str:
             return 0.0
     cands.sort(key=quando, reverse=True)
     for data, tipo, versao, a in cands:
-        tmp = Path(tempfile.mkstemp(suffix=".tmp", dir=str(PASTA))[1])
+        fd, tmp_nome = tempfile.mkstemp(suffix=".tmp", dir=str(PASTA))
+        os.close(fd)   # no Windows um ficheiro aberto nao se pode mudar de nome
+        tmp, de_teste = Path(tmp_nome), "debug" in a["name"].lower()
         try:
             if tipo == "release":
                 _baixar_gh(f"/repos/{nome}/releases/assets/{a['id']}", tmp, "application/octet-stream")
@@ -661,19 +817,26 @@ def _obter_apk(projeto: str) -> str:
                     if not apks:
                         continue
                     tmp2 = tmp.with_suffix(".apk")
+                    de_teste = "debug" in _melhor_apk(apks).lower()
                     with z.open(_melhor_apk(apks)) as e, open(tmp2, "wb") as s:
                         while b := e.read(1 << 20):
                             s.write(b)
                 tmp.unlink()
                 tmp = tmp2
-            if not zipfile.is_zipfile(tmp) or "AndroidManifest.xml" not in zipfile.ZipFile(tmp).namelist():
+            valido = zipfile.is_zipfile(tmp)
+            if valido:
+                with zipfile.ZipFile(tmp) as z:
+                    valido = "AndroidManifest.xml" in z.namelist()
+            if not valido:
                 erros.append(f"{a['name']} nao e um APK valido")
                 continue
-            fim = d / (_slug(f"{repo['name']}-{versao if tipo == 'release' else data[:10]}", 80) + ".apk")
+            fim = d / (_slug(f"{repo['name']}-{versao if tipo == 'release' else data[:16].replace(':', '').replace('T', '-')}", 80) + ".apk")
             tmp.replace(fim)
             if not (d / "_conversa.json").exists():
                 (d / "_conversa.json").write_text(json.dumps({"titulo": titulo, "origem": origem}, ensure_ascii=False), encoding="utf-8")
             res = f"Aqui esta o APK mais recente de {repo['name']}: {fim.name} ({fim.stat().st_size / 1048576:.1f} MB, {versao}, publicado a {data[8:10]}/{data[5:7]}/{data[:4]})."
+            if de_teste:
+                res += " Se o Android disser que ha um conflito com a app instalada, desinstala primeiro a versao antiga (os APK de teste mudam de assinatura em cada compilacao)."
             if origem == "web":
                 from urllib.parse import quote
                 res += f" Descarregar: http://localhost:{cfg().get('porta') or 8765}/f/{pasta}/{quote(fim.name)}?dl=1"
@@ -693,21 +856,178 @@ def _obter_apk(projeto: str) -> str:
 
 @mcp.tool(title="GitHub: escrever ficheiro", annotations=ACT)
 def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str, ramo: str = "") -> str:
-    """Cria ou substitui um ficheiro num repositorio e faz commit (isto lanca a compilacao no Actions)."""
-    path = caminho.strip("/")
-    params = {"ref": ramo} if ramo else None
-    sha = None
+    """Cria um ficheiro NOVO (ou substitui um pequeno por inteiro) num projeto do GitHub e faz commit. Para alterar um ficheiro que ja existe
+    usa github_editar. Aceita caminhos dentro de um .zip do repositorio. Depois das alteracoes, github_compilar compila e entrega o APK."""
+    repo = _nome_repo(repositorio)
+    git, dentro = _partir(caminho)
+    sha, atual, dados = "", b"", b""
     try:
-        sha = _gh("GET", f"/repos/{repositorio}/contents/{path}", params=params).json().get("sha")
-    except RuntimeError:
-        pass
-    body: dict[str, Any] = {"message": mensagem, "content": base64.b64encode(conteudo.encode("utf-8")).decode()}
-    if sha:
-        body["sha"] = sha
-    if ramo:
-        body["branch"] = ramo
-    j = _gh("PUT", f"/repos/{repositorio}/contents/{path}", json=body).json()
-    return f"Commit feito: {j.get('commit', {}).get('html_url', '')}"
+        git, sha, dentro, atual, dados = _ler_repo(repo, caminho, ramo)
+    except RuntimeError as e:
+        if "Ha varios" in str(e):
+            raise
+        por = {p: h for p, h, _ in _arvore(repo, ramo)}
+        if not dentro and "/" in git and not any(p.startswith(git.split("/")[0] + "/") for p in por):
+            # Ficheiro novo num projeto que vive dentro de um zip: fica ao lado dos outros
+            for z in [p for p in por if p.lower().endswith(".zip")]:
+                raiz = next((n[:n.index(git.split("/")[0] + "/")] for n in _abrir_zip(_gh_bytes(repo, z, ramo)).namelist()
+                             if re.match(r"([^/]+/)?" + re.escape(git.split("/")[0]) + "/", n)), None)
+                if raiz is not None:
+                    git, dentro = z, raiz + git
+                    break
+        if dentro:
+            sha, dados = por.get(git, ""), _gh_bytes(repo, git, ramo)
+    if len(atual) > 3000 and len(conteudo) < len(atual) * 0.4:
+        return (f"NAO gravei: o ficheiro atual tem {len(atual)} caracteres e o novo so {len(conteudo)}, por isso ia perder-se codigo. "
+                "Usa github_editar para mudar so as partes necessarias.")
+    c = _gravar_repo(repo, git, sha, dentro, conteudo.encode("utf-8"), dados, mensagem, ramo)
+    return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''}. Para obter o APK com esta alteracao usa github_compilar."
+
+
+def _trocar(texto: str, procurar: str, substituir: str) -> tuple:
+    """Troca um excerto que tem de existir uma so vez. Devolve (texto novo, erro). Tolera diferencas de espacos no inicio e fim das linhas."""
+    import difflib
+    procurar, substituir = procurar.replace("\r\n", "\n"), substituir.replace("\r\n", "\n")
+    if not procurar.strip():
+        return "", "O campo procurar esta vazio."
+    n = texto.count(procurar)
+    if n == 1:
+        return texto.replace(procurar, substituir), ""
+    if n > 1:
+        return "", f"Esse excerto aparece {n} vezes: junta mais linhas a volta para ser unico."
+    ls, ps = texto.split("\n"), procurar.strip("\n").split("\n")
+    alvo = [p.strip() for p in ps]
+    pos = [k for k in range(len(ls) - len(ps) + 1) if [l.strip() for l in ls[k:k + len(ps)]] == alvo]
+    if len(pos) == 1:
+        k = pos[0]
+        ind = lambda l: l[:len(l) - len(l.lstrip())]
+        falta = ind(ls[k])[len(ind(ps[0])):] if ind(ls[k]).startswith(ind(ps[0])) else ""
+        sub = [(falta + l if l.strip() else l) for l in substituir.strip("\n").split("\n")]
+        return "\n".join(ls[:k] + sub + ls[k + len(ps):]), ""
+    if len(pos) > 1:
+        return "", f"Esse excerto aparece {len(pos)} vezes: junta mais linhas a volta para ser unico."
+    chave = max(alvo, key=len)
+    perto = difflib.get_close_matches(chave, [l.strip() for l in ls if l.strip()], 1, 0.5)
+    dica = ""
+    if perto:
+        k = next(k for k, l in enumerate(ls) if l.strip() == perto[0])
+        dica = f" O mais parecido (linhas {max(1, k - 3)}-{min(len(ls), k + 6)}):\n" + "\n".join(l[:500] for l in ls[max(0, k - 4):k + 6])
+    return "", "Esse excerto nao existe no ficheiro. Copia-o exatamente como esta la." + dica
+
+
+@mcp.tool(title="GitHub: alterar código", annotations=ACT)
+def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str, mensagem: str = "", ramo: str = "") -> str:
+    """Altera o codigo de um projeto do GitHub: troca um excerto por outro num ficheiro e faz commit (tambem dentro de um .zip).
+    procurar = excerto EXATO e unico do ficheiro (le-o antes com github_ler); substituir = o texto que fica no lugar dele.
+    Uma chamada por cada zona a mudar. No fim de todas as alteracoes usa github_compilar, que compila e entrega o APK."""
+    repo = _nome_repo(repositorio)
+    git, sha, dentro, atual, dados = _ler_repo(repo, caminho, ramo)
+    try:
+        texto = atual.decode("utf-8")
+    except UnicodeDecodeError:
+        return "NAO alterei: o ficheiro nao e texto UTF-8."
+    crlf = "\r\n" in texto
+    novo, erro = _trocar(texto.replace("\r\n", "\n"), procurar, substituir)
+    if erro:
+        return "NAO alterei nada. " + erro
+    if novo == texto.replace("\r\n", "\n"):
+        return "Nada mudou: o texto novo e igual ao que la estava."
+    c = _gravar_repo(repo, git, sha, dentro, (novo.replace("\n", "\r\n") if crlf else novo).encode("utf-8"), dados,
+                     mensagem or f"Altera {(dentro or git).split('/')[-1]}", ramo)
+    return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''} alterado. Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK."
+
+
+_YAML_APK = """name: Compilar APK
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: 8.11.1}
+      - run: gradle assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with: {name: apk, path: "**/build/outputs/apk/**/*.apk"}"""
+
+
+# Nao altera codigo nem apaga nada (so pede ao GitHub que compile), por isso nao pede confirmacao
+@mcp.tool(title="GitHub: compilar e obter APK", annotations=READ)
+async def github_compilar(projeto: str) -> str:
+    """Compila no GitHub o codigo atual de um projeto Android do Rui, espera que acabe e entrega o APK nesta conversa, pronto a instalar.
+    Usa-a depois de github_editar/github_escrever ou quando pedirem para compilar. Se a compilacao falhar devolve os erros: corrige-os com
+    github_editar e volta a chama-la. projeto = nome do projeto (ex.: 'raspadinha')."""
+    origem = _contexto_conversa()[2]
+    # O Open WebUI desiste de uma ferramenta ao fim de 5 minutos; a app do telemovel espera 15
+    return await asyncio.to_thread(_compilar, projeto, 240 if origem == "web" else 720)
+
+
+def _compilar(projeto: str, espera: float, passo: float = 6) -> str:
+    fim = time.time() + espera
+    repo = _achar_repo(projeto)
+    nome, ramo = repo["full_name"], repo.get("default_branch") or "main"
+    sha = _gh("GET", f"/repos/{nome}/commits/{ramo}").json()["sha"]
+    eh_apk = re.compile(r"apk|android|build|compil", re.I)
+
+    def procurar(evento: str = "", desde: str = "") -> dict | None:
+        rs = [r for r in _gh("GET", f"/repos/{nome}/actions/runs", params={"head_sha": sha, "per_page": 30}).json().get("workflow_runs") or []
+              if r.get("head_branch") == ramo and (not evento or r["event"] == evento) and r["created_at"] >= desde]
+        bons = [r for r in rs if re.search(r"apk|android", r["name"] + r.get("path", ""), re.I)] or [r for r in rs if eh_apk.search(r["name"] + r.get("path", ""))] or rs
+        return max(bons, key=lambda r: r["created_at"], default=None)
+
+    def lancar() -> dict | None:
+        wfs = [w for w in _gh("GET", f"/repos/{nome}/actions/workflows").json().get("workflows") or [] if w.get("state") == "active"]
+        if not wfs:
+            raise RuntimeError(f"O projeto {nome} nao tem compilacao automatica no GitHub. Cria o ficheiro .github/workflows/apk.yml com github_escrever "
+                               "(o token precisa da permissao 'Workflows: Read and write') e volta a chamar github_compilar. Conteudo:\n" + _YAML_APK)
+        w = next((w for w in wfs if re.search(r"apk|android", w["name"] + w["path"], re.I)), None) or next((w for w in wfs if eh_apk.search(w["name"] + w["path"])), wfs[0])
+        desde = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 90))   # folga para relogios desacertados
+        velhos = {r["id"] for r in _gh("GET", f"/repos/{nome}/actions/runs", params={"per_page": 30}).json().get("workflow_runs") or []}
+        _gh("POST", f"/repos/{nome}/actions/workflows/{w['id']}/dispatches", json={"ref": ramo})
+        while time.time() < fim:
+            time.sleep(passo / 2)
+            r = procurar("workflow_dispatch", desde)
+            if r and r["id"] not in velhos:
+                return r
+        return None
+
+    run = procurar()
+    # O commit acabou de ser feito: a compilacao que ele lanca demora uns segundos a aparecer
+    ate = time.time() + min(20, 4 * passo)
+    while not run and time.time() < ate:
+        time.sleep(passo / 2)
+        run = procurar()
+    if run and run["status"] == "completed" and run.get("conclusion") != "failure":
+        if run.get("conclusion") == "success":
+            arts = _gh("GET", f"/repos/{nome}/actions/runs/{run['id']}/artifacts").json().get("artifacts") or []
+            if not arts or any(not a.get("expired") for a in arts):
+                r = _obter_apk(nome, run)
+                if r.startswith("Aqui"):
+                    return "O codigo atual ja estava compilado. " + r
+                return r
+        run = None   # cancelada, ou o APK ja foi apagado pelo GitHub: compila outra vez
+    if run and run["status"] == "completed" and run.get("conclusion") == "failure" and (run.get("updated_at") or "") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1800)):
+        try:
+            run = lancar()   # falha antiga: pode ter sido passageira, por isso compila outra vez
+        except RuntimeError:
+            pass
+    if not run:
+        run = lancar()
+    while run and run["status"] != "completed" and time.time() < fim:
+        time.sleep(passo)
+        run = _gh("GET", f"/repos/{nome}/actions/runs/{run['id']}").json()
+    if not run or run["status"] != "completed":
+        return f"AINDA A COMPILAR no GitHub ({nome}). Chama github_compilar outra vez com o mesmo projeto para continuar a espera; nao digas que ja esta pronto."
+    if run.get("conclusion") == "success":
+        return "Compilado com sucesso. " + _obter_apk(nome, run)
+    if run.get("conclusion") == "failure":
+        return (f"A COMPILACAO FALHOU ({nome}, commit {sha[:7]}). Corrige estes erros com github_editar e volta a chamar github_compilar; "
+                "nao entregues um APK antigo como se fosse o novo.\n" + _erros_run(nome, run["id"], 9000))
+    return f"A compilacao terminou sem APK (estado: {run.get('conclusion')}). Ve em {run.get('html_url')}"
 
 
 # ======================================================================
