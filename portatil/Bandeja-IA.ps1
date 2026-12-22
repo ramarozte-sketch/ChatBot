@@ -356,6 +356,26 @@ function Verificar-Novidades {
   }
 }
 
+# Arquivo de registos: uma vez por dia, os ficheiros grandes (comfyui.log, qwen4-llamacpp.log, etc.) vao para
+# 'arquivo' (copia o conteudo e esvazia o original no sitio: o servico que esta a escrever continua sem precisar
+# de reiniciar) para nao crescerem sem fim ao fim de meses de uso diario. Arquivos com mais de 60 dias sao apagados.
+$script:arqMarca = Join-Path $regDir 'arquivo-feito.txt'
+function Arquivar-Registos {
+  try { if ((Test-Path $script:arqMarca) -and ((Get-Date) - [datetime](Get-Content $script:arqMarca -Raw).Trim()).TotalDays -lt 1) { return } } catch { }
+  try { Set-Content $script:arqMarca (Get-Date -Format o) } catch { return }
+  $arqDir = Join-Path $regDir 'arquivo'
+  try { New-Item -ItemType Directory -Force $arqDir | Out-Null } catch { return }
+  $limite = 15MB
+  Get-ChildItem $regDir -File -Include *.log, *.jsonl -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt $limite } | ForEach-Object {
+    $destino = Join-Path $arqDir ("{0}-{1}{2}" -f $_.BaseName, (Get-Date -Format 'yyyyMMdd-HHmmss'), $_.Extension)
+    try {
+      Copy-Item $_.FullName $destino -Force
+      Clear-Content $_.FullName -ErrorAction Stop   # esvazia no sitio: quem escreve (modo 'acrescentar') continua do fim, agora vazio
+    } catch { }
+  }
+  Get-ChildItem $arqDir -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-60) } | Remove-Item -Force -ErrorAction SilentlyContinue
+}
+
 # Voltar ao Basalt: se o Qwen4 ficou no llama.cpp de reserva (a placa estava cheia quando o Basalt tentou arrancar),
 # a cada 5 minutos ve se esta tudo parado (sem resposta a ser escrita, sem imagem na fila) e volta a por o Basalt.
 # Se o Basalt voltar a cair para a reserva, espera cada vez mais tempo (ate 2 horas) antes de tentar outra vez.
@@ -388,7 +408,7 @@ function Voltar-Basalt {
 
 $timer = New-Object System.Windows.Forms.Timer
 $timer.Interval = 4000
-$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia; Vigiar-Conectores; if ($icones.Contains('qwen4-llamacpp')) { try { Voltar-Basalt } catch { } }; try { Verificar-Novidades } catch { } })
+$timer.Add_Tick({ Verificar-Atualizacao; Actualizar; Promover-Icones; Manter-Energia; Vigiar-Conectores; if ($icones.Contains('qwen4-llamacpp')) { try { Voltar-Basalt } catch { } }; try { Verificar-Novidades } catch { }; try { Arquivar-Registos } catch { } })
 $timer.Start()
 Actualizar
 Start-Sleep -Milliseconds 800

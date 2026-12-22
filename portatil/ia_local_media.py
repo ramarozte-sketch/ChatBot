@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 2.2
+version: 2.3
 """
 import base64
 import json
@@ -293,6 +293,28 @@ def _libertar_comfy() -> None:
         pass
 
 
+def _vram_livre_mb() -> float | None:
+    """Memoria livre da placa grafica agora, segundo o ComfyUI; None se nao conseguir saber."""
+    try:
+        j = httpx.get(f"{COMFY}/system_stats", timeout=5).json()
+        livres = [d.get("vram_free") for d in (j.get("devices") or []) if isinstance(d.get("vram_free"), (int, float))]
+        return max(livres) / (1024 * 1024) if livres else None
+    except Exception:
+        return None
+
+
+_VRAM_POUCA_MB = 5500   # abaixo disto o ComfyUI costuma ter de descarregar a placa a meio ("loaded partially"): sai pior
+
+
+def _preparar_placa(minutos_pausa: int) -> tuple[bool, bool]:
+    """Chamar sempre antes de uma geracao pesada: liberta primeiro o que o ComfyUI tem guardado (de um pedido anterior),
+    poe o Qwen4 em pausa, e mede quanta placa fica livre a seguir. Devolve (qwen4 ficou em pausa, placa ainda apertada)."""
+    _libertar_comfy()
+    pausado = _pausar_qwen(minutos_pausa)
+    livre = _vram_livre_mb()
+    return pausado, (livre is not None and livre < _VRAM_POUCA_MB)
+
+
 def _erro_comfy(r) -> str:
     """Explica porque o ComfyUI recusou o fluxo (nos em falta, ficheiros em falta...)."""
     try:
@@ -550,13 +572,14 @@ def _traduzir_edicao(pedido: str) -> str:
     return txt
 
 
-def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
+def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list, apertada: bool = False) -> dict:
     # Juntar 2-3 fotos (estilos/pessoas diferentes) e uma tarefa bem mais dificil do que uma edicao simples de 1 foto
     # (apagar texto, mudar uma cor): a Lightning (4 passos, cfg 1.0) foi destilada so para o caso simples e, com a placa
     # de 8 GB quase toda ocupada pelo codificador de texto (~7 GB de 7.9 GB ficam sempre fora da placa, medido no
     # registo), a juncao de varias fotos nessas 4 passadas nao chega a convergir: sai um mosaico de blocos de cor em vez
-    # de uma imagem. Com varias fotos, salta-se a Lightning e usa-se mais passos/cfg (mais lento, mas converge).
-    varias = len(nomes) >= 2
+    # de uma imagem. Com varias fotos OU com a placa ja apertada por outra razao (menos memoria livre do que o costume,
+    # medida em _preparar_placa), salta-se a Lightning e usa-se mais passos/cfg (mais lento, mas converge).
+    varias = len(nomes) >= 2 or apertada
     wf = {
         "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": cfg["unet"]}},
         "5": {"class_type": "CLIPLoader", "inputs": {"clip_name": cfg["clip"], "type": "qwen_image", "device": "default"}},
@@ -689,10 +712,12 @@ class Pipe:
         wf["7"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
         yield f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
-        pausado = _pausar_qwen(20)   # a placa grafica fica so para isto
+        pausado, apertada = _preparar_placa(20)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
         try:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
+            if apertada:
+                yield "*(A placa tem pouca memória livre agora: o resultado pode sair com menos qualidade do que o costume.)*\n\n"
             saida = None
             for tipo, v in _executar(wf, 900, "A gerar a imagem..."):
                 if tipo == "p":
@@ -738,14 +763,14 @@ class Pipe:
             pedido_en = _traduzir_edicao(pedido)
         yield f"*Instrucao usada: {pedido_en}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if por_cima else "")
         _libertar_texto()
-        pausado = _pausar_qwen(20)   # a placa grafica fica so para isto
+        pausado, apertada = _preparar_placa(20)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
         try:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
-            if len(imagens) >= 2:
-                _libertar_comfy()   # juntar varias fotos poe mais pressao na placa: liberta tudo o resto primeiro
+            if apertada and len(imagens) < 2:
+                yield "*(A placa tem pouca memória livre agora: vou usar mais passos para o resultado nao sair pior.)*\n\n"
             nomes = [_carregar_comfy(b) for b in imagens]
-            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes)
+            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes, apertada)
             saida = None
             for tipo, v in _executar(wf, 900, "A processar..."):
                 if tipo == "p":
@@ -776,10 +801,12 @@ class Pipe:
         wf["4"]["inputs"]["text"] = pedido
         yield f"*Pedido usado: {pedido}*\n\n"
         _libertar_texto()
-        pausado = _pausar_qwen(45)   # a placa grafica fica so para isto
+        pausado, apertada = _preparar_placa(45)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
         try:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
+            if apertada:
+                yield "*(A placa tem pouca memória livre agora: o vídeo pode sair com menos qualidade ou demorar mais.)*\n\n"
             saida = None
             for tipo, v in _executar(wf, 40 * 60, "A gerar o video..."):
                 if tipo == "p":
