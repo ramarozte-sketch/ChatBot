@@ -471,7 +471,7 @@ $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de 
 # so fica o llama.cpp se desmarcares a opcao no instalador ou se o Basalt nao arrancar
 $UsarBasalt = [bool](Resp 'basalt' ($gpuNome -match 'RTX\s*50\d\d|RTX PRO \d+ Blackwell|Blackwell'))
 $UsarMfa = [bool](Resp 'mfa' $true)
-$Contexto128 = [bool](Resp 'contexto128' $false)
+$Contexto128 = [bool](Resp 'contexto128' $true)
 # Modelo grande opcional (Qwen3.8-Flash-Next, 176B MoE; pacote mais pequeno 65,6 GiB): so com 96 GB de RAM e o motor Basalt
 $UsarFlashNext = [bool](Resp 'flashnext' $false) -and $UsarBasalt -and ($ramDet -ge 88)
 $acordado = [bool](Resp 'acordado' (PerguntarSimNao "Manter o portatil sempre acordado quando ligado a corrente (para o telemovel o encontrar)?" $true))
@@ -907,8 +907,23 @@ function Obter-Basalt {
       Ok "Qwen3.8-Flash-Next pronto no Basalt (escolhe 'qwen3.8-flash-next' no seletor; a troca de modelo demora 1-2 minutos)"
     }
   }
+  # Configuracao simples (sem cache no disco nem previsao escolhida): usada se o motor recusar a completa
+  $cfgS = Join-Path $pasta 'basalt_config_simples.json'
+  [IO.File]::WriteAllText($cfgS, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+  # Conversas guardadas no SSD: o motor so atende um pedido de cada vez e, com pouca RAM livre, deitava fora a leitura da conversa
+  # sempre que aparecia outro pedido (em 57 de 78 pedidos grandes releu tudo). Assim volta a le-la do disco. Maximo 8 GB.
+  $j.models[0]['conversation-cache-disk-mib'] = 8192
+  $j.models[0]['conversation-cache-disk-min-tokens'] = 2048
+  $j.models[0]['conversation-cache-min-free-mib'] = 2048
+  # Previsao de palavras mais rapida nesta maquina (medida pelo instalador uma vez por versao do motor)
+  $versaoB = try { ([string](Get-Content -LiteralPath $tagF -Raw -ErrorAction Stop)).Trim() } catch { '' }
+  $fichPrev = Join-Path $pasta 'previsao.json'
+  $prevB = $null
+  try { $prevB = Get-Content -LiteralPath $fichPrev -Raw -ErrorAction Stop | ConvertFrom-Json } catch { }
+  $medirPrev = -not ($prevB -and $prevB.versao -eq $versaoB)
+  if (-not $medirPrev -and $prevB.escolha -eq 'mtp') { $j.models[0]['drafter'] = 'mtp' }
   [IO.File]::WriteAllText($cfgB, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
-  $script:BasaltCfg = @{ exe = $exe.FullName; raiz = $raiz; config = $cfgB; config32k = $null }
+  $script:BasaltCfg = @{ exe = $exe.FullName; raiz = $raiz; config = $cfgB; simples = $cfgS; config32k = $null; versao = $versaoB; fichPrev = $fichPrev; medirPrev = $medirPrev }
   # Configuracao de reserva (contexto 32k e rascunho MTP, a recomendada para 8 GB), usada se a de 64k nao arrancar
   $cfgB2 = Join-Path $pasta 'basalt_config_32k.json'
   $j.models[0]['max-context'] = 32768; $j.models[0]['drafter'] = 'mtp'
@@ -916,6 +931,57 @@ function Obter-Basalt {
   $script:BasaltCfg.config32k = $cfgB2
   Ok "Motor Basalt pronto (Qwen4 NVFP4, porta 8081)"
   return $true
+}
+
+# Velocidade a escrever: prosa, codigo e lista (o motor preve melhor umas do que outras), so o tempo de escrita
+function Medir-Escrita {
+  $tok = 0; $seg = 0.0
+  foreach ($p in 'Explica em tres paragrafos como funciona a energia solar numa casa em Portugal.', 'Escreve uma pagina HTML com um relogio digital, um botao de alarme e o JavaScript necessario.', 'Resume em pontos as diferencas entre um carro eletrico e um carro a gasoleo, com precos, autonomia e manutencao.') {
+    $c = @{ model = 'qwen4-q4'; messages = @(@{ role = 'user'; content = $p }); max_tokens = 350; temperature = 0; stream = $false; reasoning_effort = 'none' } | ConvertTo-Json -Depth 5
+    $r = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $c -TimeoutSec 180
+    $n = [int]$r.usage.completion_tokens
+    if ($n -lt 50 -or -not $r.timings -or -not $r.timings.predicted_ms) { return 0 }
+    $tok += $n; $seg += [double]$r.timings.predicted_ms / 1000
+  }
+  if ($seg -le 0) { return 0 }
+  return [Math]::Round($tok / $seg, 1)
+}
+
+# Reinicia o Basalt sem que o arranque automatico passe para outra configuracao (usa a mesma pausa das imagens)
+function Reiniciar-Basalt {
+  $fp = Join-Path $HOME 'IA-Local-pausa-llama.txt'
+  try {
+    [IO.File]::WriteAllText($fp, [string]([DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + 120))
+    Get-Process -Name 'basalt' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 6
+  } finally { Remove-Item -LiteralPath $fp -Force -ErrorAction SilentlyContinue }
+  Start-Process wscript -ArgumentList '//B', "`"$oculto`"", "`"$($script:LlamaLauncher)`"" -WindowStyle Hidden
+  for ($n = 0; $n -lt 36; $n++) { Start-Sleep -Seconds 5; if (Pronto-8081) { return $true } }
+  return $false
+}
+
+function Afinar-Previsao {
+  $b = $script:BasaltCfg
+  Write-Host "  A comparar as duas formas de prever palavras do Basalt (so uma vez por versao do motor, 2-3 minutos)..."
+  $original = [IO.File]::ReadAllText($b.config)
+  $v1 = Medir-Escrita
+  if ($v1 -le 0) { return }
+  $escolha = 'dflash2'; $v2 = 0
+  try {
+    $k = $original | ConvertFrom-Json
+    @($k.models)[0] | Add-Member -NotePropertyName 'drafter' -NotePropertyValue 'mtp' -Force
+    [IO.File]::WriteAllText($b.config, ($k | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
+    if (Reiniciar-Basalt) { $v2 = Medir-Escrita }
+    if ($v2 -gt $v1 * 1.05) { $escolha = 'mtp' }
+  } finally {
+    if ($escolha -ne 'mtp') {
+      [IO.File]::WriteAllText($b.config, $original, (New-Object Text.UTF8Encoding $false))
+      if (-not (Reiniciar-Basalt)) { Aviso "O Qwen4 esta a demorar a voltar; a bandeja liga-o sozinha." }
+    }
+  }
+  # Fica registado mesmo que a segunda nao tenha arrancado, para nao repetir a experiencia em cada instalacao
+  [IO.File]::WriteAllText($b.fichPrev, (@{ versao = $b.versao; escolha = $escolha; dflash2 = $v1; mtp = $v2 } | ConvertTo-Json), (New-Object Text.UTF8Encoding $false))
+  Ok "Previsao de palavras: fica '$escolha' (dflash2 $v1 tokens/s, mtp $(if ($v2 -gt 0) { "$v2 tokens/s" } else { 'nao arrancou' }))"
 }
 
 function Puxar-Modelo($m) {
@@ -1635,7 +1701,7 @@ set AIOHTTP_CLIENT_TIMEOUT=3600
 rem Tarefas automaticas desligadas (cada uma gastava 1-2 s no modelo grande); o titulo mantem-se
 set ENABLE_TAGS_GENERATION=False
 set ENABLE_AUTOCOMPLETE_GENERATION=False
-set ENABLE_FOLLOW_UP_GENERATION=True
+set ENABLE_FOLLOW_UP_GENERATION=False
 set ENABLE_SEARCH_QUERY_GENERATION=False
 set ENABLE_RETRIEVAL_QUERY_GENERATION=False
 set AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=15
@@ -1738,7 +1804,7 @@ if ($script:BasaltCfg) {
   $txtB = @'
 $ErrorActionPreference = 'SilentlyContinue'
 $exe = '__EXE__'; $raiz = '__RAIZ__'; $reserva = '__RESERVA__'; $oculto = '__OCULTO__'
-$configs = @('__CFG64__', '__CFG32__')
+$configs = @('__CFG64__', '__CFGS__', '__CFG32__')
 function Agora { [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
 function Parar-Pedido {
   # Pausa para uma imagem pesada (os conectores fecham o Basalt) ou desligado no Painel: nao volta a arrancar
@@ -1750,6 +1816,25 @@ function Parar-Pedido {
 }
 function VRAM-Livre {
   try { return [int](((& nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits) | Select-Object -First 1).Trim()) } catch { return 0 }
+}
+function RAM-Livre {
+  try { return [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024) } catch { return 0 }
+}
+function Libertar-RAM {
+  # O Qwen4 precisa de ~21 GB de RAM livre para nao ler partes do modelo do SSD enquanto escreve. O ComfyUI e o Ollama guardam
+  # modelos na RAM mesmo parados: manda-os largar (nunca a meio de uma imagem)
+  $r = RAM-Livre
+  if ($r -le 0 -or $r -ge 21000) { return }
+  $ocupado = $false
+  try { $q = Invoke-RestMethod 'http://127.0.0.1:8188/queue' -TimeoutSec 3; $ocupado = (@($q.queue_running).Count + @($q.queue_pending).Count) -gt 0 } catch { }
+  if (-not $ocupado) { try { Invoke-RestMethod 'http://127.0.0.1:8188/free' -Method Post -ContentType 'application/json' -Body '{"unload_models": true, "free_memory": true}' -TimeoutSec 5 | Out-Null } catch { } }
+  try {
+    foreach ($m in @((Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 5).models)) {
+      if ($m.name) { Invoke-RestMethod 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body (@{ model = $m.name; keep_alive = 0 } | ConvertTo-Json) -TimeoutSec 30 | Out-Null }
+    }
+  } catch { }
+  Start-Sleep -Seconds 3
+  Write-Output "[IA Local] RAM livre: $r MB antes, $(RAM-Livre) MB depois de libertar"
 }
 function Libertar-Placa {
   # So tira os modelos de imagem e do Ollama da placa se faltar espaco (o Basalt precisa de ~6 GB livres); assim a imagem
@@ -1772,6 +1857,7 @@ foreach ($c in $configs) {
   if (-not (Test-Path $c)) { continue }
   if (Parar-Pedido) { exit 0 }
   Libertar-Placa
+  Libertar-RAM
   Write-Output "[IA Local] a arrancar o Basalt ($c)"
   $p = Start-Process -FilePath $exe -ArgumentList 'serve', '--config', "`"$c`"" -WorkingDirectory $raiz -NoNewWindow -Wait -PassThru
   if ($p.ExitCode -eq 0) { exit 0 }
@@ -1785,7 +1871,7 @@ if ($reserva -and (Test-Path $reserva)) {
 }
 exit 1
 '@
-  $txtB = $txtB.Replace('__EXE__', $bc.exe).Replace('__RAIZ__', $bc.raiz).Replace('__RESERVA__', $reservaB).Replace('__OCULTO__', $oculto).Replace('__CFG64__', $bc.config).Replace('__CFG32__', $bc.config32k)
+  $txtB = $txtB.Replace('__EXE__', $bc.exe).Replace('__RAIZ__', $bc.raiz).Replace('__RESERVA__', $reservaB).Replace('__OCULTO__', $oculto).Replace('__CFG64__', $bc.config).Replace('__CFGS__', $bc.simples).Replace('__CFG32__', $bc.config32k)
   Escrever-Utf8 $psBasalt $txtB
   $script:LlamaLauncher = Novo-ServicoCmd 'qwen4-llamacpp' 'Qwen4 (Basalt)' $bc.raiz ('powershell -NoProfile -ExecutionPolicy Bypass -File "' + $psBasalt + '"')
   $script:LlamaLauncherSeguro = $null
@@ -2417,8 +2503,8 @@ if (-not $owOk) {
       Ok "Memoria pessoal do chat ligada (diz 'lembra-te que...' numa conversa para guardar algo)"
     } catch { Aviso "Nao consegui ligar a memoria pessoal do chat: $($_.Exception.Message)" }
 
-    # Tarefas automaticas: etiquetas, autocompletar e pesquisas desligadas (gastavam tempo no modelo grande). As perguntas de
-    # acompanhamento ficam ligadas, mas geradas pelo Qwen4 sem raciocinio (1-2 s) em vez de pensarem a cada resposta.
+    # Tarefas automaticas: etiquetas, autocompletar, pesquisas e perguntas de acompanhamento desligadas. O motor so atende um pedido
+    # de cada vez: cada uma destas tarefas atrasava a mensagem seguinte e tirava a conversa da memoria do motor.
     $modTarefas = if ($script:LlamaCfg) { 'qwen4-q4' } else { $null }
     $feitoSM = $false
     try {
@@ -2426,7 +2512,7 @@ if (-not $owOk) {
       foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
         if ($sm.PSObject.Properties.Name -contains $k) { $sm.$k = $false }
       }
-      if ($sm.PSObject.Properties.Name -contains 'ENABLE_FOLLOW_UP_GENERATION') { $sm.ENABLE_FOLLOW_UP_GENERATION = $true }
+      if ($sm.PSObject.Properties.Name -contains 'ENABLE_FOLLOW_UP_GENERATION') { $sm.ENABLE_FOLLOW_UP_GENERATION = $false }
       if ($modTarefas) {
         foreach ($k in 'SYSTEM_MODEL', 'SYSTEM_MODEL_EXTERNAL', 'FOLLOW_UP_GENERATION_MODEL') { if ($sm.PSObject.Properties.Name -contains $k) { $sm.$k = $modTarefas } }
         $pr = @{ reasoning_effort = 'none'; custom_params = @{ chat_template_kwargs = @{ enable_thinking = $false } } }
@@ -2435,7 +2521,7 @@ if (-not $owOk) {
       $corpoS = $sm | ConvertTo-Json -Depth 8
       Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/system_model/config/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoS)) | Out-Null
       $feitoSM = $true
-      Ok ("Perguntas de acompanhamento ligadas" + $(if ($modTarefas) { " (geradas pelo Qwen4 sem raciocinio: aparecem em 1-2 s)" } else { "" }) + "; etiquetas e autocompletar desligados")
+      Ok "Sugestoes de perguntas, etiquetas e autocompletar desligados (ocupavam o Qwen4 depois de cada resposta); o titulo mantem-se"
     } catch { }
     if (-not $feitoSM) { try {
       $tc = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/tasks/config' -Headers $h
@@ -2542,6 +2628,7 @@ if (-not $owOk) {
             Add-Content (Join-Path $regDir 'velocidade-qwen4.log') ("{0} {1} {2} tok/s" -f (Get-Date -Format s), $(if ($script:BasaltCfg) { 'basalt' } else { 'llama.cpp' }), $vel)
           }
         } catch { }
+        if ($script:BasaltCfg -and $script:BasaltCfg.medirPrev) { try { Afinar-Previsao } catch { Aviso "Nao consegui comparar as previsoes do Basalt: $($_.Exception.Message)" } }
       }
       else {
         $logL = Join-Path $regDir 'qwen4-llamacpp.log'

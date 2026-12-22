@@ -2,10 +2,11 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.1
+version: 6.2
 """
 import asyncio
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -299,7 +300,7 @@ def _ctx_llama() -> int:
 
 def _sem_web(t: str) -> str:
     """O pedido do utilizador sem os resultados da pesquisa web juntados pelo filtro."""
-    return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto |Conteudo lido do portatil)", t, maxsplit=1)[0]
+    return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto |Conteudo lido do portatil|Partes antigas desta conversa|Instrucoes para esta resposta)", t, maxsplit=1)[0]
 
 
 def _ddg(consulta: str, n: int = 6) -> list:
@@ -471,11 +472,73 @@ def _contador_llama():
     return contar
 
 
-def _caber(msgs: list, limite: int, contar=None) -> tuple:
-    """Encolhe a conversa para caber no contexto do modelo (llama.cpp: 64k; Ollama: 32k), em vez de dar
-    "request exceeds the available context size". Por ordem: tira os blocos de codigo das mensagens antigas (o ficheiro
-    esta gravado no portatil e o filtro le-o de la), encurta textos enormes (resultados de pesquisas, anexos), e por fim
-    deixa cair as mensagens mais antigas. A ultima mensagem fica sempre. Devolve (mensagens, encolheu)."""
+MARCA_MEMORIA = "[Memoria da conversa: "
+MARCA_ANTIGO = "[Partes antigas desta conversa: "
+
+
+def _sem_codigo(t: str) -> str:
+    return re.sub(r"```[\s\S]*?(?:```|$)", lambda x: f"[codigo: {x.group(0).count(chr(10))} linhas]", t)
+
+
+def _curto(t: str, n: int) -> str:
+    t = re.sub(r"\s+", " ", t).strip()
+    return t if len(t) <= n else t[: n * 3 // 4].rstrip() + " [...] " + t[-(n // 4):].lstrip()
+
+
+def _resumo_antigas(antigas: list, limite: int, contar) -> str:
+    """Todas as mensagens que ja nao cabem inteiras, por ordem: cada pedido do utilizador fica SEMPRE representado."""
+    cab = (MARCA_MEMORIA + "a conversa e longa. Estas sao as mensagens mais antigas, por ordem e encurtadas. Os pedidos e decisoes "
+           "continuam validos, salvo se uma mensagem mais recente os mudar.]\n")
+    txt = ""
+    for nu, na in ((1500, 500), (800, 250), (400, 120), (220, 0), (120, 0), (60, 0)):
+        linhas, n = [], 0
+        for m in antigas:
+            t = _sem_codigo(_texto(m) if m.get("role") != "user" else _pedido_limpo(_texto(m)))
+            if m.get("role") == "user":
+                n += 1
+                linhas.append(f"{n}. UTILIZADOR: " + _curto(t, nu))
+            elif na and m.get("role") == "assistant" and t.strip():
+                linhas.append("   RESPOSTA: " + _curto(t, na))
+        txt = cab + "\n".join(linhas)
+        if contar(txt) <= limite:
+            break
+    return txt
+
+
+def _recordar(antigas: list, pergunta: str, limite: int, contar) -> str:
+    """Trechos das mensagens antigas, tal como foram escritos, ligados ao que se pergunta agora."""
+    termos = {w for w in re.findall(r"[\wÀ-ÿ.-]{4,}", pergunta.lower()) if w not in PARADAS}
+    if not termos:
+        return ""
+    cand = []
+    for n, m in enumerate(antigas):
+        t = _texto(m)
+        partes = [t[k:k + 1500] for k in range(0, min(len(t), 600000), 1500)]
+        for q, x in enumerate(partes):
+            b = x.lower()
+            pts = sum(1 for w in termos if w in b)
+            if pts:
+                cand.append((pts, n, q, ("UTILIZADOR" if m.get("role") == "user" else "RESPOSTA") + f" (mensagem {n + 1}): " + x))
+    cand.sort(key=lambda c: (-c[0], -c[1], c[2]))
+    escolha, gasto = [], 0
+    for c in cand[:40]:
+        k = contar(c[3]) + 4
+        if gasto + k <= limite:
+            escolha.append(c)
+            gasto += k
+    escolha.sort(key=lambda c: (c[1], c[2]))
+    return ("\n\n" + MARCA_ANTIGO + "copiadas tal como foram escritas, por estarem ligadas a este pedido]\n" + "\n---\n".join(c[3] for c in escolha)) if escolha else ""
+
+
+def _marca_msg(m: dict) -> str:
+    return hashlib.sha1((str(m.get("role")) + _texto(m)).encode("utf-8", "ignore")).hexdigest()[:16]
+
+
+def _caber(msgs: list, limite: int, contar=None, chat: str = "") -> tuple:
+    """Faz caber uma conversa longa no contexto do modelo sem perder nada: as mensagens recentes seguem inteiras; das antigas
+    seguem todos os pedidos (encurtados) e, copiados tal e qual, os trechos ligados a pergunta atual. O historico completo
+    continua no chat. O ponto de corte fica guardado e so avanca quando volta a encher: assim o inicio do pedido e igual de
+    uma mensagem para a outra e o motor nao tem de reler tudo. Devolve (mensagens, encolheu)."""
     contar = contar or _tokens
 
     def total(ms):
@@ -486,33 +549,124 @@ def _caber(msgs: list, limite: int, contar=None) -> tuple:
     def cortar(t: str, n: int) -> str:
         return t if len(t) <= n else t[: n * 2 // 3] + "\n[... texto encurtado para caber na memoria do modelo ...]\n" + t[-n // 3:]
 
-    def texto_simples(m: dict, novo: str) -> dict:
+    def com(m: dict, novo: str) -> dict:
         return {**m, "content": novo}
 
     sist = [m for m in msgs if m.get("role") == "system"]
     resto = [m for m in msgs if m.get("role") != "system"]
     if not resto:
-        return [texto_simples(m, cortar(_texto(m), limite * 3 // max(1, len(sist)))) for m in sist], True
-    antigos = []
-    for m in resto[:-1]:
-        t = re.sub(r"```[\s\S]*?```", lambda x: f"[codigo omitido: {x.group(0).count(chr(10))} linhas; o ficheiro esta gravado no portatil]", _texto(m))
-        antigos.append(texto_simples(m, cortar(t, 8000)))
-    ultimo = resto[-1]
-    sist = [texto_simples(m, cortar(_texto(m), 40000)) for m in sist]
-    while antigos and total(sist + antigos + [ultimo]) > limite:
-        antigos.pop(0)
-    if total(sist + antigos + [ultimo]) > limite:
-        sobra = max(4000, (limite - total(sist + antigos)) * 3)
-        ultimo = texto_simples(ultimo, cortar(_texto(ultimo), sobra))
-    if total(sist + antigos + [ultimo]) > limite:
-        sist = [texto_simples(m, cortar(_texto(m), 9000)) for m in sist]
-    # Ultima garantia (a conta de caracteres para tokens varia muito no codigo): encurta a ultima mensagem ate caber
-    for _ in range(8):
-        if total(sist + antigos + [ultimo]) <= limite:
+        return [com(m, cortar(_texto(m), limite * 3 // max(1, len(sist)))) for m in sist], True
+    antigos, ultimo = resto[:-1], resto[-1]
+    lim_mem, lim_rec = limite // 5, limite // 10
+    custo = [contar(_texto(m)) + 8 for m in antigos]
+    fixo = total(sist) + contar(_texto(ultimo)) + 8 + lim_rec
+    fich = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat) / "_memoria.json" if chat else None
+    corte = 0
+    try:
+        g = json.loads(fich.read_text(encoding="utf-8")) if fich else {}
+        k = int(g.get("corte") or 0)
+        if 0 < k <= len(antigos) and g.get("marca") == _marca_msg(antigos[k - 1]):
+            corte = k
+    except Exception:
+        pass
+    if not corte or fixo + lim_mem + sum(custo[corte:]) > limite:
+        # corta com folga (65%), para as proximas mensagens caberem sem voltar a mexer no inicio
+        corte = max(corte, 1) if antigos else 0
+        while corte < len(antigos) and fixo + lim_mem + sum(custo[corte:]) > limite * 65 // 100:
+            corte += 1
+        while corte < len(antigos) and antigos[corte].get("role") == "tool":   # um resultado nunca fica sem o pedido da ferramenta
+            corte += 1
+        if fich and corte:
+            try:
+                fich.parent.mkdir(parents=True, exist_ok=True)
+                fich.write_text(json.dumps({"corte": corte, "marca": _marca_msg(antigos[corte - 1])}), encoding="utf-8")
+            except Exception:
+                pass
+    velhas, recentes = antigos[:corte], antigos[corte:]
+    mem = [{"role": "system", "content": _resumo_antigas(velhas, lim_mem, contar)}] if velhas else []
+    base = sist + mem + recentes
+    livre = limite - total(base) - contar(_texto(ultimo)) - 8
+    rec = _recordar(velhas, _pedido_limpo(_texto(ultimo)), min(lim_rec, livre), contar) if velhas and livre > 300 else ""
+    if rec:
+        c = ultimo.get("content")
+        ultimo = com(ultimo, list(c) + [{"type": "text", "text": rec}] if isinstance(c, list) else _texto(ultimo) + rec)
+    # So se a propria mensagem (ou as instrucoes) for maior do que o contexto e que se encurta texto
+    if total(base + [ultimo]) > limite and total(sist) > limite // 2:
+        sist = [com(m, cortar(_texto(m), max(9000, limite))) for m in sist]
+        base = sist + mem + recentes
+    for _ in range(12):
+        if total(base + [ultimo]) <= limite:
             break
-        ultimo = texto_simples(ultimo, cortar(_texto(ultimo), max(2000, len(_texto(ultimo)) * 3 // 4)))
-    nota = {"role": "system", "content": "Nota: a conversa e longa; as mensagens mais antigas foram resumidas ou omitidas para caber na memoria do modelo."}
-    return sist + [nota] + antigos + [ultimo], True
+        ultimo = com(ultimo, cortar(_texto(ultimo), max(2000, len(_texto(ultimo)) * 3 // 4)))
+    return base + [ultimo], True
+
+
+VOLTAR = re.compile(r"\b(volta\w*|rep[oõ]e|recupera\w*|restaura\w*)\b.{0,25}\bvers[aã]o anterior\b|\b(desfaz|anula)\b.{0,20}\b([uú]ltima|altera[cç]\w+|mudan[cç]a)", re.IGNORECASE)
+
+
+def _ultima_versao(chat: str, nome: str) -> str:
+    """Texto da versao guardada mais recente deste ficheiro, ou ''."""
+    d, q = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat) / "_versoes", Path(nome)
+    try:
+        fs = [f for f in d.iterdir() if re.fullmatch(re.escape(q.stem) + r"-\d{8}-\d{6}" + re.escape(q.suffix), f.name)]
+        return max(fs, key=lambda x: x.stat().st_mtime).read_text(encoding="utf-8") if fs else ""
+    except OSError:
+        return ""
+
+
+def _juntar_instrucao(m: dict, texto: str) -> None:
+    """Instrucoes que so valem para esta mensagem vao no fim dela e nao no inicio da conversa: mudar o inicio obrigava o motor a reler tudo."""
+    t = "\n\n[Instrucoes para esta resposta]\n" + texto
+    if isinstance(m.get("content"), list):
+        m["content"] = list(m["content"]) + [{"type": "text", "text": t}]
+    else:
+        m["content"] = _texto(m) + t
+
+
+def _orcamento(body: dict, ctx: int) -> int:
+    """Tokens que a conversa pode ocupar: o resto fica para o que o Open WebUI junta depois (ferramentas, pesquisas, anexos) e para a resposta."""
+    n = ctx - min(29536, ctx * 45 // 100)
+    n -= (12000 if body.get("tool_ids") else 0) + (6000 if (body.get("features") or {}).get("web_search") else 0) + (10000 if body.get("files") else 0)
+    return max(ctx // 5, n)
+
+
+def _pedidos_antes(msgs: list, limite: int = 16000) -> str:
+    """Todos os pedidos anteriores desta conversa e a ultima resposta (sem codigo): sem isto, ao criar ou alterar um ficheiro o
+    modelo so via o primeiro e o ultimo pedido e perdia o que se tinha combinado pelo meio."""
+    us = [m for m in msgs if m.get("role") == "user"][:-1]
+    vistos, linhas = set(), []
+    for m in us:
+        t = _sem_codigo(_pedido_limpo(_texto(m)))
+        if len(t) > 3 and t not in vistos and not (len(t) < 25 and CONVERSA.search(t)):
+            vistos.add(t)
+            linhas.append(t)
+    if not linhas:
+        return ""
+    cada = max(80, limite // len(linhas))
+    txt = "\n".join(f"{i}. {_curto(t, min(3000, cada))}" for i, t in enumerate(linhas, 1))
+    resp = next((_sem_codigo(_texto(m)) for m in reversed(msgs) if m.get("role") == "assistant"), "")
+    return txt + (("\n\nA TUA ULTIMA RESPOSTA (o pedido atual pode referir-se a ela):\n" + _curto(resp, 3000)) if len(resp) > 40 else "")
+
+
+def _perdidas(antes: str, depois: str) -> list:
+    """Funcoes e classes que existiam na versao anterior e desapareceram na nova."""
+    def nomes(t):
+        return {next(g for g in m.groups() if g) for m in (_FUNCAO.match(l[:400]) for l in t.splitlines()) if m}
+    d = nomes(depois)
+    return sorted(n for n in nomes(antes) - d if not re.search(r"\b" + re.escape(n) + r"\b", depois))
+
+
+def _guardar_versao(chat: str, nome: str, texto: str) -> None:
+    """Copia da versao que vai ser substituida (as ultimas 30 por conversa), para se poder sempre voltar atras."""
+    try:
+        d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat) / "_versoes"
+        d.mkdir(parents=True, exist_ok=True)
+        q = Path(nome)
+        (d / f"{q.stem}-{time.strftime('%Y%m%d-%H%M%S')}{q.suffix}").write_text(texto, encoding="utf-8", newline="")
+        for f in sorted((x for x in d.iterdir() if x.is_file()), key=lambda x: x.stat().st_mtime)[:-30]:
+            f.unlink()
+    except Exception as e:
+        _log(f"nao guardei a versao anterior: {e}")
 
 
 def _chat_id(body: dict) -> str:
@@ -1597,7 +1751,7 @@ class Filter:
             _log(f"termos: {type(e).__name__}: {e}")
         return termos[:45]
 
-    async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "", ext: str = "html") -> str:
+    async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "", ext: str = "html", antes: str = "") -> str:
         """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
         # Historico curto: o pedido original, o ultimo pedido e as respostas sem blocos de codigo (senao o contexto enche-se)
         us = [m for m in msgs if m.get("role") == "user"]
@@ -1627,6 +1781,9 @@ class Filter:
             sis += ("\n\nFICHEIRO ATUAL. O utilizador pede uma alteracao, correcao ou continuacao deste ficheiro. Devolve o ficheiro INTEIRO ja alterado "
                     "(nao so a parte nova; se o ficheiro atual estiver cortado, completa-o):\n" + base[:60000])
             escolhidas = escolhidas[-1:]
+        if antes:
+            sis += ("\n\nPEDIDOS ANTERIORES DESTA CONVERSA, por ordem. Os que forem sobre este mesmo ficheiro continuam validos: cumpre-os todos, salvo se "
+                    "um mais recente os mudar. Ignora os que forem sobre outro assunto:\n" + antes)
         conv = [{"role": "system", "content": sis}]
         for m in escolhidas:
             conv.append({"role": "user", "content": _texto(m)[:6000]})
@@ -1683,7 +1840,7 @@ class Filter:
                 pass
         return total
 
-    async def _editar(self, modelo: str, base: str, pedido: str, ext: str, emitter=None):
+    async def _editar(self, modelo: str, base: str, pedido: str, ext: str, emitter=None, antes: str = ""):
         """Alteracao de um ficheiro que ja existe: o modelo devolve so as partes a mudar (muito mais rapido e sem estragar o resto).
         Devolve o ficheiro alterado, ou None se nao conseguir (passa-se a reescrita completa)."""
         try:
@@ -1704,7 +1861,8 @@ class Filter:
                         {"role": "user", "content": ("EXCERTOS DO FICHEIRO ATUAL (e grande: so estao aqui as zonas relacionadas com o pedido; copia as linhas de PROCURAR exatamente daqui):\n"
                                                      if grande else "FICHEIRO ATUAL:\n") + atual
                          + ("\n\nERROS QUE O VERIFICADOR ENCONTROU NO FICHEIRO (corrige-os tambem):\n- " + "\n- ".join(erros) if erros and not grande else "")
-                         + "\n\nPEDIDO DO UTILIZADOR:\n" + pedido[:4000]}]
+                         + ("\n\nPEDIDOS ANTERIORES DESTA CONVERSA (contexto; o que ja esta feito no ficheiro tem de continuar la):\n" + antes if antes else "")
+                         + "\n\nPEDIDO DO UTILIZADOR (e isto que tens de fazer agora):\n" + pedido[:8000]}]
                 novo, n = base, 0
                 for volta in range(2):
                     resp, _ = await self._passo(c, modelo, conv)
@@ -1847,6 +2005,7 @@ class Filter:
         for m in body.get("messages") or []:
             if m.get("role") == "assistant" and isinstance(m.get("content"), str):
                 m["content"] = re.sub(r"<details type=\"reasoning\".*?</details>|<think>.*?</think>", "", m["content"], flags=re.DOTALL)
+        conversa = [dict(m) for m in body.get("messages") or []]   # a conversa inteira, antes de qualquer encurtamento
         real = await asyncio.to_thread(self._modelo_real, modelo_pedido)
         automatico = real != modelo_pedido
         try:
@@ -1887,11 +2046,10 @@ class Filter:
             # (resultados da pesquisa web, anexos): o pedido em si nao passa de ~40k.
             # Contagem exata: o pedido fica abaixo de ~36k tokens, deixando ~29k para o que o Open WebUI junta depois do filtro
             # (descricoes das ferramentas dos conectores, resultados da pesquisa web, ficheiros anexados) e para a resposta
-            orcamento = max(36000, (await asyncio.to_thread(_ctx_llama)) - 29536) - (12000 if body.get("tool_ids") else 0) - (6000 if (body.get("features") or {}).get("web_search") else 0) \
-                - (10000 if body.get("files") else 0)
-            body["messages"], encolheu = await asyncio.to_thread(_caber, body["messages"], max(12000, orcamento), _contador_llama())
+            orcamento = _orcamento(body, await asyncio.to_thread(_ctx_llama))
+            body["messages"], encolheu = await asyncio.to_thread(_caber, body["messages"], orcamento, _contador_llama(), _chat_id(body))
             if encolheu and __event_emitter__:
-                await __event_emitter__({"type": "status", "data": {"description": "Conversa longa: resumi as mensagens mais antigas para caber na memoria do modelo", "done": True}})
+                await __event_emitter__({"type": "status", "data": {"description": "Conversa longa: as mensagens antigas seguem encurtadas, com todos os pedidos e os trechos ligados a esta pergunta", "done": True}})
             await self._liberar_ollama()
         else:
             # Raciocinio leve: o Qwen4 do Ollama aceita "low" (metade do tempo de "high"); os outros ficam sem raciocinio
@@ -1901,7 +2059,7 @@ class Filter:
             op.setdefault("num_ctx", 32768)
             body["options"] = op
             if body.get("messages"):
-                body["messages"], _ = _caber(list(body["messages"]), max(4000, int(op.get("num_ctx") or 32768) * 6 // 10))
+                body["messages"], _ = _caber(list(body["messages"]), max(4000, int(op.get("num_ctx") or 32768) * 6 // 10), None, _chat_id(body))
         try:
             msgs0 = body.get("messages") or []
             u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)
@@ -1968,7 +2126,7 @@ class Filter:
                         if self.valves.ferramenta_id not in ids:
                             ids.append(self.valves.ferramenta_id)
                         body["tool_ids"] = ids
-                        msgs0.insert(0, {"role": "system", "content": DICA_DISCO + " Pasta/caminho desta conversa: " + str(p_alvo or alvo.get("falta"))})
+                        _juntar_instrucao(u0, DICA_DISCO + " Pasta/caminho desta conversa: " + str(p_alvo or alvo.get("falta")))
                     body["messages"] = msgs0
                     return body
             nome_base, base = base_disco
@@ -1988,6 +2146,20 @@ class Filter:
                         _log(f"anexo usado como ficheiro a alterar: {n_anx} ({len(c_anx)} caracteres)")
             acao = _intencao(txt0, bool(base)) if u0 else ""
             nome_atual, texto_atual = nome_base, base
+            if u0 and chat0 and tok0 and nome_atual and texto_atual and VOLTAR.search(txt0):
+                velha = await asyncio.to_thread(_ultima_versao, chat0, nome_atual)
+                if not velha:
+                    self._responder_so(body, f"Nao tenho uma versao anterior guardada de {nome_atual}; o ficheiro ficou como estava.")
+                    return body
+                await asyncio.to_thread(_guardar_versao, chat0, nome_atual, texto_atual)
+                async with httpx.AsyncClient(timeout=120) as c:
+                    r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat0}", json={"nome": nome_atual, "conteudo": velha}, headers={"Authorization": f"Bearer {tok0}"})
+                if r.status_code == 200:
+                    await _mostrar_ficheiros(__event_emitter__, chat0)
+                    self._responder_so(body, f"Repus a versao anterior de {nome_atual} ({velha.count(chr(10)) + 1} linhas). A que la estava tambem ficou guardada: repete o pedido para voltar a ela.")
+                else:
+                    self._responder_so(body, f"Nao consegui repor a versao anterior de {nome_atual} (erro {r.status_code}); o ficheiro ficou como estava.")
+                return body
             if acao in ("", "criar"):
                 base = base if acao == "criar" and PEDE_FMT.search(_sem_caminhos(txt0)) else ""   # converter para outro formato usa o atual
                 nome_base = nome_base if base else ""
@@ -2028,7 +2200,7 @@ class Filter:
                 elif base and nome_base and ext_pedido in ("html", "js", "py", "css", "json", "md", "txt", "kt", "java", "ps1", "sh", "sql") \
                         and not re.search(r"\b(do zero|de raiz|reescreve tudo|novo ficheiro|outra vez de raiz)\b", txt0, re.IGNORECASE):
                     base_limpa = _so_documento(base) if ext_pedido == "html" and len(base) <= GRANDE else base
-                    codigo = await self._editar(modelo0, base_limpa, txt0, ext_pedido, __event_emitter__)
+                    codigo = await self._editar(modelo0, base_limpa, txt0, ext_pedido, __event_emitter__, _pedidos_antes(conversa))
                 if codigo is None and len(base) > GRANDE and nome_base:
                     # Nunca se reescreve um ficheiro grande de cor: ficava cortado e perdia-se o que ja funcionava
                     self._responder_so(body, f"Nao consegui aplicar esta alteracao ao ficheiro {nome_base} ({base.count(chr(10)) + 1} linhas) sem o estragar, por isso deixei-o "
@@ -2038,7 +2210,7 @@ class Filter:
                     return body
                 if codigo is None:
                     anterior = base if nome_base and ext_pedido == ext_base else ""
-                    codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
+                    codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido, _pedidos_antes(conversa))
                     if anterior and acao == "alterar" and len(codigo) < len(anterior) * 0.5 and _completo(anterior):
                         # A reescrita perdeu mais de metade do ficheiro: entrega-se com outro nome e o bom fica intacto
                         _log(f"reescrita muito mais pequena ({len(codigo)} de {len(anterior)} caracteres): gravada a parte")
@@ -2064,6 +2236,9 @@ class Filter:
                     n_img = len(re.findall(r"^\s*(?:imagem|image|img|foto)\s*:|^\s*!\[", codigo, re.IGNORECASE | re.MULTILINE))
                     if n_img and __event_emitter__ and ext in ("pptx", "docx", "pdf"):
                         await __event_emitter__({"type": "status", "data": {"description": f"A gerar {min(n_img, 8)} imagem(ns) no portatil para o ficheiro (cerca de 15 s cada)...", "done": False}})
+                    perdidas = _perdidas(base, codigo) if base and nome == nome_atual and ext in ("html", "js", "py", "kt", "java") else []
+                    if texto_atual and nome == nome_atual and texto_atual != codigo:
+                        await asyncio.to_thread(_guardar_versao, chat0, nome, texto_atual)
                     async with httpx.AsyncClient(timeout=1200) as c:
                         r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat0}", json={"nome": nome, "conteudo": codigo},
                                          headers={"Authorization": f"Bearer {tok0}"})
@@ -2089,6 +2264,9 @@ class Filter:
                         frase = f"{verbo}: {nome}{tipo}{tamanho}. Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
                         if self.editado:
                             frase += " Alterei so as partes necessarias (o resto do ficheiro ficou igual)."
+                        if perdidas and not re.search(r"\b(remov\w*|apag\w*|retir\w*|elimin\w*|tira\w*|simplific\w*)\b", txt0, re.IGNORECASE):
+                            frase += (f" Atencao: {len(perdidas)} funcao(oes) da versao anterior ja nao existem nesta: " + ", ".join(perdidas[:8]) +
+                                      ". Se fazem falta, escreve 'volta a versao anterior'.")
                         if self.duplicados_removidos:
                             frase += " Removi codigo repetido: " + ", ".join(self.duplicados_removidos[:6]) + "."
                         if self.formato_problema:
@@ -2152,7 +2330,7 @@ class Filter:
                     ultima["content"] = _texto(ultima) + f"\n\nFICHEIRO ANEXADO ({n_anx}):\n```\n{c_anx[:90000]}\n```"
                     body["files"] = [f for f in (body.get("files") or []) if not str((f.get("file") or {}).get("meta", {}).get("name", f.get("name", ""))).lower().endswith(Path(n_anx).suffix)]
                     if _e_llama(str(body.get("model") or "")):
-                        body["messages"], _ = await asyncio.to_thread(_caber, msgs, 30000 - (12000 if body.get("tool_ids") else 0), _contador_llama())
+                        body["messages"], _ = await asyncio.to_thread(_caber, msgs, _orcamento(body, await asyncio.to_thread(_ctx_llama)), _contador_llama(), _chat_id(body))
                     _log(f"anexo posto na mensagem: {n_anx} ({len(c_anx)} caracteres)")
         except Exception as e:
             _log(f"anexo: {type(e).__name__}: {e}")
@@ -2160,7 +2338,7 @@ class Filter:
             msgs = body.get("messages") or []
             ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
             if ultima and CRIAR.search(_pedido_limpo(_texto(ultima))):
-                msgs.insert(0, {"role": "system", "content": INSTRUCAO})
+                _juntar_instrucao(ultima, INSTRUCAO)
                 body["messages"] = msgs
                 # Sem ferramentas neste pedido: o modelo escreve o ficheiro e o filtro grava-o (mais fiavel e muito mais rapido,
                 # porque as descricoes das ferramentas somavam milhares de tokens a cada pedido)
