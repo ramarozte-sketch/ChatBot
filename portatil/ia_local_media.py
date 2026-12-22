@@ -2,13 +2,15 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 2.0
+version: 2.1
 """
 import base64
 import json
 import os
 import re
 import secrets
+import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -34,16 +36,21 @@ def _perguntar(sistema: str, pedido: str, maximo: int = 200, temp: float = 0.2) 
     """Pergunta curta a um modelo de texto: o Qwen4 se ja estiver a correr (melhor portugues e nao carrega nada na placa);
     senao o modelo mais pequeno do Ollama. Devolve '' se nenhum responder."""
     msgs = [{"role": "system", "content": sistema}, {"role": "user", "content": pedido}]
-    try:
-        if httpx.get(f"{LLAMA}/health", timeout=3).status_code == 200:
+    for tentativa in (0, 1):
+        try:
+            if httpx.get(f"{LLAMA}/health", timeout=3).status_code != 200:
+                break
             r = httpx.post(f"{LLAMA}/v1/chat/completions", timeout=90, json={
                 "model": "qwen4-q4", "messages": msgs, "max_tokens": maximo, "temperature": temp, "stream": False,
                 "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"})
             t = (r.json()["choices"][0]["message"].get("content") or "").strip()
             if t:
                 return t
-    except Exception:
-        pass
+        except Exception:
+            pass
+        if tentativa == 0:   # o Basalt recusa pedidos com pouca RAM livre ("RAM low"): o ComfyUI larga a que tem guardada e tenta-se outra vez
+            _libertar_comfy()
+            time.sleep(4)
     try:
         modelos = [m for m in httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", []) if "embed" not in m["name"].lower()]
         if not modelos:
@@ -73,6 +80,34 @@ def _citados(pedido: str) -> list:
     return [t.strip() for t in _ASPAS.findall(pedido) if t.strip()]
 
 
+_ORDINAIS = {"primeiro": 1, "segundo": 2, "terceiro": 3, "quarto": 4, "quinto": 5, "sexto": 6, "setimo": 7, "s\u00e9timo": 7, "oitavo": 8, "nono": 9, "nonio": 9,
+             "n\u00f3nio": 9, "n\u00f4nio": 9, "decimo": 10, "d\u00e9cimo": 10}
+
+
+def _anos(t: str) -> str:
+    """"nonio ano" / "nono ano" (muitas vezes ditado) -> "9.o ano"."""
+    return re.sub(r"\b(" + "|".join(_ORDINAIS) + r")\s+ano\b", lambda m: f"{_ORDINAIS[m.group(1).lower()]}.\u00ba ano", t, flags=re.IGNORECASE)
+
+
+def _titulo_simples(pedido: str) -> list:
+    """Titulo e subtitulo tirados diretamente do pedido, sem modelo nenhum (para quando nenhum responde)."""
+    p = _anos(re.sub(r"\s+", " ", pedido))
+    m = re.search(r"\b(?:cartaz\w*|p[o\u00f3]ster\w*|convite\w*|flyer\w*|panfleto\w*|folheto\w*|capa|banner\w*|an[u\u00fa]ncio\w*|diploma\w*|certificado\w*|postal)\s+(?:de|do|da|para|sobre|a anunciar)\s+"
+                  r"(?:um|uma|o|a|os|as)?\s*(.{3,60}?)(?=\s+(?:de\s+\d|de uma?\b|d[ao] (?:escola|turma)|n[ao]\b|com\b|em\b|para\b|que\b|no dia\b)|[.,;:!?]|$)", p, re.IGNORECASE)
+    if not m:
+        return []
+    menores = {"de", "do", "da", "dos", "das", "e", "a", "o", "em", "para"}
+    titulo = " ".join(w if w.lower() in menores and i else w[:1].upper() + w[1:] for i, w in enumerate(m.group(1).split()))
+    sub = []
+    j = re.search(r"\b(\d+)\s*(?:para|contra|x|vs)\s*(\d+)\b", p, re.IGNORECASE)
+    if j:
+        sub.append(f"{j.group(1)} contra {j.group(2)}")
+    j = re.search(r"\bturma\s+d[oae]\s+(\d+\.\u00ba ano(?:\s+[A-Z]\b)?)", p) or re.search(r"\b(\d+\.\u00ba ano)\b", p)
+    if j:
+        sub.append("Turma do " + j.group(1))
+    return [titulo] + ([" \u00b7 ".join(sub)] if sub else [])
+
+
 def _textos_da_imagem(pedido: str) -> list:
     """Textos a escrever na imagem: os que estao entre aspas (tal e qual); num cartaz/convite sem texto indicado, um titulo e um
     subtitulo curtos em portugues de Portugal, tirados do pedido. Lista vazia = imagem sem texto."""
@@ -91,9 +126,10 @@ def _textos_da_imagem(pedido: str) -> list:
                    "locais nem nomes. O pedido pode ter sido ditado: corrige palavras mal ouvidas (ex.: 'nonio ano' = '9.\u00ba ano').", pedido[:1500], 120)
     try:
         j = json.loads(re.search(r"\{.*?\}", r, re.S).group(0))
-        return [str(j.get(k) or "").strip()[:80] for k in ("titulo", "subtitulo") if str(j.get(k) or "").strip()]
+        t = [_anos(str(j.get(k) or "").strip())[:80] for k in ("titulo", "subtitulo") if str(j.get(k) or "").strip()]
+        return t or _titulo_simples(pedido)
     except Exception:
-        return []
+        return _titulo_simples(pedido)   # sem resposta do modelo o cartaz tem na mesma o texto em portugues
 
 
 def _fonte(tam: int):
@@ -185,9 +221,16 @@ def _melhorar_pedido(pedido: str, tipo: str, sem_letras: bool = False) -> str:
                "banner, sign, title, words, letters or typography." if sem_letras else "")
         )
         txt = _perguntar(sistema, pedido, 200, 0.3).strip('"').splitlines()[0].strip()
-        return txt if len(txt) > 8 else pedido
+        if len(txt) <= 8:
+            raise ValueError("sem resposta")
     except Exception:
-        return pedido
+        txt = _anos(pedido)
+        if sem_letras:
+            txt = re.sub(r"\b(cria\w*|faz\w*|gera\w*|quero)\b", " ", _COM_TEXTO.sub("ilustra\u00e7\u00e3o", txt), flags=re.IGNORECASE)
+    if sem_letras:   # qualquer palavra destas faz o modelo inventar letras
+        txt = re.sub(r"\b(posters?|flyers?|banners?|invitations?|typography|lettering|titles?|headlines?|captions?|signs?|slogans?)\b", "illustration", txt, flags=re.IGNORECASE)
+        txt = re.sub(r"\s+", " ", txt).strip(" .,") + ". Pure illustration without any writing: no text, no letters, no numbers, no logos; empty simple sky in the upper third."
+    return txt
 
 
 def _libertar_texto() -> None:
@@ -197,6 +240,50 @@ def _libertar_texto() -> None:
             httpx.post(f"{OLLAMA}/api/generate", json={"model": m["name"], "keep_alive": 0}, timeout=20)
     except Exception:
         pass
+
+
+_PAUSA = Path.home() / "IA-Local-pausa-llama.txt"   # a bandeja nao religa o Qwen4 enquanto este ficheiro estiver no prazo
+_pausas = {"n": 0, "l": threading.Lock()}
+
+
+def _pausar_qwen(minutos: int = 20) -> bool:
+    """Fecha o Qwen4 (Basalt ou llama.cpp) enquanto se desenha. Ele ocupa a placa de 8 GB e quase toda a RAM: com os dois
+    ligados, uma edicao de 1 minuto passava para mais de 20 (350 s por passo em vez de 10)."""
+    if os.name != "nt":
+        return False
+    with _pausas["l"]:
+        _pausas["n"] += 1
+        try:
+            _PAUSA.write_text(str(int(time.time()) + minutos * 60), encoding="utf-8")
+        except Exception:
+            _pausas["n"] -= 1
+            return False
+    for exe in ("basalt.exe", "llama-server.exe"):
+        try:
+            subprocess.run(["taskkill", "/IM", exe, "/F", "/T"], capture_output=True, timeout=30, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except Exception:
+            pass
+    for _ in range(15):   # espera que largue mesmo a memoria
+        try:
+            httpx.get(f"{LLAMA}/health", timeout=1)
+        except Exception:
+            break
+        time.sleep(1)
+    time.sleep(2)
+    return True
+
+
+def _retomar_qwen(pausado: bool) -> None:
+    """Depois da imagem: a bandeja volta a ligar o Qwen4 em segundos (so quando ja nao ha outra imagem a meio)."""
+    if not pausado:
+        return
+    with _pausas["l"]:
+        _pausas["n"] = max(0, _pausas["n"] - 1)
+        if _pausas["n"] == 0:
+            try:
+                _PAUSA.unlink(missing_ok=True)
+            except Exception:
+                pass
 
 
 def _libertar_comfy() -> None:
@@ -244,7 +331,12 @@ def _fila(wf: dict, tempo_max_s: int):
             if saida:
                 return saida
         yield int(time.time() - inicio)
-    raise TimeoutError("demorou demasiado tempo")
+    try:   # sem isto o ComfyUI continuava a trabalhar as escondidas e prendia os pedidos seguintes
+        httpx.post(f"{COMFY}/queue", json={"delete": [pid]}, timeout=10)
+        httpx.post(f"{COMFY}/interrupt", json={"prompt_id": pid}, timeout=10)
+    except Exception:
+        pass
+    raise TimeoutError(f"demorou mais de {tempo_max_s // 60} minutos e foi cancelado")
 
 
 def _bytes(item: dict) -> bytes:
@@ -547,7 +639,7 @@ class Pipe:
         }
         yield "A preparar o pedido e a gerar a imagem...\n\n"
         original, textos = pedido, _textos_da_imagem(pedido)
-        pedido = _melhorar_pedido(pedido, "image", bool(textos))
+        pedido = _melhorar_pedido(pedido, "image", bool(textos or _COM_TEXTO.search(pedido)) and not _NUM_OBJETO.search(pedido))
         wf["2"]["inputs"]["text"] = pedido
         yield f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
@@ -579,13 +671,16 @@ class Pipe:
         wf = json.loads(caminho.read_text(encoding="utf-8"))
         yield "A preparar o pedido e a gerar a imagem com o Flux (cerca de 1 minuto)...\n\n"
         original, textos = pedido, _textos_da_imagem(pedido)
-        pedido = _melhorar_pedido(pedido, "image (FLUX, natural-language sentence style)", bool(textos))
+        pedido = _melhorar_pedido(pedido, "image (FLUX, natural-language sentence style)", bool(textos or _COM_TEXTO.search(pedido)) and not _NUM_OBJETO.search(pedido))
         wf["4"]["inputs"]["text"] = pedido
         wf["6"]["inputs"]["width"], wf["6"]["inputs"]["height"] = w, h
         wf["7"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
         yield f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
+        pausado = _pausar_qwen(20)   # a placa grafica fica so para isto
         try:
+            if pausado:
+                yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
             saida = None
             for tipo, v in _executar(wf, 900, "A gerar a imagem..."):
                 if tipo == "p":
@@ -601,6 +696,7 @@ class Pipe:
             yield f"Nao consegui gerar a imagem: {e}. Se for a primeira vez, reinicia o ComfyUI (icone I da bandeja > Desligar e Ligar)."
         finally:
             _libertar_comfy()
+            _retomar_qwen(pausado)
 
     def _editar(self, pedido: str, msgs: list, body: dict):
         cfg_p = Path.home() / "ComfyUI" / "workflows-ia" / "qwen-edit.json"
@@ -624,17 +720,20 @@ class Pipe:
                          "Keep the people, objects, colors and composition exactly the same.")
             if len(resto) > 12:
                 pedido_en += " Also: " + _traduzir_edicao(_ASPAS.sub(" ", pedido) if len(resto) > 40 else resto)
-        elif por_cima:
-            pedido_en = _melhorar_pedido(pedido, "image", True)
+        elif not imagens and not _NUM_OBJETO.search(pedido):
+            pedido_en = _melhorar_pedido(pedido, "image", bool(_COM_TEXTO.search(pedido)))   # imagem nova: descricao do desenho, sem letras
         else:
             pedido_en = _traduzir_edicao(pedido)
         yield f"*Instrucao usada: {pedido_en}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if por_cima else "")
         _libertar_texto()
+        pausado = _pausar_qwen(20)   # a placa grafica fica so para isto
         try:
+            if pausado:
+                yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
             nomes = [_carregar_comfy(b) for b in imagens]
             wf = _fluxo_qwen_edit(cfg, pedido_en, nomes)
             saida = None
-            for tipo, v in _executar(wf, 1800, "A processar..."):
+            for tipo, v in _executar(wf, 900, "A processar..."):
                 if tipo == "p":
                     yield v
                 else:
@@ -648,6 +747,7 @@ class Pipe:
             yield f"\nNao consegui editar a imagem: {e}. Se for a primeira vez, reinicia o ComfyUI (icone I da bandeja > Desligar e Ligar)."
         finally:
             _libertar_comfy()
+            _retomar_qwen(pausado)
 
     def _video(self, pedido: str):
         caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
@@ -662,7 +762,10 @@ class Pipe:
         wf["4"]["inputs"]["text"] = pedido
         yield f"*Pedido usado: {pedido}*\n\n"
         _libertar_texto()
+        pausado = _pausar_qwen(45)   # a placa grafica fica so para isto
         try:
+            if pausado:
+                yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
             saida = None
             for tipo, v in _executar(wf, 40 * 60, "A gerar o video..."):
                 if tipo == "p":
@@ -680,3 +783,4 @@ class Pipe:
             yield f"\nNao consegui gerar o video: {e}"
         finally:
             _libertar_comfy()
+            _retomar_qwen(pausado)

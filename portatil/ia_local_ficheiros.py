@@ -2,9 +2,10 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.0
+version: 6.1
 """
 import asyncio
+import difflib
 import json
 import os
 import re
@@ -12,7 +13,9 @@ import shutil
 import subprocess
 import tempfile
 import time
+import urllib.parse
 import urllib.request
+import zipfile
 
 import httpx
 from pathlib import Path
@@ -296,7 +299,7 @@ def _ctx_llama() -> int:
 
 def _sem_web(t: str) -> str:
     """O pedido do utilizador sem os resultados da pesquisa web juntados pelo filtro."""
-    return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto )", t, maxsplit=1)[0]
+    return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto |Conteudo lido do portatil)", t, maxsplit=1)[0]
 
 
 def _ddg(consulta: str, n: int = 6) -> list:
@@ -1062,6 +1065,238 @@ def _excertos(base: str, termos: list, limite: int) -> str:
     return "\n".join(out)
 
 
+# ---------------------------------------------------------------- pastas do portatil
+# O chat le a pasta ele proprio e entrega o conteudo ao modelo (antes dependia de o modelo se lembrar de usar as ferramentas,
+# e no Automatico elas nem existiam: respondia "nao tenho acesso a pasta")
+ANALISA = re.compile(r"\b(analis\w*|an[aá]lise\w*|examin\w*|avali(a|ar|es|a[cç][aã]o)|rev(ê|e|er|eja|ejas|is[aã]o)|resum\w*|estud(a|ar|es)|l[eê]|ler|leias?|inspe[cç]?t?cion\w*|"
+                     r"v[eê]|vejas?|investig\w*|explic\w*|verific\w*|diagn[oó]stic\w*|audit\w*|acede\w*|aceder|abre|abrir|consult\w*|encontr\w*|procur\w*|onde|quais?|problemas?|erros|bugs?|lista(r|s)?|mostra(r|-me)?)\b", re.IGNORECASE)
+# Dito so pelo nome (sem caminho), so com um destes verbos se vai procurar a pasta
+PELO_NOME = re.compile(r"\b(analis\w*|an[aá]lise\w*|examin\w*|avali(a|ar|es)|rev(ê|er|eja|ejas|is[aã]o)|l[eê]|ler|leias?|inspec?cion\w*|audit\w*|diagn[oó]stic\w*|acede\w*|aceder|estud(a|ar|es)|pasta)\b", re.IGNORECASE)
+ACAO_DISCO = re.compile(r"\b(apag\w*|mov(e|er|as)|copi(a|ar|es)|grav(a|ar|es)|guard(a|ar|es)|escrev\w*|cri(a|ar|es)|renome\w*|mud(a|ar) o nome|execut\w*|corr(e|er|as)|instal\w*|compil\w*|descompact\w*|extrai\w*)\b", re.IGNORECASE)
+TEXTO_EXT = {".html", ".htm", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".json", ".webmanifest", ".md", ".txt", ".py", ".kt", ".kts", ".java", ".xml", ".yml", ".yaml",
+             ".gradle", ".properties", ".toml", ".ini", ".cfg", ".ps1", ".bat", ".cmd", ".sh", ".sql", ".csv", ".svg", ".c", ".cpp", ".h", ".cs", ".php", ".log", ".iss", ".vbs"}
+CODIGO_EXT = {".html", ".htm", ".js", ".mjs", ".ts", ".tsx", ".jsx", ".css", ".py", ".kt", ".java", ".ps1", ".sh", ".sql", ".php", ".c", ".cpp", ".cs"}
+PASTAS_FORA = {".git", "node_modules", "build", ".gradle", ".idea", "venv", ".venv", "dist", "__pycache__", ".next", "coverage", "$recycle.bin", "system volume information"}
+SEGREDOS = re.compile(r"^\.env|\.(pem|key|pfx|p12|jks|keystore)$|credential|secret|password|palavra-?passe", re.IGNORECASE)
+NOMES_COMUNS = {"pasta", "pastas", "projeto", "projetos", "ficheiro", "ficheiros", "codigo", "jogo", "jogos", "site", "pagina", "android", "local", "teste", "testes", "documentos",
+                "downloads", "desktop", "imagens", "videos", "musica", "music", "pictures", "documents", "chat", "novo", "nova", "este", "esta", "isto", "tudo", "para", "como", "onde",
+                "erros", "problemas", "favor", "completo", "texto", "dados", "backup", "users", "public", "open", "webui", "app", "apps", "web"}
+_RE_CAMINHO = re.compile(r"(?:file:///?)?((?:[A-Za-z]:[\\/]|~[\\/]|%USERPROFILE%[\\/]?|\\\\[A-Za-z0-9_.-]+\\)[^\n\"<>|*?“”»`]*)", re.IGNORECASE)
+MARCA_PASTA = "[Conteudo lido do portatil: "
+
+
+def _entrar(p: Path) -> Path:
+    """Zip extraido costuma dar pasta\\pasta: entra na de dentro quando la nao ha mais nada."""
+    for _ in range(3):
+        try:
+            f = [x for x in p.iterdir() if x.name.lower() not in PASTAS_FORA]
+        except OSError:
+            break
+        if len(f) == 1 and f[0].is_dir():
+            p = f[0]
+        else:
+            break
+    return p
+
+
+def _resolver_caminho(txt: str) -> tuple:
+    """(Path existente ou None, caminho tal como foi escrito). Aceita espacos no nome, aspas, file:/// e texto a seguir ao caminho."""
+    escrito = ""
+    for m in _RE_CAMINHO.finditer(txt or ""):
+        partes = m.group(1).rstrip().split(" ")
+        entre_aspas = m.start() > 0 and txt[m.start() - 1] in "\"“«'`"
+        escrito = escrito or (" ".join(partes) if entre_aspas else partes[0]).rstrip(" .,;:)'!?")
+        while partes:
+            cru = " ".join(partes)
+            for fim in (" ", " .,;:)'!?"):
+                c0 = cru.rstrip(fim)
+                t = re.sub(r"%USERPROFILE%", lambda _: str(Path.home()), urllib.parse.unquote(c0) if "%20" in c0 else c0, flags=re.IGNORECASE)
+                try:
+                    c = Path(t).expanduser()
+                    if t and c.exists():
+                        return c, c0
+                except (OSError, ValueError, RuntimeError):
+                    pass
+            partes.pop()
+    return None, escrito
+
+
+def _locais() -> list:
+    """Sitios onde se procura uma pasta dita so pelo nome ("analisa o cockpit")."""
+    casa, res = Path.home(), []
+    try:
+        res += [Path(p).expanduser() for p in json.loads((casa / "conectores" / "config.json").read_text(encoding="utf-8-sig")).get("pastas") or []]
+    except Exception:
+        pass
+    res += [casa / "Projetos", casa / "Downloads", casa / "Desktop", casa / "Documents", casa]
+    for od in casa.glob("OneDrive*"):
+        res += [od / n for n in ("Desktop", "Ambiente de Trabalho", "Documents", "Documentos")]
+    vistos, out = set(), []
+    for r in res:
+        if str(r).lower() not in vistos and r.is_dir():
+            vistos.add(str(r).lower())
+            out.append(r)
+    return out
+
+
+def _pasta_por_nome(txt: str):
+    """Pasta (ou zip) cujo nome aparece no pedido; com varias versoes (cockpit-v803, cockpit-v804) escolhe a mais recente."""
+    baixo = _sem_caminhos(txt or "").lower()
+    palavras = {w for w in re.findall(r"[a-z0-9à-ÿ]{4,}", baixo)} - NOMES_COMUNS
+    if not palavras:
+        return None
+    cands = []
+    for r in _locais():
+        try:
+            itens = list(r.iterdir())
+        except OSError:
+            continue
+        for d in itens:
+            try:
+                nome = (d.stem if d.is_file() else d.name).lower()
+                eh_zip = d.suffix.lower() == ".zip" and d.is_file()
+                if nome.startswith((".", "ia-local")) or nome in PASTAS_FORA or not (eh_zip or d.is_dir()):
+                    continue
+                pal = [w for w in re.split(r"[^a-z0-9à-ÿ]+", nome) if len(w) >= 4 and w not in NOMES_COMUNS]
+                if not pal or not (nome in baixo or pal[0] in palavras):
+                    continue
+                ini = d / "index.html"
+                cands.append((nome in baixo and nome not in palavras, not eh_zip, max(d.stat().st_mtime, ini.stat().st_mtime if not eh_zip and ini.is_file() else 0), d))
+            except OSError:
+                continue
+    return max(cands, key=lambda x: x[:3])[3] if cands else None
+
+
+def _abrir_zip(z: Path, destino: Path) -> Path:
+    """Extrai so os ficheiros de texto de um zip (com limites) para uma pasta de trabalho."""
+    with zipfile.ZipFile(z) as a:
+        total = n = 0
+        for i in a.infolist():
+            partes = [x for x in i.filename.replace("\\", "/").split("/") if x]
+            if i.is_dir() or not partes or ".." in partes or ":" in i.filename or any(x.lower() in PASTAS_FORA for x in partes) or Path(partes[-1]).suffix.lower() not in TEXTO_EXT:
+                continue
+            total, n = total + i.file_size, n + 1
+            if total > 60_000_000 or n > 3000:
+                break
+            f = destino.joinpath(*partes)
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(a.read(i))
+    return destino
+
+
+def _listar_tudo(raiz: Path) -> list:
+    """Ficheiros da pasta e subpastas: (caminho relativo, Path, bytes)."""
+    res = []
+    for d, subs, fs in os.walk(raiz):
+        subs[:] = sorted(s for s in subs if s.lower() not in PASTAS_FORA)
+        for f in sorted(fs):
+            p = Path(d) / f
+            try:
+                res.append((p.relative_to(raiz).as_posix(), p, p.stat().st_size))
+            except OSError:
+                continue
+        if len(res) > 5000:
+            break
+    return res
+
+
+_FUNCAO = re.compile(r"^\s*(?:export\s+)?(?:async\s+)?(?:function\*?\s+([A-Za-z_$][\w$]*)|(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*=\s*(?:async\s*)?(?:function\b|\([^()]*\)\s*=>|[\w$]+\s*=>)"
+                     r"|(?:async\s+)?def\s+(\w+)|(?:data\s+|abstract\s+|open\s+)?class\s+(\w+)|(?:\w+\s+)*fun\s+(?:<[^>]*>\s*)?([\w.]+)\s*\()")
+
+
+def _retrato(nome: str, t: str) -> str:
+    """Factos medidos num ficheiro grande (o modelo nao o pode ler todo): tamanho, funcoes, repeticoes e padroes a rever."""
+    ls = t.split("\n")
+    fun = []
+    for i, l in enumerate(ls):
+        m = _FUNCAO.match(l[:400])
+        if m:
+            fun.append((next(g for g in m.groups() if g), i + 1))
+    out = [f"{nome}: {len(ls)} linhas, {len(t) // 1024} KB, {len(fun)} funcoes/classes"]
+    conta = {k: len(re.findall(p, t)) for k, p in (
+        ("setInterval", r"\bsetInterval\("), ("clearInterval", r"\bclearInterval\("), ("addEventListener", r"\baddEventListener\("), ("removeEventListener", r"\bremoveEventListener\("),
+        ("innerHTML =", r"\.innerHTML\s*\+?="), ("catch vazio", r"catch\s*(?:\(\w*\))?\s*\{\s*\}"), ("eval", r"\beval\("), ("fetch", r"\bfetch\("), ("localStorage", r"\blocalStorage\b"),
+        ("TODO/FIXME", r"\b(?:TODO|FIXME)\b"), ("blocos <script>", r"<script\b"), ("blocos <style>", r"<style\b"), ("!important", r"!important"))}
+    out.append("Contagens: " + ", ".join(f"{k} {v}" for k, v in conta.items() if v))
+    rep: dict = {}
+    for n, i in fun:
+        rep.setdefault(n, []).append(i)
+    # So as declaradas ao mesmo nivel (sem indentacao) contam como repetidas
+    rep = {n: v for n, v in rep.items() if len([i for i in v if ls[i - 1][:1] not in (" ", "\t")]) > 1}
+    if rep:
+        out.append("Funcoes declaradas mais do que uma vez no nivel de topo: " + ", ".join(f"{n} (linhas {', '.join(map(str, v[:4]))})" for n, v in list(rep.items())[:15]))
+    longas = [(i, len(l)) for i, l in enumerate(ls, 1) if len(l) > 5000]
+    if longas:
+        out.append(f"Linhas com mais de 5000 caracteres: {len(longas)} (ex.: linha {longas[0][0]})")
+    tit = [re.sub(r"<[^>]+>", "", x).strip()[:60] for x in re.findall(r"<h[12][^>]*>(.{2,120}?)</h[12]>", t)]
+    if tit:
+        out.append("Seccoes da interface: " + " | ".join(dict.fromkeys(x for x in tit if x and "${" not in x))[:1800])
+    if fun:
+        passo = max(1, len(fun) // 160)
+        out.append(("Funcoes (nome:linha" + (f"; amostra de 1 em cada {passo}" if passo > 1 else "") + "): ") + ", ".join(f"{n}:{i}" for n, i in fun[::passo])[:5000])
+    return "\n".join(out)
+
+
+def _ler_pasta(alvo: Path, pergunta: str, termos: list, limite: int) -> tuple:
+    """Conteudo de uma pasta ou ficheiro, a caber em `limite` caracteres: lista de ficheiros, ficheiros pequenos inteiros, e dos
+    grandes um retrato com factos medidos mais as zonas ligadas a pergunta. Devolve (texto, resumo para o estado)."""
+    pasta = alvo.is_dir()
+    if not pasta and alvo.suffix.lower() not in TEXTO_EXT:
+        return "", ""
+    todos = _listar_tudo(alvo) if pasta else [(alvo.name, alvo, alvo.stat().st_size)]
+    partes = [f"CAMINHO: {alvo}"]
+    if pasta:
+        lista = "\n".join(f"{r} ({b} bytes)" for r, _, b in sorted(todos, key=lambda x: (x[0].count("/"), x[0]))[:250])
+        partes.append(f"FICHEIROS ({len(todos)}{'+' if len(todos) > 5000 else ''}):\n" + lista[:12000] + ("\n[... lista cortada ...]" if len(todos) > 250 else ""))
+    texto = [(r, p, b) for r, p, b in todos if p.suffix.lower() in TEXTO_EXT and b and b <= 20_000_000 and not SEGREDOS.search(p.name)]
+    citado = pergunta.lower()
+
+    def ordem(x):
+        r, p, b = x
+        n = p.name.lower()
+        return (n not in citado, not n.startswith("readme"), n not in ("index.html", "package.json", "manifest.json", "androidmanifest.xml", "main.py", "build.gradle.kts"),
+                p.suffix.lower() not in CODIGO_EXT, ".min." in n, r.count("/"), b)
+    texto.sort(key=ordem)
+    resto = limite - sum(map(len, partes)) - 500
+    geral = ["setInterval", "clearInterval", "catch", "TODO", "FIXME", "XMLHttpRequest", "visibilitychange", "beforeunload", "serviceWorker", "onerror", "eval("]
+    lidos, resumidos, verificados = 0, 0, 0
+    grandes = [x for x in texto if x[2] > 24000]
+    for r, p, b in texto:
+        if resto < 1500:
+            break
+        try:
+            t = p.read_text(encoding="utf-8", errors="replace")
+        except OSError as e:
+            partes.append(f"=== {r}: nao consegui ler ({e.strerror})")
+            continue
+        if len(t) <= 24000 and len(t) + 100 <= resto:
+            bloco = f"=== {r} (inteiro)\n{t}"
+            lidos += 1
+        else:
+            if ".min." in p.name.lower():
+                continue
+            cota = min(resto - 300, max(9000, int(resto * (0.75 if len(grandes) <= 1 or r.endswith("index.html") else 0.4))))
+            bloco = f"=== {r} (grande: factos medidos e zonas mais relevantes)\n" + _retrato(r, t)[:max(1500, cota // 3)]
+            ext = p.suffix.lower().lstrip(".")
+            if ext in ("html", "js") and verificados < 3:
+                verificados += 1
+                try:
+                    pr = _verificar(t, ext, True) if _node() else None
+                    bloco += "\nVerificacao da sintaxe JavaScript: " + ("nao foi possivel (falta o Node.js)" if pr is None else "; ".join(map(str, pr[:5])) if pr else "sem erros")
+                except Exception as e:
+                    _log(f"pasta: verificar {r}: {type(e).__name__}: {e}")
+            zonas = _excertos(t, termos or geral, cota - len(bloco)) or _excertos(t, geral, cota - len(bloco)) or t[:max(0, cota - len(bloco))]
+            bloco += "\nZONAS:\n" + zonas
+            resumidos += 1
+        partes.append(bloco)
+        resto -= len(bloco) + 2
+    fora = len(texto) - lidos - resumidos
+    if fora > 0:
+        partes.append(f"[{fora} ficheiro(s) de texto nao lidos por falta de espaco: estao na lista acima]")
+    est = f"{alvo.name or alvo}: {len(todos)} ficheiro(s), {lidos} lido(s) por inteiro" + (f", {resumidos} grande(s) por zonas" if resumidos else "")
+    return "\n\n".join(partes), est
+
+
 GRANDE = 60000   # a partir daqui (caracteres) um ficheiro nunca e reescrito pelo modelo: so se alteram as partes necessarias
 
 
@@ -1182,26 +1417,124 @@ class Filter:
             _log(f"nao guardei o anexo: {e}")
 
     @staticmethod
-    def _do_caminho(txt: str) -> tuple[str, str]:
-        """Ficheiro de codigo indicado por caminho ("C:\\...\\cockpit\\index.html", ou a pasta com o index.html). So dentro da
-        pasta do utilizador. O original nunca e alterado: a versao nova fica nos ficheiros da conversa."""
-        m = re.search(r"([A-Za-z]:[\\/][^\n\"<>|*?]+|~[\\/][^\n\"<>|*?]+)", txt or "")
-        if not m:
-            return "", ""
-        partes = m.group(1).strip().split(" ")
-        while partes:
-            try:
-                c = Path(" ".join(partes).rstrip(" .,;:)")).expanduser()
-                f = c / "index.html" if c.is_dir() else c
-                if f.is_file() and f.suffix.lower() in (".html", ".htm", ".js", ".css", ".py", ".json", ".md", ".txt", ".kt", ".java", ".ps1", ".sh", ".sql"):
-                    f.resolve().relative_to(Path.home().resolve())
-                    if f.stat().st_size <= 5_000_000:
-                        return _slug(f.stem) + f.suffix.lower().replace(".htm", ".html").replace(".htmll", ".html"), f.read_text(encoding="utf-8", errors="replace")
-                    return "", ""
-            except Exception:
-                pass
-            partes.pop()
+    def _do_caminho(alvo, txt: str = "") -> tuple[str, str]:
+        """Ficheiro de codigo a alterar: o indicado, o que o pedido nomeia dentro da pasta, ou o index.html dela.
+        O original nunca e alterado: a versao nova fica nos ficheiros da conversa."""
+        try:
+            f = alvo
+            if alvo.is_dir():
+                nomes = [m.group(0).lower() for m in FICH_EXT.finditer(txt or "")]
+                todos = _listar_tudo(alvo)
+                f = next((p for _, p, _ in todos if p.name.lower() in nomes), None) or (alvo / "index.html")
+                if not f.is_file():
+                    cod = [p for _, p, _ in todos if p.suffix.lower() in CODIGO_EXT]
+                    f = cod[0] if len(cod) == 1 else f
+            if f.is_file() and f.suffix.lower() in (".html", ".htm", ".js", ".css", ".py", ".json", ".md", ".txt", ".kt", ".java", ".ps1", ".sh", ".sql") and f.stat().st_size <= 5_000_000:
+                return _slug(f.stem) + (".html" if f.suffix.lower() == ".htm" else f.suffix.lower()), f.read_text(encoding="utf-8", errors="replace")
+        except Exception as e:
+            _log(f"caminho: {type(e).__name__}: {e}")
         return "", ""
+
+    async def _pasta_anexada(self, body: dict, chat: str):
+        """Varios ficheiros largados no chat (uma pasta) ou um zip: junta-os numa pasta de trabalho da conversa."""
+        itens = list(body.get("files") or []) + list((body.get("metadata") or {}).get("files") or [])
+        if not itens or not chat:
+            return None
+        from open_webui.models.files import Files
+        from open_webui.storage.provider import Storage
+        achados, vistos = [], set()
+        for it in itens:
+            fid = ((it.get("file") or {}).get("id")) or it.get("id")
+            if not fid or fid in vistos:
+                continue
+            vistos.add(fid)
+            try:
+                f = await _talvez(Files.get_file_by_id(fid))
+                if f and f.path:
+                    achados.append((str((f.meta or {}).get("name") or f.filename or fid), Path(await _talvez(Storage.get_file(f.path)))))
+            except Exception as e:
+                _log(f"anexo {fid}: {type(e).__name__}: {e}")
+        zips = [x for x in achados if x[0].lower().endswith(".zip")]
+        textos = [x for x in achados if Path(x[0]).suffix.lower() in TEXTO_EXT]
+        if not zips and len(textos) < 2:
+            return None
+        d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat) / "_recebida"
+        shutil.rmtree(d, ignore_errors=True)
+        d.mkdir(parents=True, exist_ok=True)
+        for n, p in textos:
+            nome = re.sub(r'[<>:"/\\|?*]', "_", n)
+            alvo = d / nome
+            k = 2
+            while alvo.exists():   # nomes iguais em subpastas diferentes
+                alvo, k = d / f"{Path(nome).stem} ({k}){Path(nome).suffix}", k + 1
+            shutil.copyfile(p, alvo)
+        for _, p in zips:
+            try:
+                _abrir_zip(p, d)
+            except Exception as e:
+                _log(f"zip anexado: {type(e).__name__}: {e}")
+        return _entrar(d) if _listar_tudo(d) else None
+
+    async def _alvo(self, body: dict, msgs: list, chat: str) -> dict:
+        """De que pasta/ficheiro do portatil fala a conversa: {'p': Path, 'agora': dito nesta mensagem, 'falta': caminho que nao existe}."""
+        us = [_pedido_limpo(_texto(m)) for m in msgs if m.get("role") == "user"]
+        if not us:
+            return {}
+        p, escrito = await asyncio.to_thread(_resolver_caminho, us[-1])
+        agora = True
+        if not p and escrito:
+            return {"falta": escrito, "cam": escrito}
+        if not p:
+            p = await self._pasta_anexada(body, chat)
+        tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
+        if not p and PELO_NOME.search(us[-1]) and not tem_anexos:
+            p = await asyncio.to_thread(_pasta_por_nome, us[-1])
+        if not p and not tem_anexos and not (CRIAR.search(us[-1]) and not ANALISA.search(us[-1])):
+            agora = False
+            for t in reversed(us[:-1][-12:]):
+                p, _ = await asyncio.to_thread(_resolver_caminho, t)
+                if not p and PELO_NOME.search(t):
+                    p = await asyncio.to_thread(_pasta_por_nome, t)
+                if p:
+                    break
+            if not p and chat:
+                d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat) / "_recebida"
+                p = _entrar(d) if d.is_dir() else None
+        if not p:
+            return {}
+        if p.is_file() and p.suffix.lower() == ".zip":
+            if not chat:
+                return {}
+            d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat) / "_recebida"
+            shutil.rmtree(d, ignore_errors=True)
+            d.mkdir(parents=True, exist_ok=True)
+            p = await asyncio.to_thread(_abrir_zip, p, d)
+        return {"p": _entrar(p) if p.is_dir() else p, "agora": agora, "cam": escrito if agora else ""}
+
+    async def _ler_alvo(self, alvo: Path, pedido: str, modelo: str, msgs: list, emitter=None) -> str:
+        """Le a pasta e devolve o texto a juntar ao pedido, com o tamanho certo para o contexto do modelo."""
+        if emitter:
+            await emitter({"type": "status", "data": {"description": f"A ler {alvo}...", "done": False}})
+        llama = bool(_e_llama(modelo))
+        conta = _contador_llama() if llama else _tokens
+        usado = await asyncio.to_thread(lambda: sum(conta(_texto(m)) + 8 for m in msgs))
+        livre = max(5000, ((await asyncio.to_thread(_ctx_llama)) if llama else 32768) - usado - (12000 if llama else 6000))
+        limpo = pedido.strip()
+        termos = [w for w in re.findall(r"[A-Za-zÀ-ÿ_][\wÀ-ÿ-]{3,}", limpo) if w.lower() not in PARADAS | NOMES_COMUNS and not ANALISA.fullmatch(w) and w.lower() not in alvo.name.lower()]
+        grande = any(b > 24000 for _, p, b in (_listar_tudo(alvo) if alvo.is_dir() else [("", alvo, alvo.stat().st_size)]) if p.suffix.lower() in CODIGO_EXT)
+        if termos and grande and llama:   # pergunta concreta sobre codigo grande: o modelo diz que nomes procurar
+            async with httpx.AsyncClient(timeout=120) as c:
+                termos = await self._termos(c, modelo, limpo, alvo.name)
+        limite = min(150000, int(livre * 2.6))
+        for _ in range(4):
+            txt, estado = await asyncio.to_thread(_ler_pasta, alvo, pedido, termos, limite)
+            if not txt or await asyncio.to_thread(conta, txt) <= livre:
+                break
+            limite = int(limite * 0.7)
+        if emitter:
+            await emitter({"type": "status", "data": {"description": ("Lido: " + estado) if txt else f"Nao ha texto para ler em {alvo.name}", "done": True}})
+        _log(f"pasta lida: {alvo} ({len(txt)} caracteres; {estado})")
+        return txt
 
     @staticmethod
     def _modelo_real(modelo: str) -> str:
@@ -1527,8 +1860,14 @@ class Filter:
             await self._pesquisa_web(body, __event_emitter__)
         except Exception as e:
             _log(f"pesquisa web falhou: {type(e).__name__}: {e}")
+        alvo: dict = {}
         try:
-            await self._contexto_projetos(body, __event_emitter__)
+            alvo = await self._alvo(body, body.get("messages") or [], _chat_id(body))
+        except Exception as e:
+            _log(f"pasta: {type(e).__name__}: {e}")
+        try:
+            if not (alvo.get("p") and alvo.get("agora")):   # a pasta indicada e lida mais abaixo
+                await self._contexto_projetos(body, __event_emitter__)
         except Exception as e:
             _log(f"contexto dos projetos falhou: {type(e).__name__}: {e}")
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
@@ -1580,28 +1919,58 @@ class Filter:
                 n_anx, c_anx = await self._anexo_codigo(body)
                 if c_anx:
                     self._lembrar_anexo(chat0, n_anx, c_anx)
-            # O caminho pode ter sido dado numa mensagem anterior ("analisa a performance" a seguir a "analisa a pasta C:\\..."):
-            # enquanto a conversa tiver um caminho, as ferramentas do disco continuam ligadas
-            cam_ant = ""
-            if u0 and not CAMINHO.search(txt0) and not CRIAR.search(txt0):
-                for mm in reversed(msgs0):
-                    if mm.get("role") == "user" and CAMINHO.search(_texto(mm)):
-                        cam_ant = _texto(mm)[:300]
-                        break
-            base_disco = ("", "")
-            if u0 and (CAMINHO.search(txt0) or cam_ant) and (ALTERA.search(re.sub(r"\S*[\\/]\S*", " ", txt0)) or CORRIGE.search(txt0)) \
-                    and not (chat0 and self._base(chat0, [])[1]):
-                base_disco = await asyncio.to_thread(self._do_caminho, txt0 if CAMINHO.search(txt0) else cam_ant)
-            ja_tem = bool(cam_ant and chat0 and self._base(chat0, [])[1])   # a conversa ja tem o ficheiro: trabalha-se nele
-            if u0 and (CAMINHO.search(txt0) or cam_ant) and not base_disco[1] and not ja_tem:
-                # Pedido com um caminho do disco: nada de gerar ficheiro em segundo plano; garante as ferramentas do portatil
-                ids = list(body.get("tool_ids") or [])
-                if self.valves.ferramenta_id not in ids:
-                    ids.append(self.valves.ferramenta_id)
-                body["tool_ids"] = ids
-                msgs0.insert(0, {"role": "system", "content": DICA_DISCO + ((" Pasta/caminho indicado antes nesta conversa: " + cam_ant) if cam_ant else "")})
-                body["messages"] = msgs0
+            # Pasta ou ficheiro do portatil de que fala a conversa (caminho escrito, nome, ou pasta/zip anexado, agora ou antes)
+            p_alvo, sem_cam = alvo.get("p"), (txt0.replace(alvo["cam"], " ") if alvo.get("cam") else txt0)   # o pedido sem o caminho
+            analisa = bool(ANALISA.search(sem_cam))
+            muda = bool(ALTERA.search(sem_cam) or CORRIGE.search(sem_cam)) and not re.match(r"\W*(por favor\W+)?(analis|an[aá]lis|examin|avali|rev[eê]|l[eê]\b)|\W*(quero|preciso) que (me )?(analis|examin|avali|rev|lei)", sem_cam, re.IGNORECASE)
+            acao_disco = bool(ACAO_DISCO.search(sem_cam)) and not analisa
+            if u0 and alvo.get("falta") and not acao_disco:
+                pai = Path(alvo["falta"]).expanduser().parent
+                perto = []
+                try:
+                    perto = difflib.get_close_matches(Path(alvo["falta"]).name.lower(), [x.name.lower() for x in pai.iterdir()], 4, 0.4) if pai.is_dir() else []
+                except OSError:
+                    pass
+                self._responder_so(body, f"Nao encontrei {alvo['falta']} neste portatil." + (f" Em {pai} ha nomes parecidos: {', '.join(perto)}." if perto else "")
+                                   + " Confirma o caminho (no Explorador: botao direito na pasta > Copiar como caminho) e cola-o aqui.")
                 return body
+            tem_meu = bool(chat0 and [1 for f in (Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat0)).glob("*") if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")])
+            ja_tem = bool(p_alvo and tem_meu and not (alvo["agora"] and (analisa or not muda)))   # a conversa ja tem o ficheiro: trabalha-se nele
+            base_disco = ("", "")
+            if u0 and p_alvo and muda and not acao_disco and not tem_meu:
+                base_disco = await asyncio.to_thread(self._do_caminho, p_alvo, txt0)
+                if base_disco[1] and not alvo["agora"]:
+                    # "corrige o ponto 2": o modelo precisa de ver a analise que fez antes
+                    antes = next((_texto(m) for m in reversed(msgs0) if m.get("role") == "assistant"), "")
+                    if len(antes) > 80:
+                        txt0 += "\n\n[A tua resposta anterior, a que o pedido se pode referir:]\n" + antes[:4000]
+            conversa_curta = len(sem_cam.strip()) < 25 and CONVERSA.search(sem_cam) and not analisa and not alvo.get("agora")
+            if u0 and (p_alvo or alvo.get("falta")) and not base_disco[1] and not ja_tem and not conversa_curta:
+                lido = await self._ler_alvo(p_alvo, sem_cam, modelo0, msgs0, __event_emitter__) if p_alvo else ""
+                if lido and CRIAR.search(sem_cam) and analisa:
+                    anexos = lido   # "faz um relatorio em Word com a analise da pasta": e o material do ficheiro
+                    body["files"] = []
+                else:
+                    if lido:
+                        cab = (MARCA_PASTA + str(p_alvo) + ". Ja tens aqui o conteudo: nunca digas que nao tens acesso. Baseia-te so no que esta abaixo, diz o ficheiro e a linha ou funcao de "
+                               "cada coisa, e se algo nao estiver nas zonas mostradas diz que nao o viste. Nao copies blocos de codigo para a resposta.]\n")
+                        if isinstance(u0.get("content"), list):
+                            u0["content"] = list(u0["content"]) + [{"type": "text", "text": "\n\n" + cab + lido}]
+                        else:
+                            u0["content"] = _texto(u0) + "\n\n" + cab + lido
+                        body["files"] = []
+                        if isinstance(body.get("metadata"), dict):
+                            body["metadata"]["files"] = []
+                    if lido and not acao_disco:
+                        body["tool_ids"] = []   # ja esta tudo no pedido
+                    else:
+                        ids = list(body.get("tool_ids") or [])
+                        if self.valves.ferramenta_id not in ids:
+                            ids.append(self.valves.ferramenta_id)
+                        body["tool_ids"] = ids
+                        msgs0.insert(0, {"role": "system", "content": DICA_DISCO + " Pasta/caminho desta conversa: " + str(p_alvo or alvo.get("falta"))})
+                    body["messages"] = msgs0
+                    return body
             nome_base, base = base_disco
             fonte_disco = bool(base)
             # Numa conversa que ja tem um ficheiro, um pedido de alteracao, uma queixa ("as pecas nao aparecem") ou "da-me o ficheiro

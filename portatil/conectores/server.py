@@ -610,7 +610,7 @@ def pc_listar(pasta: str = "") -> str:
     """Lista o conteudo de uma pasta do portatil. Aceita qualquer caminho completo (ex.: C:\\Users\\...\\Documentos ou D:\\)."""
     p = _safe(pasta) if pasta else _roots()[0]
     if not p.is_dir():
-        return "Nao e uma pasta."
+        return f"E um ficheiro ({p.stat().st_size} bytes): usa pc_ler." if p.is_file() else f"A pasta {p} nao existe."
     linhas = []
     for f in sorted((x for x in p.iterdir() if x.name not in (".git", "node_modules", ".gradle", "build", "__pycache__")), key=lambda x: (not x.is_dir(), x.name.lower()))[:150]:
         linhas.append(("[pasta] " if f.is_dir() else "") + f.name + ("" if f.is_dir() else f"  ({f.stat().st_size} bytes)"))
@@ -621,8 +621,10 @@ def pc_listar(pasta: str = "") -> str:
 def pc_ler(caminho: str, inicio: int = 0) -> str:
     """Le um ficheiro de texto do portatil a partir do caminho completo. Devolve no maximo ~24000 caracteres por chamada; se o ficheiro for maior, indica o valor de `inicio` para ler a seguir."""
     p = _safe(caminho)
-    if p.stat().st_size > 2_000_000:
-        return "Ficheiro demasiado grande (mais de 2 MB)."
+    if p.is_dir():
+        return "E uma pasta. " + pc_listar(str(p))
+    if p.stat().st_size > 20_000_000:
+        return "Ficheiro demasiado grande (mais de 20 MB). Usa pc_procurar para encontrar a parte que interessa."
     txt = p.read_text(encoding="utf-8", errors="replace")
     inicio = max(0, int(inicio or 0))
     parte = txt[inicio:inicio + 24000]
@@ -635,6 +637,12 @@ def pc_ler(caminho: str, inicio: int = 0) -> str:
 def pc_procurar(texto: str, pasta: str = "", extensoes: str = ".kt,.java,.js,.ts,.html,.css,.json,.xml,.md,.py,.txt,.yml,.kts") -> str:
     """Procura um texto nos ficheiros de uma pasta do portatil. Devolve ficheiro:linha."""
     base = _safe(pasta) if pasta else _roots()[0]
+    if base.is_file():
+        try:
+            achado = [f"{base}:{n}: {l.strip()[:160]}" for n, l in enumerate(base.read_text(encoding="utf-8", errors="ignore").splitlines(), 1) if texto.lower() in l.lower()]
+        except OSError as e:
+            return f"Nao consegui ler: {e}"
+        return "\n".join(achado[:40]) or "Nada encontrado."
     exts = {e.strip().lower() for e in extensoes.split(",") if e.strip()}
     res = []
     for f in base.rglob("*"):
@@ -1295,7 +1303,10 @@ def gerar_video(descricao: str) -> str:
     wf["8"]["inputs"]["seed"] = _secrets.randbelow(2**31 - 1) + 1
 
     def trabalho() -> None:
+        pausado = False
         try:
+            time.sleep(25)   # o Qwen4 acaba primeiro de responder a esta conversa; depois larga a placa grafica para o video
+            pausado = pausar_llama(45)
             saida = _comfy_fila(wf, 40 * 60)
             if saida:
                 pasta = Path.home() / "Desktop" / "IA Local" / "Videos"
@@ -1304,9 +1315,12 @@ def gerar_video(descricao: str) -> str:
             (Path.home() / "IA-Local-registos").mkdir(parents=True, exist_ok=True)
             with open(Path.home() / "IA-Local-registos" / "videos.log", "a", encoding="utf-8") as f:
                 f.write(f"{time.ctime()} erro: {e}\n")
+        finally:
+            if pausado:
+                retomar_llama()
 
     threading.Thread(target=trabalho, daemon=True).start()
-    return "Comecei a gerar o video. Fica na pasta IA Local > Videos, no ambiente de trabalho, dentro de uns minutos."
+    return "Comecei a gerar o video. Fica na pasta IA Local > Videos, no ambiente de trabalho, dentro de uns minutos. Ate la o Qwen4 fica em pausa e volta sozinho."
 
 
 # ======================================================================

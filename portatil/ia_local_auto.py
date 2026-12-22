@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.6
+version: 1.7
 """
 import json
 import re
@@ -142,7 +142,8 @@ class Pipe:
         grande = grande or rapido
 
         # Sem os resultados da pesquisa web que o filtro juntou (senao qualquer pergunta com pesquisa parecia longa/de codigo)
-        texto = re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto )", _texto(ultima), maxsplit=1)[0]
+        texto = re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto |Conteudo lido do portatil)", _texto(ultima), maxsplit=1)[0]
+        com_pasta = "\n\n[Conteudo lido do portatil" in _texto(ultima)   # pasta do disco lida pelo filtro
         pref = str(getattr(self.valves, "preferir", "auto")).lower()
         if pref == "grande":
             escolhido, motivo = grande, "grande"
@@ -150,7 +151,7 @@ class Pipe:
             escolhido, motivo = rapido, "rapido"
         elif _tem_imagem(ultima):
             escolhido, motivo = rapido, "rapido (ve imagens)"
-        elif len(texto) > 350 or CODE_HINT.search(texto):
+        elif com_pasta or body.get("tools") or len(texto) > 350 or CODE_HINT.search(texto):
             escolhido, motivo = grande, "grande"
         elif grande in ("qwen4-q4", "qwen4-gsq"):
             # O Qwen4 do llama.cpp ja esta carregado e escreve a ~60 tok/s: para perguntas simples e mais rapido do que
@@ -162,7 +163,8 @@ class Pipe:
         return self._responder(body, escolhido, motivo, simples)
 
     def _responder(self, body: dict, modelo: str, motivo: str, simples: bool = False):
-        if getattr(self.valves, "mostrar_modelo", True):
+        # Depois de usar uma ferramenta, o chat volta a chamar esta funcao: so se anuncia o modelo da primeira vez
+        if getattr(self.valves, "mostrar_modelo", True) and (body.get("messages") or [{}])[-1].get("role") != "tool":
             yield f"*✦ Automatico → {modelo} ({motivo})*\n\n"
         msgs = list(body.get("messages", []))
         llama = modelo in ("qwen4-gsq", "qwen4-q4")
@@ -181,7 +183,8 @@ class Pipe:
         for tentativa in (0, 1):
             pedido = {"model": modelo, "messages": msgs, "stream": True}
             for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty",
-                      *(("chat_template_kwargs", "reasoning_effort", "reasoning_budget_tokens") if llama else ())):
+                      *(("chat_template_kwargs", "reasoning_effort", "reasoning_budget_tokens") if llama else ()),
+                      *(("tools", "tool_choice") if tentativa == 0 else ())):
                 if body.get(k) is not None:
                     pedido[k] = body[k]
             if llama and pedido.get("reasoning_effort") != "none":
@@ -223,6 +226,14 @@ class Pipe:
                                 pensando = True
                                 yield "<think>\n"
                             yield raciocinio
+                        if delta.get("tool_calls"):
+                            # O modelo pediu uma ferramenta (disco, GitHub...): quem a executa e o Open WebUI, que volta a chamar-nos
+                            if pensando:
+                                pensando = False
+                                yield "\n</think>\n\n"
+                            escreveu = True
+                            yield {"id": "auto", "object": "chat.completion.chunk", "model": str(body.get("model") or modelo),
+                                   "choices": [{"index": 0, "delta": {"tool_calls": delta["tool_calls"]}, "finish_reason": None}]}
                         conteudo = delta.get("content")
                         if conteudo:
                             if pensando:
