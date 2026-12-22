@@ -92,7 +92,7 @@ def _chave_valida(k: str) -> bool:
 
 def _chave_funciona(k: str) -> bool:
     try:
-        return httpx.get(OW + "/api/v1/auths/", headers={"Authorization": f"Bearer {k}"}, timeout=15).status_code == 200
+        return httpx.get(OW + "/api/v1/users/user/settings", headers={"Authorization": f"Bearer {k}"}, timeout=15).status_code == 200
     except Exception:
         return False
 

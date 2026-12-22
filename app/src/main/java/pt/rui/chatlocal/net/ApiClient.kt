@@ -268,10 +268,13 @@ class ApiClient {
     suspend fun changeAccount(ep: Endpoint, senhaAtual: String, novaSenha: String?, novoNome: String?): String = withContext(Dispatchers.IO) {
         val msgs = mutableListOf<String>()
         if (!novoNome.isNullOrBlank()) {
-            val perfil = Request.Builder().url(ep.base + "/api/v1/auths/").auth(ep).get().build()
+            // (/api/v1/auths/ so aceita sessoes com palavra-passe; com a chave API le-se a conta de administrador na lista)
+            val perfil = Request.Builder().url(ep.base + "/api/v1/users/").auth(ep).get().build()
             val atual = medium.newCall(perfil).execute().use { r ->
                 if (!r.isSuccessful) throw IOException(httpError(r.code, r.body?.string().orEmpty()))
-                JSONObject(r.body?.string().orEmpty())
+                val lista = JSONObject(r.body?.string().orEmpty()).getJSONArray("users")
+                (0 until lista.length()).map { lista.getJSONObject(it) }.firstOrNull { it.optString("role") == "admin" }
+                    ?: throw IOException("Não encontrei a tua conta no portátil")
             }
             val corpo = JSONObject()
                 .put("name", novoNome.trim())

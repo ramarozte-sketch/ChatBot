@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 1.5
+version: 2.0
 """
 import base64
 import json
@@ -16,6 +16,7 @@ import httpx
 
 COMFY = "http://127.0.0.1:8188"
 OLLAMA = "http://127.0.0.1:11434"
+LLAMA = "http://127.0.0.1:8081"
 FORMATOS = {"quadrado": (1024, 1024), "retrato": (832, 1216), "paisagem": (1216, 832)}
 
 
@@ -29,29 +30,161 @@ def _texto(msg) -> str:
     return _ANEXOS.sub("", str(c)).strip()
 
 
-def _melhorar_pedido(pedido: str, tipo: str) -> str:
+def _perguntar(sistema: str, pedido: str, maximo: int = 200, temp: float = 0.2) -> str:
+    """Pergunta curta a um modelo de texto: o Qwen4 se ja estiver a correr (melhor portugues e nao carrega nada na placa);
+    senao o modelo mais pequeno do Ollama. Devolve '' se nenhum responder."""
+    msgs = [{"role": "system", "content": sistema}, {"role": "user", "content": pedido}]
+    try:
+        if httpx.get(f"{LLAMA}/health", timeout=3).status_code == 200:
+            r = httpx.post(f"{LLAMA}/v1/chat/completions", timeout=90, json={
+                "model": "qwen4-q4", "messages": msgs, "max_tokens": maximo, "temperature": temp, "stream": False,
+                "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none"})
+            t = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            if t:
+                return t
+    except Exception:
+        pass
+    try:
+        modelos = [m for m in httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", []) if "embed" not in m["name"].lower()]
+        if not modelos:
+            return ""
+        r = httpx.post(f"{OLLAMA}/api/chat", timeout=120, json={
+            "model": min(modelos, key=lambda m: m.get("size", 1 << 60))["name"], "stream": False, "think": False, "keep_alive": 0,
+            "options": {"num_predict": maximo, "temperature": temp}, "messages": msgs})
+        return (r.json().get("message", {}).get("content") or "").strip()
+    except Exception:
+        return ""
+
+
+# ---------------------------------------------------------------------------------------------
+# Texto dentro das imagens. Os modelos de imagem desenham as letras "de cabeca": saem trocadas e em ingles. Por isso o
+# desenho e gerado SEM letras e o texto, em portugues e com acentos, e escrito por cima pelo programa: sai sempre certo.
+# ---------------------------------------------------------------------------------------------
+_ASPAS = re.compile(r"[\"\u201c\u201d\u201e\u00ab\u00bb]\s*([^\"\u201c\u201d\u201e\u00ab\u00bb\n]{1,120}?)\s*[\"\u201c\u201d\u201e\u00ab\u00bb]")
+_COM_TEXTO = re.compile(r"\b(cartaz\w*|p[oó]ster\w*|poster\w*|convite\w*|flyer\w*|panfleto\w*|folheto\w*|capa|banner\w*|an[uú]ncio\w*|diploma\w*|certificado\w*|postal|"
+                        r"t[ií]tulo|texto|letras|legenda|frase|palavras?|escrit[oa]|a dizer|que diga|escreve\w*|escrever)\b", re.IGNORECASE)
+_SEM_TEXTO = re.compile(r"\bsem (texto|letras|palavras|t[ií]tulo|legendas?)\b", re.IGNORECASE)
+# Texto que pertence a um objeto da cena (camisola, placa...): tem de ser o modelo a desenha-lo nesse sitio
+_NUM_OBJETO = re.compile(r"\b(n[ao]s?|numa?)\s+(\w+\s+)?(camisol\w*|camis\w*|t-?shirt\w*|placa\w*|sinal|parede|porta|montra|carro\w*|caixa\w*|garrafa\w*|caneca\w*|bon[eé]\w*|quadro|livro|ecr[aã]|"
+                         r"bandeira\w*|matr[ií]cula|embalagem|r[oó]tulo|loja)\b", re.IGNORECASE)
+
+
+def _citados(pedido: str) -> list:
+    return [t.strip() for t in _ASPAS.findall(pedido) if t.strip()]
+
+
+def _textos_da_imagem(pedido: str) -> list:
+    """Textos a escrever na imagem: os que estao entre aspas (tal e qual); num cartaz/convite sem texto indicado, um titulo e um
+    subtitulo curtos em portugues de Portugal, tirados do pedido. Lista vazia = imagem sem texto."""
+    if _SEM_TEXTO.search(pedido):
+        return []
+    c = _citados(pedido)
+    if c:
+        return c[:4]
+    m = re.search(r"\b(?:a dizer|que diga|escreve|com o (?:t[ií]tulo|texto)|com a frase)\s*:?\s+(?!n[ao]\b|em\b|o texto|um\b)([^.,;\n]{3,80})", pedido, re.IGNORECASE)
+    if m:
+        return [re.sub(r"\s+(na|nesta|à|a)\s+(imagem|foto\w*|cartaz)$", "", m.group(1).strip(), flags=re.IGNORECASE)]
+    if not _COM_TEXTO.search(pedido):
+        return []
+    r = _perguntar("Escreves o texto de cartazes em portugues de Portugal, sem erros e com todos os acentos. A partir do pedido, responde APENAS com JSON: "
+                   "{\"titulo\": \"2 a 5 palavras\", \"subtitulo\": \"ate 8 palavras, ou vazio\"}. Usa so informacao que esta no pedido: nao inventes datas, horas, "
+                   "locais nem nomes. O pedido pode ter sido ditado: corrige palavras mal ouvidas (ex.: 'nonio ano' = '9.\u00ba ano').", pedido[:1500], 120)
+    try:
+        j = json.loads(re.search(r"\{.*?\}", r, re.S).group(0))
+        return [str(j.get(k) or "").strip()[:80] for k in ("titulo", "subtitulo") if str(j.get(k) or "").strip()]
+    except Exception:
+        return []
+
+
+def _fonte(tam: int):
+    from PIL import ImageFont
+    for f in ("C:/Windows/Fonts/seguibl.ttf", "C:/Windows/Fonts/ariblk.ttf", "C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/segoeuib.ttf",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
+        try:
+            return ImageFont.truetype(f, tam)
+        except Exception:
+            continue
+    return ImageFont.load_default(tam)
+
+
+def _escrever_texto(png: bytes, textos: list, em_baixo: bool = False) -> bytes:
+    """Escreve os textos na imagem (o primeiro grande, os outros mais pequenos), centrados, sobre uma faixa escurecida."""
+    import io
+    from PIL import Image, ImageDraw, ImageFilter
+    im = Image.open(io.BytesIO(png)).convert("RGB")
+    W, H = im.size
+    d0 = ImageDraw.Draw(im)
+    linhas = []   # (texto, fonte, altura, cor)
+    for i, t in enumerate(textos):
+        tam = int(H * (0.12 if i == 0 else 0.05))
+        while True:
+            f = _fonte(tam)
+            partes, atual = [], ""
+            for p in t.split():
+                n = (atual + " " + p).strip()
+                if d0.textlength(n, font=f) <= W * 0.9 or not atual:
+                    atual = n
+                else:
+                    partes.append(atual)
+                    atual = p
+            partes.append(atual)
+            if (len(partes) <= (2 if i == 0 else 2) and all(d0.textlength(x, font=f) <= W * 0.9 for x in partes)) or tam <= 16:
+                break
+            tam = int(tam * 0.93)
+        linhas += [(x, f, int(tam * 1.18), "#FFFFFF" if i == 0 else "#FFE27A") for x in partes]
+    margem = int(H * 0.035)
+    alt = sum(l[2] for l in linhas) + margem * 2
+    y0 = H - alt if em_baixo else 0
+    # faixa escura que se desvanece para dentro da imagem (o texto le-se sobre qualquer fundo)
+    fx = int(alt * 1.35)
+    masc = Image.new("L", (1, H), 0)
+    for y in range(H):
+        d = (H - 1 - y) if em_baixo else y
+        masc.putpixel((0, y), 0 if d >= fx else int(175 * min(1.0, (fx - d) / (fx - alt * 0.75))))
+    im.paste(Image.new("RGB", (W, H), "#0B1530"), (0, 0), masc.resize((W, H)))
+    sombra = Image.new("RGBA", (W, H), (0, 0, 0, 0))
+    ds, y = ImageDraw.Draw(sombra), y0 + margem
+    pos = []
+    for t, f, h, cor in linhas:
+        x = (W - d0.textlength(t, font=f)) / 2
+        pos.append((x, y, t, f, cor))
+        ds.text((x + H * 0.004, y + H * 0.006), t, font=f, fill=(0, 0, 0, 200))
+        y += h
+    im = Image.alpha_composite(im.convert("RGBA"), sombra.filter(ImageFilter.GaussianBlur(H * 0.005)))
+    d1 = ImageDraw.Draw(im)
+    for x, y, t, f, cor in pos:
+        d1.text((x, y), t, font=f, fill=cor, stroke_width=max(1, int(f.size * 0.035)), stroke_fill="#0B1530")
+    s = io.BytesIO()
+    im.convert("RGB").save(s, "PNG")
+    return s.getvalue()
+
+
+def _com_texto(png: bytes, textos: list, pedido: str) -> bytes:
+    if not textos:
+        return png
+    try:
+        return _escrever_texto(png, textos, bool(re.search(r"\b(em baixo|no fundo|rodap[eé]|na parte de baixo)\b", pedido, re.IGNORECASE)))
+    except Exception as e:
+        print(f"[ia_local_media] nao escrevi o texto: {type(e).__name__}: {e}", flush=True)
+        return png
+
+
+def _melhorar_pedido(pedido: str, tipo: str, sem_letras: bool = False) -> str:
     """Traduz e enriquece o pedido para ingles com o modelo de texto mais pequeno (os geradores percebem mal portugues:
     'caturra' saia gato). Se algo falhar, usa o pedido original."""
     try:
-        modelos = httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", [])
-        modelos = [m for m in modelos if "embed" not in m["name"].lower()]
-        if not modelos:
-            return pedido
-        modelo = min(modelos, key=lambda m: m.get("size", 1 << 60))["name"]
+        if sem_letras:
+            # As letras sao escritas depois pelo programa: aqui so interessa a ilustracao (falar em "cartaz" fazia o modelo inventar letras)
+            pedido = _ASPAS.sub(" ", pedido)
         sistema = (
             f"You rewrite a user's request into a prompt for an AI {tipo} generator. Reply with ONE line in English only: "
             "a vivid comma-separated visual description (subject, colors, setting, lighting, style). Keep every detail the user "
             "gave (subject, colors, count). Portuguese animal names: caturra = cockatiel (a small crested parrot, Nymphicus hollandicus), "
             "periquito = budgerigar, gato = cat, cao = dog. No explanations, no quotes."
+            + (" Describe ONLY the illustration, as a full-bleed scene with a calm, simple sky or background in the upper third. NEVER mention a poster, flyer, "
+               "banner, sign, title, words, letters or typography." if sem_letras else "")
         )
-        r = httpx.post(
-            f"{OLLAMA}/api/chat",
-            json={"model": modelo, "stream": False, "think": False, "keep_alive": 0,
-                  "options": {"num_predict": 160, "temperature": 0.3},
-                  "messages": [{"role": "system", "content": sistema}, {"role": "user", "content": pedido}]},
-            timeout=120,
-        )
-        txt = r.json().get("message", {}).get("content", "").strip().strip('"').splitlines()[0].strip()
+        txt = _perguntar(sistema, pedido, 200, 0.3).strip('"').splitlines()[0].strip()
         return txt if len(txt) > 8 else pedido
     except Exception:
         return pedido
@@ -302,22 +435,27 @@ def _carregar_comfy(dados: bytes) -> str:
 
 
 def _traduzir_edicao(pedido: str) -> str:
-    """Traduz a instrucao de edicao para ingles, sem a transformar numa descricao (o modelo obedece a instrucoes)."""
-    try:
-        modelos = httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", [])
-        modelos = [m for m in modelos if "embed" not in m["name"].lower()]
-        if not modelos or re.fullmatch(r"[\x00-\x7f]+", pedido):
-            return pedido
-        modelo = min(modelos, key=lambda m: m.get("size", 1 << 60))["name"]
-        sistema = ("Translate the user's image-editing instruction from Portuguese to English. Keep it an instruction (imperative), "
-                   "keep every detail, color and quoted text exactly. Reply with the translation only, one line.")
-        r = httpx.post(f"{OLLAMA}/api/chat", json={"model": modelo, "stream": False, "think": False, "keep_alive": 0,
-                       "options": {"num_predict": 200, "temperature": 0.1},
-                       "messages": [{"role": "system", "content": sistema}, {"role": "user", "content": pedido}]}, timeout=120)
-        txt = r.json().get("message", {}).get("content", "").strip().strip('"').splitlines()[0].strip()
-        return txt if len(txt) > 3 else pedido
-    except Exception:
-        return pedido
+    """Traduz a instrucao de edicao para ingles, sem a transformar numa descricao. O texto entre aspas NAO se traduz: vai
+    protegido por marcas e volta tal e qual (antes "Torneio de Futebol" saia em ingles)."""
+    textos = _citados(pedido)
+    protegido = pedido
+    for i, t in enumerate(textos):
+        protegido = _ASPAS.sub(f"[[T{i + 1}]]", protegido, count=1)
+    txt = protegido
+    if not re.fullmatch(r"(?i)[\x00-\x7f]*\b(the|replace|change|remove|make|add)\b[\x00-\x7f]*", protegido):
+        r = _perguntar("Translate the user's image-editing instruction from Portuguese to English. Keep it an instruction (imperative) and keep every detail and color. "
+                       "Markers such as [[T1]] stand for text in the image: copy them unchanged. Reply with the translation only, one line.", protegido, 250, 0.1)
+        r = r.strip().strip('"').splitlines()[0].strip() if r.strip() else ""
+        txt = r if len(r) > 3 else protegido
+    for i, t in enumerate(textos):
+        marca = f"[[T{i + 1}]]"
+        if marca in txt:
+            txt = txt.replace(marca, f'"{t}"')
+        else:
+            txt += f' The text in the image must read exactly "{t}".'
+    if textos:
+        txt = txt.rstrip(" .") + ". Write the quoted text in Portuguese exactly as given, letter by letter with its accents; do not translate it. No other text."
+    return txt
 
 
 def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
@@ -408,16 +546,17 @@ class Pipe:
             "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "IA-Local"}},
         }
         yield "A preparar o pedido e a gerar a imagem...\n\n"
-        pedido = _melhorar_pedido(pedido, "image")
+        original, textos = pedido, _textos_da_imagem(pedido)
+        pedido = _melhorar_pedido(pedido, "image", bool(textos))
         wf["2"]["inputs"]["text"] = pedido
-        yield f"*Pedido usado: {pedido}*\n\n"
+        yield f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
         try:
             saida = None
             for tipo, v in _executar(wf, 300, "A gerar a imagem..."):
                 if tipo == "r":
                     saida = v
-            png = _bytes(saida[0])
+            png = _com_texto(_bytes(saida[0]), textos, original)
             pasta = Path.home() / "Imagens IA"
             pasta.mkdir(parents=True, exist_ok=True)
             (pasta / f"imagem-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)
@@ -439,11 +578,12 @@ class Pipe:
         w, h = FORMATOS[formato]
         wf = json.loads(caminho.read_text(encoding="utf-8"))
         yield "A preparar o pedido e a gerar a imagem com o Flux (cerca de 1 minuto)...\n\n"
-        pedido = _melhorar_pedido(pedido, "image (FLUX, natural-language sentence style)")
+        original, textos = pedido, _textos_da_imagem(pedido)
+        pedido = _melhorar_pedido(pedido, "image (FLUX, natural-language sentence style)", bool(textos))
         wf["4"]["inputs"]["text"] = pedido
         wf["6"]["inputs"]["width"], wf["6"]["inputs"]["height"] = w, h
         wf["7"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
-        yield f"*Pedido usado: {pedido}*\n\n"
+        yield f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
         try:
             saida = None
@@ -452,7 +592,7 @@ class Pipe:
                     yield v
                 else:
                     saida = v
-            png = _bytes(saida[0])
+            png = _com_texto(_bytes(saida[0]), textos, original)
             pasta = Path.home() / "Imagens IA"
             pasta.mkdir(parents=True, exist_ok=True)
             (pasta / f"flux-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)
@@ -473,8 +613,22 @@ class Pipe:
             yield f"A editar {len(imagens)} imagem(ns) (1-3 minutos)...\n\n"
         else:
             yield "Sem imagem anexada: vou criar uma imagem nova a partir do texto (1-3 minutos)...\n\n"
-        pedido_en = _traduzir_edicao(pedido)
-        yield f"*Instrucao usada: {pedido_en}*\n\n"
+        # Texto: num cartaz (titulo) o editor so apaga as letras erradas e o programa escreve as certas; numa camisola, placa, etc.
+        # e o proprio editor que as desenha no sitio, com o texto exato em portugues
+        textos = _textos_da_imagem(pedido) if _COM_TEXTO.search(pedido) or _citados(pedido) else []
+        por_cima = bool(textos) and not _NUM_OBJETO.search(pedido)
+        if por_cima and imagens:
+            resto = re.sub(r"\b(corrig\w+|troca|muda|altera|escreve|p[oõ]e|coloca)?\s*(o )?texto\b[^.]*?(todo errado|errado|para|por|:)?", " ", _ASPAS.sub(" ", pedido), flags=re.IGNORECASE)
+            resto = re.sub(r"\b(escreve|est[aá]|todo|errado|e|para)\b|[,.:;]", " ", resto, flags=re.IGNORECASE).strip()
+            pedido_en = ("Remove all text, letters, words and numbers from the image and fill those areas naturally with the surrounding background. "
+                         "Keep the people, objects, colors and composition exactly the same.")
+            if len(resto) > 12:
+                pedido_en += " Also: " + _traduzir_edicao(_ASPAS.sub(" ", pedido) if len(resto) > 40 else resto)
+        elif por_cima:
+            pedido_en = _melhorar_pedido(pedido, "image", True)
+        else:
+            pedido_en = _traduzir_edicao(pedido)
+        yield f"*Instrucao usada: {pedido_en}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if por_cima else "")
         _libertar_texto()
         try:
             nomes = [_carregar_comfy(b) for b in imagens]
@@ -485,7 +639,7 @@ class Pipe:
                     yield v
                 else:
                     saida = v
-            png = _bytes(saida[0])
+            png = _com_texto(_bytes(saida[0]), textos if por_cima else [], pedido)
             pasta = Path.home() / "Imagens IA"
             pasta.mkdir(parents=True, exist_ok=True)
             (pasta / f"edicao-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)

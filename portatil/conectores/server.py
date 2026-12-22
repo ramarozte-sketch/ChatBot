@@ -1220,15 +1220,38 @@ def _ckpt_imagem() -> str:
     return nomes[0]
 
 
+def _modulo_imagens():
+    """As funcoes de texto em imagens do chat web (open-webui/ia_local_media.py), para a app fazer exatamente o mesmo."""
+    try:
+        import importlib.util
+        f = Path.home() / "open-webui" / "ia_local_media.py"
+        esp = importlib.util.spec_from_file_location("ia_local_media", f)
+        m = importlib.util.module_from_spec(esp)
+        esp.loader.exec_module(m)
+        return m if hasattr(m, "_com_texto") else None
+    except Exception:
+        return None
+
+
 @mcp.tool(title="Imagens: gerar", annotations=ACT)
-def gerar_imagem(descricao: str, formato: str = "quadrado") -> str:
+def gerar_imagem(descricao: str, formato: str = "quadrado", texto: str = "") -> str:
     """Gera uma imagem no portatil (ComfyUI, gratuito e privado) a partir de uma descricao em ingles ou portugues.
+    texto: o que deve aparecer escrito na imagem, em portugues de Portugal e com acentos (ex.: "Torneio de Futebol"); nao o ponhas na descricao.
     formato: 'quadrado', 'retrato' ou 'paisagem'. A imagem fica em Imagens IA, na pasta do utilizador."""
     if not descricao.strip():
         return "Diz o que queres na imagem."
     if not _comfy_ativo():
         return "O ComfyUI nao esta a correr no portatil. Liga-o pela bandeja (icone Imagens) e tenta outra vez."
     w, h = FORMATOS_IMAGEM.get(formato, FORMATOS_IMAGEM["quadrado"])
+    # O texto nao e desenhado pelo modelo (saia em ingles e com letras trocadas): escreve-se por cima, em portugues
+    mod, textos, original = _modulo_imagens(), [], descricao
+    if mod:
+        try:
+            textos = [t.strip() for t in re.split(r"[\n|]", texto) if t.strip()][:3] or mod._textos_da_imagem(descricao)
+            if textos:
+                descricao = mod._melhorar_pedido(descricao, "image", True)
+        except Exception:
+            textos = []
     wf = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _ckpt_imagem()}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": descricao, "clip": ["1", 1]}},
@@ -1251,6 +1274,8 @@ def gerar_imagem(descricao: str, formato: str = "quadrado") -> str:
         return "O ComfyUI nao devolveu nenhuma imagem."
     destino = Path.home() / "Imagens IA" / f"imagem-{time.strftime('%Y%m%d-%H%M%S')}.png"
     _comfy_descarregar(saida[0], destino)
+    if textos:
+        destino.write_bytes(mod._com_texto(destino.read_bytes(), textos, original))
     return f"Imagem gerada e guardada em: {destino}"
 
 

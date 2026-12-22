@@ -882,8 +882,9 @@ function Obter-Basalt {
   # Amostragem recomendada para o Qwen4 sem raciocinio (temp 0.7, top-p 0.8, top-k 20): sem ela o Basalt amostra com
   # temperatura 1 e sem cortes, e aparecem palavras de outras linguas ('conocida', 'Julyo') nas respostas em portugues
   # Contexto: 64k (predefinido) ou 128k (opcao "Contexto maior" no instalador; a cache em 4 bits custa ~0,5 GB a mais na placa)
+  # Raciocinio: no maximo 2048 tokens por resposta (por omissao o Basalt deixava gastar ~95 000 a pensar, e a resposta vinha cortada)
   $ctxB = if ($Contexto128) { 131072 } else { 65536 }
-  $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = $ctxB; temperature = 0.7; 'top-p' = 0.8; 'top-k' = 20; 'min-p' = 0.0 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
+  $j = [ordered]@{ version = 2; models = @([ordered]@{ model = $destF; alias = 'qwen4-q4'; gpu = 0; kv = 'nvfp4'; 'max-context' = $ctxB; temperature = 0.7; 'top-p' = 0.8; 'top-k' = 20; 'min-p' = 0.0; 'reasoning-budget-tokens' = 2048 }); server = [ordered]@{ host = '127.0.0.1'; port = 8081 } }
   # Modelo grande opcional: Qwen3.8-Flash-Next (176B MoE, ~6B ativos). So com RAM suficiente: o pacote mais pequeno
   # (UD-IQ1_S) tem 65,6 GiB; com 128 GB ou mais vai o NVFP4 (qualidade quase igual ao original). Fica no seletor como
   # 'qwen3.8-flash-next'; o Basalt troca de modelo quando o pedes (demora 1-2 minutos a carregar).
@@ -2225,6 +2226,8 @@ while (((Get-Date) - $inicio).TotalMinutes -lt 15) {
   if ($l -match 'parou \(codigo') { break }
 }
 $apiKey = ''
+# As chaves testam-se em /users/user/settings: o /auths/ so aceita sessoes com palavra-passe ("A human session is required") e
+# recusava chaves boas, deixando o chat inteiro por configurar (o filtro dos ficheiros ficava na versao antiga).
 # Chaves API guardadas neste portatil (cifradas com DPAPI, so esta conta do Windows)
 function Ler-ChavesGuardadas {
   $l = @()
@@ -2274,7 +2277,7 @@ if (-not $owOk) {
         # Com a verificacao em dois passos ligada, entrar com a palavra-passe pede o codigo do telemovel: o instalador usa
         # entao a chave API guardada neste portatil (cifrada so para a tua conta do Windows)
         foreach ($g in @(Ler-ChavesGuardadas)) {
-          try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $tokenOw = $g; break } catch { }
+          try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $tokenOw = $g; break } catch { }
         }
         if (-not $tokenOw) {
           # Sem chave guardada: o instalador cria uma chave API nova diretamente na base de dados do chat (as chaves que
@@ -2287,7 +2290,7 @@ if (-not $owOk) {
             $kNova = ([string]($saidaChave | Where-Object { $_ -match '^sk-' } | Select-Object -Last 1)).Trim()
             if (-not $kNova) { Aviso ("Nao consegui criar a chave API diretamente no chat: " + (($saidaChave | Select-Object -Last 2) -join ' | ')) }
             if ($kNova -match '^sk-[A-Za-z0-9_-]{16,}$') {
-              Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kNova" } -TimeoutSec 15 | Out-Null
+              Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $kNova" } -TimeoutSec 15 | Out-Null
               $tokenOw = $kNova
               $apiKey = $kNova
               Add-Type -AssemblyName System.Security
@@ -2307,7 +2310,7 @@ if (-not $owOk) {
     # chave da app (erro "Unexpected char 0xe2 in Authorization value"). So aceita chaves completas; senao reaproveita a ultima
     # chave boa guardada neste portatil (se ainda funcionar) ou cria uma nova.
     function Chave-Boa($k) { return ($k -and ([string]$k -match '^sk-[A-Za-z0-9_-]{16,}$')) }
-    function Chave-Funciona($k) { try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $k" } -TimeoutSec 15 | Out-Null; return $true } catch { return $false } }
+    function Chave-Funciona($k) { try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $k" } -TimeoutSec 15 | Out-Null; return $true } catch { return $false } }
     try { $apiKey = [string](Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Headers $h).api_key } catch { $apiKey = '' }
     if (-not (Chave-Boa $apiKey)) {
       $apiKey = ''
@@ -2670,7 +2673,11 @@ if (-not $owOk) {
         $fF = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros' -Headers $h
         if (-not $fF.is_active) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros/toggle' -Method Post -Headers $h | Out-Null }
         if (-not $fF.is_global) { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/functions/id/ia_local_ficheiros/toggle/global' -Method Post -Headers $h | Out-Null }
-        Ok "Ficheiros pedidos a IA passam a ser gravados no portatil (aba Ficheiros), em vez de colar o codigo no chat"
+        # Confirma que o chat ficou mesmo com a versao nova (e nao com a antiga)
+        $vNova = [regex]::Match($codigoF, '(?m)^version: (\S+)').Groups[1].Value
+        $vChat = [regex]::Match([string]$fF.content, '(?m)^version: (\S+)').Groups[1].Value
+        if ($vNova -and $vNova -eq $vChat) { $script:FiltroOk = $true; Ok "Filtro de ficheiros $vNova ativo: o codigo vai para ficheiros, nunca linha a linha no chat" }
+        else { Aviso "O filtro de ficheiros do chat ficou na versao $vChat (devia ser $vNova): volta a correr o instalador." }
       } catch {
         Aviso "Nao consegui ativar o filtro de ficheiros no Open WebUI: $($_.Exception.Message)"
       }
@@ -2739,9 +2746,9 @@ if (-not $owOk) {
           # Por omissao, o Qwen4 (llama/Basalt) responde e gera os ficheiros completos; o Automatico continua no seletor
           $cfgM.DEFAULT_MODELS = 'qwen4-q4'
           Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/configs/models' -Method Post -Headers $h -ContentType 'application/json' -Body ($cfgM | ConvertTo-Json -Depth 6) | Out-Null
-          Ok "Modelo 'Automatico' definido como predefinido nas conversas novas"
+          Ok "Qwen4 (qwen4-q4) definido como predefinido nas conversas novas"
         } catch {
-          Aviso "Nao consegui definir o Automatico como modelo predefinido: $($_.Exception.Message)"
+          Aviso "Nao consegui definir o Qwen4 como modelo predefinido: $($_.Exception.Message)"
         }
       } catch {
         Aviso "Nao consegui adicionar o modelo Automatico ao Open WebUI: $($_.Exception.Message)"
@@ -2756,7 +2763,7 @@ if (-not $owOk) {
 # configura o chat das proximas vezes, e a app e o teste usam-na tambem.
 if ($h -and $UsarMfa -and -not ([string]$h.Authorization).StartsWith('Bearer sk-')) {
   try {
-    $kOk = @(Ler-ChavesGuardadas | Where-Object { $kx = $_; try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $kx" } -TimeoutSec 15 | Out-Null; $true } catch { $false } })
+    $kOk = @(Ler-ChavesGuardadas | Where-Object { $kx = $_; try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $kx" } -TimeoutSec 15 | Out-Null; $true } catch { $false } })
     if ($kOk.Count -gt 0) {
       $ac2 = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/admin/config' -Headers $h
       if ($ac2.ENABLE_MFA -ne $true) {
@@ -2848,7 +2855,7 @@ $ip = (Get-NetIPConfiguration | Where-Object { $_.IPv4DefaultGateway -and $_.Net
 # nao chegou a gerar uma chave nova (ex.: verificacao em dois passos), usa a guardada (chave-api.txt / chave-api.dat) que funcione.
 if (-not $apiKey) {
   foreach ($g in @(Ler-ChavesGuardadas)) {
-    try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $apiKey = $g; Ok "Chave API guardada confirmada para o QR e o telemovel"; break } catch { }
+    try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $apiKey = $g; Ok "Chave API guardada confirmada para o QR e o telemovel"; break } catch { }
   }
 }
 $qr = [ordered]@{ t = 'chatlocal'; v = 1; url = "http://$($ip):8080"; key = $apiKey; model = $modeloPrincipal }
@@ -2904,6 +2911,7 @@ Remove-Item $qrTmp -ErrorAction SilentlyContinue
 
 # ---------------------------------------------------------------
 Titulo "Verificacao final"
+if (-not $script:FiltroOk) { Aviso "ATENCAO: o chat web NAO foi atualizado nesta instalacao (filtro de ficheiros, imagens e Automatico ficam na versao antiga). Envia o setup-ia.log ao Claude." }
 # Copia o instalador para poder ser usado como "Reparar" mais tarde
 try {
   $repDir = Join-Path $HOME 'IA-Local-instalador'

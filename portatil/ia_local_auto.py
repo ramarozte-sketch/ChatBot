@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.5
+version: 1.6
 """
 import json
 import re
@@ -134,7 +134,7 @@ class Pipe:
         try:
             instalados = _modelos_instalados()
         except Exception as e:
-            return f"Nao consegui falar com o Ollama: {e}"
+            instalados, _erro = [], e   # sem Ollama, o Qwen4 (outro motor) responde na mesma
         rapido, grande = _escolher_modelos(instalados)
         if not rapido and not grande:
             return "Nao ha modelos de texto instalados no Ollama."
@@ -180,9 +180,12 @@ class Pipe:
         # Modelos que so raciocinam e nao escrevem resposta: repete uma vez sem raciocinio
         for tentativa in (0, 1):
             pedido = {"model": modelo, "messages": msgs, "stream": True}
-            for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty"):
+            for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty",
+                      *(("chat_template_kwargs", "reasoning_effort", "reasoning_budget_tokens") if llama else ())):
                 if body.get(k) is not None:
                     pedido[k] = body[k]
+            if llama and pedido.get("reasoning_effort") != "none":
+                pedido.setdefault("reasoning_budget_tokens", 1500)   # sem isto o Basalt deixava pensar ate ~95 000 tokens
             if simples and tentativa == 0:
                 # Pergunta simples: sem raciocinio longo (a resposta chega em segundos em vez de meio minuto)
                 if llama:

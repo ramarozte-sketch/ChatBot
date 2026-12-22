@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 5.6
+version: 6.0
 """
 import asyncio
 import json
@@ -33,13 +33,34 @@ CRIAR = re.compile(
     re.IGNORECASE | re.DOTALL,
 )
 CAMINHO = re.compile(r"([A-Za-z]:[\\/]|~[\\/]|%USERPROFILE%|\\\\[A-Za-z0-9_.-]+\\)")
-MODIFICAR = re.compile(
-    r"\b(corrige|corrigir|altera|alterar|muda|mudar|adiciona|adicionar|acrescenta|acrescentar|melhora|melhorar|continua|continuar|completa|completar|"
-    r"refaz|refazer|atualiza|atualizar|remove|remover|tira|tirar|ajusta|ajustar|troca|trocar|n[aã]o (funciona|abre|corre)|com (um )?erro)\b",
+# Pedido de alteracao com conteudo ("acrescenta", "acrescentes", "melhorado"...)
+ALTERA = re.compile(
+    r"\b(alter[aeo]\w*|mud(a|ar|es|em|asses?)|adicion\w*|acrescent\w*|melhor(a|ar|ado|ada|es|em|as|amento)\b|junt(a|ar|es)|p[oõ]e|coloc\w*|implement\w*|"
+    r"remov\w*|tir(a|ar|es)|apag(a|ar|ues)|ajust\w*|troc(a|ar|ues)|substitu\w*|aument\w*|diminu\w*|reduz\w*|quero (que|mais|os?|as?|um|uma)\b)",
     re.IGNORECASE,
 )
+# "Corrige", "nao funciona", "nao aparece": alteracao pedida pelo sintoma
+CORRIGE = re.compile(
+    r"\b(corri[gj]\w*|refa(z|zer|[cç]as?)|re faz|atualiz\w*|continu(a|ar)|complet(a|ar)|n[aã]o (est[aá]o? )?(a )?(funciona\w*|abr\w+|corre\w*|aparec\w+|toca\w*|d[aá]|vai|ir)|com (um )?erros?)\b",
+    re.IGNORECASE,
+)
+# O utilizador so quer receber o ficheiro inteiro (queixa de codigo cortado, "ficheiro final", "sem linha a linha")
+PEDE_COMPLETO = re.compile(
+    r"(cortad[oa]s?|truncad[oa]s?|sem cort(es|ar)|linha a linha|ficheiro (html )?(final|complet\w*|inteiro|todo)|c[oó]digo (todo|complet\w*|inteiro|final)|"
+    r"html (final|complet\w*|todo)|d[aá]-? ?me o (ficheiro|c[oó]digo|html|jogo|site)|n[aã]o me mostres|sem (me )?(mostrar|dar(es)?)|para (download|descarregar)|em partes|por partes)",
+    re.IGNORECASE,
+)
+DE_RAIZ = re.compile(r"\b(do zero|de raiz|reescreve tudo|novo ficheiro|come[cç]a de novo)\b", re.IGNORECASE)
+OUTRO_NOVO = re.compile(r"\b(cria|faz|gera|quero|d[aá]-me)\b.{0,15}\b(um|uma) (novo|nova|outro|outra)\b|\b(um|uma) (jogo|p[aá]gina|site|app|aplica[cç][aã]o|calculadora|quiz)\b", re.IGNORECASE)
+VALIDA = re.compile(r"\b(valid(a|ar|es)|verific(a|ar|ues)|confirm(a|ar|es)|test(a|ar|es)|abre o (jogo|ficheiro|site))\b", re.IGNORECASE)
+# Mensagens que nao sao sobre o ficheiro, mesmo numa conversa que ja tem um
+CONVERSA = re.compile(r"^\W*(obrigad\w*|ok|okay|certo|sim|n[aã]o|boa|perfeito|fixe|[oó]timo|excelente|ol[aá]|bom dia|boa (tarde|noite)|est[aá]s? a[ií]|ent[aã]o)\W*$|\b(investiga|explica|diz-?me|onde (est[aá]|fica))\b"
+                      r"|\b(github|p[uú]blic\w*|apk|play store|commit|push|email|e-mail)\b", re.IGNORECASE)
 PERGUNTA = re.compile(r"^\s*(como|o que|porque|porqu[eê]|qual|quais|quando|onde|quem|explica|diz-?me|o que [eé]|podes explicar)\b", re.IGNORECASE)
-LEVE = "Raciocina de forma muito breve (no maximo 3 ou 4 frases curtas) e responde logo. Nao reescrevas nem recordes o enunciado, nao faças rascunhos longos."
+LEVE = ("Raciocina de forma muito breve (no maximo 3 ou 4 frases curtas) e responde logo. Nao reescrevas nem recordes o enunciado, nao faças rascunhos longos. "
+        "NUNCA escrevas codigo no raciocinio: o codigo so aparece na resposta final.")
+RACIOCINIO_MAX = 1500      # tokens de raciocinio por resposta (o Basalt, por omissao, deixava gastar ~95 000)
+RACIOCINIO_VISIVEL = 1200  # caracteres de raciocinio mostrados no chat
 DICA_DISCO = (
     "Tens ferramentas que acedem ao disco do portatil por caminho completo: pc_listar (listar pasta), pc_ler (ler ficheiro), "
     "pc_escrever (gravar), pc_procurar. Usa o caminho exatamente como o utilizador o deu. Nao digas que nao tens acesso: usa a ferramenta."
@@ -338,6 +359,16 @@ def _alteracoes(base: str, codigo: str) -> str:
     try:
         if base:
             import difflib
+            if len(base) > GRANDE * 3:
+                # So a zona que mudou (comparar 3 MB linha a linha demorava)
+                x, y = base.split("\n"), codigo.split("\n")
+                i = 0
+                while i < min(len(x), len(y)) and x[i] == y[i]:
+                    i += 1
+                j = 0
+                while j < min(len(x), len(y)) - i and x[-1 - j] == y[-1 - j]:
+                    j += 1
+                base, codigo = "\n".join(x[i:len(x) - j]), "\n".join(y[i:len(y) - j])
             d = [l for l in difflib.unified_diff(base.splitlines(), codigo.splitlines(), lineterm="", n=0) if not l.startswith(("---", "+++", "@@"))]
             if d:
                 return "\n".join(d)[:7000]
@@ -386,6 +417,9 @@ def _juntar(total: str, parte: str) -> str:
 
 
 def _completo(t: str) -> bool:
+    if len(t) > 60000:
+        # Ficheiro grande: conta so o final (dentro do JavaScript ha textos com "<script" e "<html" que baralhavam a contagem)
+        return not re.search(r"<html|<!doctype", t[:2000], re.IGNORECASE) or "</html>" in t[-400:].lower()
     t = _so_documento(t)
     if re.search(r"<html|<!doctype", t[:400], re.IGNORECASE):
         return "</html>" in t[-300:].lower() and t.lower().count("<script") <= t.lower().count("</script>")
@@ -590,8 +624,8 @@ def _teste_execucao(codigo: str) -> list:
             pass
 
 
-def _verificar(codigo: str, ext: str) -> list:
-    """Lista de problemas encontrados (vazia se estiver tudo bem)."""
+def _verificar(codigo: str, ext: str, so_sintaxe: bool = False) -> list:
+    """Lista de problemas encontrados (vazia se estiver tudo bem). so_sintaxe: ficheiros grandes, sem abrir a pagina no browser simulado."""
     probs = []
     try:
         if ext == "js":
@@ -601,6 +635,8 @@ def _verificar(codigo: str, ext: str) -> list:
         scripts = _scripts(codigo)
         for linha, js, mod in scripts:
             probs += _sintaxe_js(js, mod, linha)
+        if so_sintaxe:
+            return probs[:12]
         todo_js = "\n".join(js for _, js, _ in scripts)
         sem_coment = re.sub(r"<!--.*?-->", "", codigo, flags=re.DOTALL)
         ids = set(re.findall(r"\bid\s*=\s*[\"']([^\"']+)[\"']", sem_coment))
@@ -859,6 +895,176 @@ CORRIGIR = (
 )
 
 
+_CERCA = re.compile(r"```([a-zA-Z0-9_+#.-]*)[^\n`]*\n")
+_HTML_SOLTO = re.compile(r"(?:^|(?<=\n))[ \t]*(?:<!doctype html|<html[\s>])", re.IGNORECASE)
+
+
+class _SemCodigo:
+    """Le a resposta aos bocados e separa o texto do codigo ENQUANTO ela chega: o texto passa logo; um bloco de codigo com
+    `minimo` linhas ou mais nunca sai para o chat (devolve-se inteiro no fim, para ser gravado em ficheiro).
+    alimentar() devolve pecas: ("texto", t), ("linhas", n) = codigo escondido ate agora, ("codigo", lang, codigo, completo)."""
+
+    def __init__(self, minimo: int = 15):
+        self.minimo, self.buf, self.cod, self.abre, self.lang, self.modo = minimo, "", "", "", "", "texto"
+        self._avisado = 0
+
+    def alimentar(self, t: str, fim: bool = False) -> list:
+        out = []
+        self.buf += t or ""
+        while True:
+            if self.modo == "texto":
+                c, h = _CERCA.search(self.buf), _HTML_SOLTO.search(self.buf)
+                if c and (not h or c.start() <= h.start()):
+                    if c.start():
+                        out.append(("texto", self.buf[:c.start()]))
+                    self.modo, self.abre, self.lang, self.cod = "cerca", c.group(0), c.group(1).lower(), ""
+                    self.buf, self._avisado = self.buf[c.end():], 0
+                    continue
+                if h:
+                    if h.start():
+                        out.append(("texto", self.buf[:h.start()]))
+                    self.modo, self.abre, self.lang, self.cod = "html", "", "html", ""
+                    self.buf, self._avisado = self.buf[h.start():], 0
+                    continue
+                corte = len(self.buf) if fim else self._seguro(self.buf)
+                if corte:
+                    out.append(("texto", self.buf[:corte]))
+                    self.buf = self.buf[corte:]
+                return out
+            # Dentro de codigo: so o que falta procurar (o final do que ja la estava pode ser meio marcador)
+            m = (re.search(r"(?:^|\r?\n)[ \t]*```[ \t]*(?=\r?\n|$)", self.buf) if self.modo == "cerca" else re.search(r"</html\s*>", self.buf, re.IGNORECASE))
+            if m and self.modo == "cerca" and m.end() == len(self.buf) and not fim:
+                return out   # pode ser "```" ou "```js" de outro bloco: espera pelo resto da linha
+            if m:
+                self.cod += self.buf[:m.start() if self.modo == "cerca" else m.end()]
+                self.buf = self.buf[m.end():]
+                out += self._fecha(True)
+                continue
+            if fim:
+                self.cod += re.sub(r"\s*`{1,3}\s*$", "", self.buf)
+                self.buf = ""
+                out += self._fecha(False)
+                return out
+            guarda = 12
+            k = max(0, len(self.buf) - guarda)
+            nl = self.buf.rfind("\n", 0)
+            if nl >= 0 and re.fullmatch(r"\n[ \t]*`{0,3}[ \t\r]*", self.buf[nl:]):
+                k = min(k, nl)
+            self.cod, self.buf = self.cod + self.buf[:k], self.buf[k:]
+            n = self.cod.count("\n") + 1
+            if n >= max(self.minimo, self._avisado + 60):
+                self._avisado = n
+                out.append(("linhas", n))
+            return out
+
+    def _fecha(self, completo: bool) -> list:
+        modo, self.modo = self.modo, "texto"
+        cod, self.cod = self.cod, ""
+        if cod.count("\n") + 1 >= self.minimo or (modo == "html" and len(cod) > 600) or (self.lang in ("html", "htm") and len(cod) > 1500):
+            return [("codigo", self.lang, cod, completo)]
+        return [("texto", cod if modo == "html" else self.abre + cod + ("\n```" if completo else ""))]
+
+    @staticmethod
+    def _seguro(b: str) -> int:
+        """Ate onde se pode mostrar ja: fica retido o que ainda pode vir a ser o inicio de um bloco de codigo."""
+        i = b.rfind("\n") + 1
+        linha = b[i:]
+        k = linha.find("```")
+        if k >= 0 and "`" not in linha[k + 3:]:
+            return i + k
+        if linha.endswith("`"):
+            return i + len(linha.rstrip("`"))
+        if re.match(r"[ \t]*<", linha) and len(linha) < 40 and "<!doctype html".startswith(linha.strip().lower()[:14]) or re.match(r"[ \t]*<h?t?m?l?$", linha, re.IGNORECASE):
+            return i
+        return len(b)
+
+
+class _Raciocinio:
+    """Raciocinio mostrado no chat: sem codigo nenhum e curto (o modelo pode pensar mais; aqui so se deixa de mostrar)."""
+
+    def __init__(self):
+        self.s, self.n, self.cheio = _SemCodigo(3), 0, False
+
+    def alimentar(self, t: str, fim: bool = False) -> str:
+        if self.cheio:
+            return ""
+        v = ""
+        for x in self.s.alimentar(t, fim):
+            v += x[1] if x[0] == "texto" else (" [codigo] " if x[0] == "codigo" else "")
+        if self.n + len(v) > RACIOCINIO_VISIVEL:
+            v = v[: max(0, RACIOCINIO_VISIVEL - self.n)] + "\u2026"
+            self.cheio = True
+        self.n += len(v)
+        return v
+
+
+def _pedido_limpo(t: str) -> str:
+    """So o que o utilizador escreveu: sem as etiquetas dos anexos nem o que o filtro juntou."""
+    return re.sub(r"<attached_files>.*?</attached_files>", " ", _sem_web(t or ""), flags=re.DOTALL).strip()
+
+
+def _intencao(t: str, tem_base: bool) -> str:
+    """O que fazer com o ficheiro desta conversa: 'criar', 'alterar', 'completo' (entregar inteiro), 'validar' ou ''."""
+    t = (t or "").strip()
+    cria = bool(CRIAR.search(t)) or bool(PEDE_FMT.search(_sem_caminhos(t)))
+    if not tem_base:
+        return "criar" if cria else ""
+    if DE_RAIZ.search(t) or (cria and OUTRO_NOVO.search(t)):
+        return "criar"
+    altera = bool(ALTERA.search(re.sub(r"\bquero (que|o|a)\b.{0,12}\b(ficheiro|c[oó]digo|html|d[eê]s)\b", " ", t, flags=re.IGNORECASE)))
+    if PEDE_COMPLETO.search(t) and not altera:
+        return "completo"
+    if altera or CORRIGE.search(t):
+        return "alterar"
+    if VALIDA.search(t):
+        return "validar"
+    if cria:
+        return "criar"
+    if len(t) < 8 or CONVERSA.search(t) or PERGUNTA.search(t) or t.endswith("?"):
+        return ""
+    return "alterar"
+
+
+def _excertos(base: str, termos: list, limite: int) -> str:
+    """Zonas de um ficheiro grande com mais termos relacionados com o pedido (os termos raros valem mais), pela ordem do ficheiro."""
+    linhas = base.split("\n")
+    baixo = [l.lower() for l in linhas]
+    peso = [0.0] * len(linhas)
+    for t in {x.lower().strip() for x in termos if len(str(x).strip()) >= 3}:
+        onde = [i for i, l in enumerate(baixo) if t in l]
+        if not onde or len(onde) > 600:
+            continue
+        for i in onde:
+            peso[i] += 1.0 / (1 + len(onde) ** 0.5)
+    J = 30
+    jan = []
+    for a in range(0, len(linhas), J // 2):
+        p = sum(peso[a:a + J])
+        if p > 0:
+            jan.append((p, a))
+    escolha, tam = set(), 0
+    for _, a in sorted(jan, reverse=True):
+        novas = [i for i in range(max(0, a - 4), min(len(linhas), a + J + 4)) if i not in escolha]
+        custo = sum(min(len(linhas[i]), 1500) + 1 for i in novas)
+        if tam + custo > limite:
+            if tam > limite * 0.8:
+                break
+            continue
+        escolha.update(novas)
+        tam += custo
+    out, ant = [], None
+    for i in sorted(escolha):
+        if ant is None or i != ant + 1:
+            out.append(f"\n[... linhas {i + 1} em diante ...]")
+        l = linhas[i]
+        out.append(l if len(l) <= 1500 else l[:1500] + " [linha muito longa, cortada: nao a uses em PROCURAR]")
+        ant = i
+    return "\n".join(out)
+
+
+GRANDE = 60000   # a partir daqui (caracteres) um ficheiro nunca e reescrito pelo modelo: so se alteram as partes necessarias
+
+
 class Filter:
     class Valves(BaseModel):
         guardar_codigo_longo: bool = True
@@ -950,6 +1156,10 @@ class Filter:
                     fonte = d / ("_fonte_" + f.name + ".txt")
                     return f.name, (fonte.read_text(encoding="utf-8", errors="replace") if fonte.is_file() else "")
                 return f.name, f.read_text(encoding="utf-8", errors="replace")
+            # Ainda nao ha ficheiro gerado: o ultimo que o utilizador anexou nesta conversa
+            an = sorted(d.glob("_anexo_*"), key=lambda x: x.stat().st_mtime) if d.is_dir() else []
+            if an:
+                return an[-1].name[len("_anexo_"):], an[-1].read_text(encoding="utf-8", errors="replace")
         except Exception:
             pass
         for m in reversed(msgs):
@@ -961,12 +1171,98 @@ class Filter:
                         return "", c
         return "", ""
 
+    @staticmethod
+    def _lembrar_anexo(chat: str, nome: str, conteudo: str) -> None:
+        """Guarda o ficheiro anexado na pasta da conversa, para as mensagens seguintes ("agora muda...") ainda o terem."""
+        try:
+            d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat)
+            d.mkdir(parents=True, exist_ok=True)
+            (d / ("_anexo_" + nome)).write_text(conteudo, encoding="utf-8", newline="")
+        except Exception as e:
+            _log(f"nao guardei o anexo: {e}")
+
+    @staticmethod
+    def _do_caminho(txt: str) -> tuple[str, str]:
+        """Ficheiro de codigo indicado por caminho ("C:\\...\\cockpit\\index.html", ou a pasta com o index.html). So dentro da
+        pasta do utilizador. O original nunca e alterado: a versao nova fica nos ficheiros da conversa."""
+        m = re.search(r"([A-Za-z]:[\\/][^\n\"<>|*?]+|~[\\/][^\n\"<>|*?]+)", txt or "")
+        if not m:
+            return "", ""
+        partes = m.group(1).strip().split(" ")
+        while partes:
+            try:
+                c = Path(" ".join(partes).rstrip(" .,;:)")).expanduser()
+                f = c / "index.html" if c.is_dir() else c
+                if f.is_file() and f.suffix.lower() in (".html", ".htm", ".js", ".css", ".py", ".json", ".md", ".txt", ".kt", ".java", ".ps1", ".sh", ".sql"):
+                    f.resolve().relative_to(Path.home().resolve())
+                    if f.stat().st_size <= 5_000_000:
+                        return _slug(f.stem) + f.suffix.lower().replace(".htm", ".html").replace(".htmll", ".html"), f.read_text(encoding="utf-8", errors="replace")
+                    return "", ""
+            except Exception:
+                pass
+            partes.pop()
+        return "", ""
+
+    @staticmethod
+    def _modelo_real(modelo: str) -> str:
+        """O 'Automatico' e um encaminhador: para gerar ficheiros usa-se o modelo grande que ele usaria."""
+        if "ia_local_auto" not in modelo:
+            return modelo
+        try:
+            cfg = json.loads((Path.home() / "open-webui" / "auto-modelos.json").read_text(encoding="utf-8-sig"))
+        except Exception:
+            cfg = {}
+        g = str(cfg.get("grande") or "llamacpp:qwen4-q4")
+        if g.startswith("llamacpp:"):
+            try:
+                if httpx.get("http://127.0.0.1:8081/health", timeout=3).status_code == 200:
+                    return g.split(":", 1)[1]
+            except Exception:
+                pass
+            return str(cfg.get("rapido") or "")
+        return g
+
     ultimo_incompleto = False
     ultima_verificacao: list | None = []
     formato_problema = ""
     duplicados_removidos: list = []
     editado = False
     ultimas_correcoes = 0
+
+    async def _continuar(self, modelo: str, codigo: str, ext: str, pedido: str) -> str:
+        """Acaba um ficheiro que ficou a meio, a partir do ponto onde parou (sem o reescrever)."""
+        inicial = codigo
+        async with httpx.AsyncClient(timeout=1500) as c:
+            for _ in range(6):
+                conv = [{"role": "system", "content": f"Estas a CONTINUAR um ficheiro .{ext} que foi cortado. Responde so com o que falta ate ao fim do ficheiro, sem markdown nem explicacoes."},
+                        {"role": "user", "content": "PEDIDO ORIGINAL:\n" + pedido[:3000]},
+                        {"role": "user", "content": "INICIO DO FICHEIRO:\n" + codigo[:6000] + "\n\n[...]\n\nFINAL DO FICHEIRO ATE AGORA (termina aqui):\n" + codigo[-9000:]
+                         + "\n\nContinua EXATAMENTE a seguir ao ultimo carater, sem repetir nada."}]
+                parte, fim = await self._passo(c, modelo, conv)
+                parte = _limpar(parte, primeira=False)
+                if not parte.strip():
+                    break
+                codigo = _juntar(codigo, parte)
+                if fim != "length" and _completo(codigo):
+                    break
+        novo = _so_documento(codigo) if ext == "html" and len(codigo) <= GRANDE else codigo
+        # Continuar so pode acrescentar: se ficou mais pequeno, o modelo recomecou outra coisa e fica o que ja havia
+        return novo if len(novo) >= len(inicial) * 0.9 else inicial
+
+    async def _termos(self, c, modelo: str, pedido: str, nome: str) -> list:
+        """Palavras a procurar num ficheiro grande para encontrar as zonas a alterar (o pedido esta em portugues; o codigo tem nomes em ingles)."""
+        termos = [w for w in re.findall(r"[A-Za-zÀ-ÿ_][\wÀ-ÿ-]{3,}", pedido) if w.lower() not in PARADAS]
+        try:
+            r, _ = await self._passo(c, modelo, [
+                {"role": "system", "content": "Vais ajudar a encontrar, num ficheiro de codigo grande, as zonas a alterar. Responde APENAS com uma lista JSON de 12 a 20 "
+                                              "textos curtos a procurar no codigo: nomes provaveis de funcoes, variaveis, ids, classes CSS, eventos e APIs do browser (em ingles), "
+                                              "e palavras da interface (em portugues). Ex.: [\"volume\",\"requestFullscreen\",\"fullscreenchange\",\"ecra total\"]"},
+                {"role": "user", "content": f"FICHEIRO: {nome}\nPEDIDO: {pedido[:3000]}"}])
+            m = re.search(r"\[.*?\]", r or "", re.DOTALL)
+            termos = [str(x) for x in json.loads(m.group(0))] + termos if m else termos
+        except Exception as e:
+            _log(f"termos: {type(e).__name__}: {e}")
+        return termos[:45]
 
     async def _gerar(self, modelo: str, msgs: list, anexos: str = "", base: str = "", ext: str = "html") -> str:
         """Pede o ficheiro inteiro ao modelo SEM streaming (nada de codigo linha a linha no chat) e junta as partes se for cortado."""
@@ -1060,26 +1356,48 @@ class Filter:
         try:
             if emitter:
                 await emitter({"type": "status", "data": {"description": "A alterar so as partes necessarias do ficheiro...", "done": False}})
-            erros = await asyncio.to_thread(_verificar, base, ext) if ext in ("html", "js") else []
-            conv = [{"role": "system", "content": EDITAR},
-                    {"role": "user", "content": "FICHEIRO ATUAL:\n" + base[:60000]
-                     + ("\n\nERROS QUE O VERIFICADOR ENCONTROU NO FICHEIRO (corrige-os tambem):\n- " + "\n- ".join(erros) if erros else "")
-                     + "\n\nPEDIDO DO UTILIZADOR:\n" + pedido[:4000]}]
+            grande = len(base) > GRANDE
+            erros = await asyncio.to_thread(_verificar, base, ext, grande) if ext in ("html", "js") else []
             async with httpx.AsyncClient(timeout=1500) as c:
-                resp, _ = await self._passo(c, modelo, conv)
-            novo, n = _aplicar_blocos(base, resp or "")
+                atual = base
+                if grande:
+                    termos = await self._termos(c, modelo, pedido, ext)
+                    limite = 110000 if await asyncio.to_thread(_ctx_llama) >= 120000 and _e_llama(modelo) else GRANDE
+                    atual = await asyncio.to_thread(_excertos, base, termos, limite)
+                    _log(f"ficheiro grande ({len(base)} caracteres): excertos com {len(atual)} caracteres; termos={termos[:20]}")
+                    if not atual:
+                        return None
+                conv = [{"role": "system", "content": EDITAR},
+                        {"role": "user", "content": ("EXCERTOS DO FICHEIRO ATUAL (e grande: so estao aqui as zonas relacionadas com o pedido; copia as linhas de PROCURAR exatamente daqui):\n"
+                                                     if grande else "FICHEIRO ATUAL:\n") + atual
+                         + ("\n\nERROS QUE O VERIFICADOR ENCONTROU NO FICHEIRO (corrige-os tambem):\n- " + "\n- ".join(erros) if erros and not grande else "")
+                         + "\n\nPEDIDO DO UTILIZADOR:\n" + pedido[:4000]}]
+                novo, n = base, 0
+                for volta in range(2):
+                    resp, _ = await self._passo(c, modelo, conv)
+                    pedidos_blocos = len(re.findall(r"<<<+\s*(?:PROCURAR|SEARCH)", resp or ""))
+                    novo, n = await asyncio.to_thread(_aplicar_blocos, base, resp or "")
+                    _log(f"alteracao: {n} de {pedidos_blocos} blocos aplicados (volta {volta + 1})")
+                    if n and n == pedidos_blocos:
+                        break
+                    conv = conv[:2] + [{"role": "assistant", "content": (resp or "")[:12000]},
+                                       {"role": "user", "content": "Alguns blocos nao puderam ser aplicados: as linhas de PROCURAR tem de ser copiadas EXATAMENTE do ficheiro acima e "
+                                                                   "aparecer uma so vez. Responde de novo com TODOS os blocos, corrigidos, no mesmo formato."}]
             if not n or novo == base:
                 return None
             if ext in ("html", "js"):
-                novo, _ = _sem_duplicados(novo)
-                depois = await asyncio.to_thread(_verificar, novo, ext)
+                if not grande:
+                    novo, _ = _sem_duplicados(novo)
+                depois = await asyncio.to_thread(_verificar, novo, ext, grande)
                 # So aceita se nao estragou: os erros de sintaxe tem de diminuir ou ficar iguais
                 sint = lambda l: len([p for p in l if "SyntaxError" in p or p.startswith("Linha")])
                 if sint(depois) > sint(erros):
+                    _log("alteracao rejeitada: criava erros de sintaxe: " + "; ".join(depois[:2]))
                     return None
             self.editado = True
             return novo
-        except Exception:
+        except Exception as e:
+            _log(f"alteracao falhou: {type(e).__name__}: {str(e)[:200]}")
             return None
 
     async def _rever(self, modelo: str, codigo: str, ext: str, emitter=None) -> str:
@@ -1087,6 +1405,10 @@ class Filter:
         self.ultima_verificacao, self.ultimas_correcoes = [], 0
         self.duplicados_removidos = []
         if ext not in ("html", "js"):
+            return codigo
+        if len(codigo) > GRANDE * 3:
+            # Ficheiro grande: so a sintaxe (corrigir as cegas o resto podia estragar codigo que ja funcionava)
+            self.ultima_verificacao = (await asyncio.to_thread(_verificar, codigo, ext, True)) if _node() else None
             return codigo
         if not _node():
             self.ultima_verificacao = None
@@ -1132,8 +1454,12 @@ class Filter:
 
     async def _passo(self, c, modelo: str, conv: list):
         if _e_llama(modelo):
+            # Todo o espaco livre do contexto para a resposta: com 16 000 fixos os jogos maiores vinham cortados e eram remendados
+            ctx = await asyncio.to_thread(_ctx_llama)
+            conta = _contador_llama()
+            usado = await asyncio.to_thread(lambda: sum(conta(_texto(m)) for m in conv)) + 200
             r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
-                             json={"model": _e_llama(modelo), "messages": conv, "max_tokens": 16000, "stream": False,
+                             json={"model": _e_llama(modelo), "messages": conv, "max_tokens": max(2000, min(48000, ctx - usado - 500)), "stream": False,
                                    "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none",
                                    "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0})
             if r.status_code != 200:
@@ -1158,7 +1484,45 @@ class Filter:
         except Exception:
             pass
 
-    async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None) -> dict:
+    @staticmethod
+    def _resposta_curta(body: dict) -> None:
+        """O ficheiro ja esta gravado: falta so uma resposta curta em texto, sem raciocinio, ferramentas nem anexos."""
+        body["max_tokens"] = 500
+        body["temperature"] = 0.2
+        body["options"] = {"num_predict": 500, "temperature": 0.2, "num_ctx": 32768}
+        body["chat_template_kwargs"] = {"enable_thinking": False}
+        body["reasoning_effort"] = "none"   # motor Basalt
+        body.pop("reasoning_budget_tokens", None)
+        body["think"] = False
+        body["tool_ids"] = []
+        body.pop("tools", None)
+        body.pop("tool_choice", None)
+        body["files"] = []   # o material ja foi usado: evita nova pesquisa nos anexos
+        if isinstance(body.get("metadata"), dict):
+            body["metadata"]["files"] = []
+
+    def _responder_so(self, body: dict, frase: str) -> None:
+        body["messages"] = [{"role": "system", "content": "Responde EXATAMENTE com o texto que o utilizador te der, sem acrescentar nada."},
+                            {"role": "user", "content": frase}]
+        self._resposta_curta(body)
+
+    async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None, __request__=None) -> dict:
+        modelo_pedido = str(body.get("model") or "")
+        if "ia_local_media" in modelo_pedido:
+            return body   # gerar/editar imagens e videos: o pedido segue tal como foi escrito
+        # Historico sem raciocinios antigos (ocupavam o contexto e faziam cortar as respostas)
+        for m in body.get("messages") or []:
+            if m.get("role") == "assistant" and isinstance(m.get("content"), str):
+                m["content"] = re.sub(r"<details type=\"reasoning\".*?</details>|<think>.*?</think>", "", m["content"], flags=re.DOTALL)
+        real = await asyncio.to_thread(self._modelo_real, modelo_pedido)
+        automatico = real != modelo_pedido
+        try:
+            u = next((m for m in reversed(body.get("messages") or []) if m.get("role") == "user"), None)
+            if __request__ is not None:
+                # O que a resposta em curso precisa de saber para gravar o codigo que aparecer (ver stream)
+                __request__.state.ia_local = {"chat": _chat_id(body), "modelo": real, "pedido": _pedido_limpo(_texto(u))[:3000] if u else ""}
+        except Exception:
+            pass
         try:
             await self._pesquisa_web(body, __event_emitter__)
         except Exception as e:
@@ -1170,14 +1534,16 @@ class Filter:
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
         # llama.cpp (qwen4-gsq): o servidor ja limita o raciocinio a 512 tokens; aqui so se pede para pensar de forma curta.
         # Ollama: nao ha limite possivel, por isso o raciocinio fica desligado (respostas diretas).
-        if _e_llama(str(body.get("model") or "")):
+        if _e_llama(real):
             body["messages"] = [{"role": "system", "content": LEVE}] + list(body.get("messages") or [])
+            body.setdefault("reasoning_budget_tokens", RACIOCINIO_MAX)
             # O Qwen4 (llama.cpp) nao le imagens ("image input is not supported"): tira-as do pedido em vez de falhar
-            for m in body["messages"]:
+            for m in ([] if automatico else body["messages"]):   # (o Automatico manda as imagens para o modelo que as ve)
                 if isinstance(m.get("content"), list):
                     m["content"] = [({"type": "text", "text": "[imagem omitida: este modelo nao ve imagens]"} if isinstance(p, dict) and p.get("type") == "image_url" else p)
                                     for p in m["content"]]
-            body["files"] = [f for f in (body.get("files") or []) if not str(((f.get("file") or {}).get("meta") or {}).get("content_type") or f.get("type") or "").startswith("image")]
+            if not automatico:
+                body["files"] = [f for f in (body.get("files") or []) if not str(((f.get("file") or {}).get("meta") or {}).get("content_type") or f.get("type") or "").startswith("image")]
             # Contexto do llama.cpp: 64k tokens. Fica espaco para a resposta e para o que o Open WebUI junta depois
             # (resultados da pesquisa web, anexos): o pedido em si nao passa de ~40k.
             # Contagem exata: o pedido fica abaixo de ~36k tokens, deixando ~29k para o que o Open WebUI junta depois do filtro
@@ -1200,10 +1566,20 @@ class Filter:
         try:
             msgs0 = body.get("messages") or []
             u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)
-            chat0, tok0, modelo0 = _chat_id(body), _token(), str(body.get("model") or "")
+            chat0, tok0, modelo0 = _chat_id(body), _token(), real
             tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
             anexos = (await self._anexos(body)) if tem_anexos else ""
-            txt0 = _sem_web(_texto(u0)) if u0 else ""
+            txt0 = _pedido_limpo(_texto(u0)) if u0 else ""
+            # So um ficheiro, sem texto: o pedido e o que se vinha a dizer antes ("quero os botoes + e -" -> anexa o index.html)
+            if u0 and tem_anexos and len(txt0) < 4:
+                antes = [_pedido_limpo(_texto(m)) for m in msgs0 if m.get("role") == "user" and m is not u0]
+                antes = [t for t in antes if len(t) > 8][-3:]
+                if any(ALTERA.search(t) or CORRIGE.search(t) or CRIAR.search(t) for t in antes):
+                    txt0 = "\n".join(antes)
+            if tem_anexos and chat0:
+                n_anx, c_anx = await self._anexo_codigo(body)
+                if c_anx:
+                    self._lembrar_anexo(chat0, n_anx, c_anx)
             # O caminho pode ter sido dado numa mensagem anterior ("analisa a performance" a seguir a "analisa a pasta C:\\..."):
             # enquanto a conversa tiver um caminho, as ferramentas do disco continuam ligadas
             cam_ant = ""
@@ -1212,7 +1588,12 @@ class Filter:
                     if mm.get("role") == "user" and CAMINHO.search(_texto(mm)):
                         cam_ant = _texto(mm)[:300]
                         break
-            if u0 and (CAMINHO.search(txt0) or cam_ant):
+            base_disco = ("", "")
+            if u0 and (CAMINHO.search(txt0) or cam_ant) and (ALTERA.search(re.sub(r"\S*[\\/]\S*", " ", txt0)) or CORRIGE.search(txt0)) \
+                    and not (chat0 and self._base(chat0, [])[1]):
+                base_disco = await asyncio.to_thread(self._do_caminho, txt0 if CAMINHO.search(txt0) else cam_ant)
+            ja_tem = bool(cam_ant and chat0 and self._base(chat0, [])[1])   # a conversa ja tem o ficheiro: trabalha-se nele
+            if u0 and (CAMINHO.search(txt0) or cam_ant) and not base_disco[1] and not ja_tem:
                 # Pedido com um caminho do disco: nada de gerar ficheiro em segundo plano; garante as ferramentas do portatil
                 ids = list(body.get("tool_ids") or [])
                 if self.valves.ferramenta_id not in ids:
@@ -1221,21 +1602,36 @@ class Filter:
                 msgs0.insert(0, {"role": "system", "content": DICA_DISCO + ((" Pasta/caminho indicado antes nesta conversa: " + cam_ant) if cam_ant else "")})
                 body["messages"] = msgs0
                 return body
-            nome_base, base = ("", "")
-            # Numa conversa que ja tem um ficheiro, qualquer mensagem que nao seja uma pergunta pura ("a cobra nao aparece", "mais rapido"...)
-            # e um pedido de alteracao: gera o ficheiro completo outra vez, nunca codigo no chat
-            if u0 and chat0 and not CRIAR.search(txt0) and (MODIFICAR.search(txt0) or not PERGUNTA.search(txt0)):
-                nome_base, base = self._base(chat0, msgs0)
+            nome_base, base = base_disco
+            fonte_disco = bool(base)
+            # Numa conversa que ja tem um ficheiro, um pedido de alteracao, uma queixa ("as pecas nao aparecem") ou "da-me o ficheiro
+            # completo" trabalham sobre esse ficheiro, nunca com codigo no chat
+            if u0 and chat0:
+                if not base:
+                    nome_base, base = self._base(chat0, msgs0)
                 # Ficheiro de codigo ANEXADO a esta mensagem ("poe este site a funcionar" + noticias.html): e esse o ficheiro a
                 # alterar (o modelo nao o via: o Open WebUI so lhe passava pedacos, ou nada, e ele respondia "nao recebi ficheiro")
-                if tem_anexos:
+                if tem_anexos and not fonte_disco:
                     n_anx, c_anx = await self._anexo_codigo(body)
-                    if c_anx:
+                    if c_anx and (not nome_base or n_anx != nome_base or not (Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat0) / nome_base).is_file()):
                         nome_base, base = n_anx, c_anx
                         anexos = anexos or c_anx[:2000]
                         _log(f"anexo usado como ficheiro a alterar: {n_anx} ({len(c_anx)} caracteres)")
-            if (self.valves.guardar_codigo_longo and u0 and (CRIAR.search(txt0) or PEDE_FMT.search(_sem_caminhos(txt0)) or base) and chat0 and tok0 and (anexos or not tem_anexos)
+            acao = _intencao(txt0, bool(base)) if u0 else ""
+            nome_atual, texto_atual = nome_base, base
+            if acao in ("", "criar"):
+                base = base if acao == "criar" and PEDE_FMT.search(_sem_caminhos(txt0)) else ""   # converter para outro formato usa o atual
+                nome_base = nome_base if base else ""
+            _log(f"pedido: acao={acao or 'conversa'} modelo={modelo0} base={nome_base or '-'} ({len(base)} caracteres)")
+            if not acao and u0 and nome_atual and re.search(r"\b(onde|investig\w*|explica\w*|ficheiro|c[oó]digo|fun[cç]\w+|bot[aãoõ]\w*|jogo|p[aá]gina|site|controlo|porque)\b", txt0, re.IGNORECASE):
+                # Pergunta sobre o ficheiro da conversa: o modelo recebe as zonas relacionadas (antes respondia sem o ver)
+                zonas = await asyncio.to_thread(_excertos, texto_atual, re.findall(r"[\wÀ-ÿ-]{4,}", txt0), 24000)
+                if zonas:
+                    u0["content"] = _texto(u0) + f"\n\n[Zonas do ficheiro {nome_atual} relacionadas com a pergunta. Responde em texto, sem copiar codigo.]\n" + zonas
+            if (self.valves.guardar_codigo_longo and acao and chat0 and tok0 and (anexos or base or not tem_anexos)
                     and modelo0 and not modelo0.startswith(("IA Local", "ia_local"))):
+                if automatico and _e_llama(modelo0):
+                    await self._liberar_ollama()
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": "A gerar o ficheiro completo (pode demorar alguns minutos)...", "done": False}})
                 # Formato: o do ficheiro que ja existe na conversa; senao o que o utilizador pediu (Excel, Word, CSV, Python...); senao HTML
@@ -1251,14 +1647,33 @@ class Filter:
                 if ext_pedido == "html" and not nome_base:
                     ext_pedido = _formato(" ".join(_texto(mm) for mm in msgs0 if mm.get("role") == "user"))
                 self.editado = False
+                self.ultimo_incompleto, self.formato_problema, self.duplicados_removidos = False, "", []
                 codigo = None
+                if acao in ("completo", "validar") and base and nome_base and ext_pedido == ext_base and ext_pedido not in ("xlsx", "docx", "pptx", "pdf"):
+                    # O ficheiro ja existe: entrega-se (e verifica-se) esse mesmo, em vez de o escrever outra vez
+                    codigo = base
+                    if not _completo(base):
+                        codigo = await self._continuar(modelo0, base, ext_pedido, txt0)
+                        self.ultimo_incompleto = not _completo(codigo)
                 # Ficheiro que ja existe e o mesmo formato: altera so o necessario; senao (ou se falhar) escreve o ficheiro inteiro
-                if base and nome_base and ext_pedido in ("html", "js", "py", "css", "json", "md", "txt", "kt", "java", "ps1", "sh", "sql") \
+                elif base and nome_base and ext_pedido in ("html", "js", "py", "css", "json", "md", "txt", "kt", "java", "ps1", "sh", "sql") \
                         and not re.search(r"\b(do zero|de raiz|reescreve tudo|novo ficheiro|outra vez de raiz)\b", txt0, re.IGNORECASE):
-                    base_limpa = _so_documento(base) if ext_pedido == "html" else base
+                    base_limpa = _so_documento(base) if ext_pedido == "html" and len(base) <= GRANDE else base
                     codigo = await self._editar(modelo0, base_limpa, txt0, ext_pedido, __event_emitter__)
+                if codigo is None and len(base) > GRANDE and nome_base:
+                    # Nunca se reescreve um ficheiro grande de cor: ficava cortado e perdia-se o que ja funcionava
+                    self._responder_so(body, f"Nao consegui aplicar esta alteracao ao ficheiro {nome_base} ({base.count(chr(10)) + 1} linhas) sem o estragar, por isso deixei-o "
+                                             "como estava. Pede uma alteracao de cada vez e diz o nome do botao, da funcao ou do ecra onde a queres.")
+                    if __event_emitter__:
+                        await __event_emitter__({"type": "status", "data": {"description": "Ficheiro nao alterado", "done": True}})
+                    return body
                 if codigo is None:
+                    anterior = base if nome_base and ext_pedido == ext_base else ""
                     codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido)
+                    if anterior and acao == "alterar" and len(codigo) < len(anterior) * 0.5 and _completo(anterior):
+                        # A reescrita perdeu mais de metade do ficheiro: entrega-se com outro nome e o bom fica intacto
+                        _log(f"reescrita muito mais pequena ({len(codigo)} de {len(anterior)} caracteres): gravada a parte")
+                        nome_base = f"{Path(nome_base).stem}-versao-{time.strftime('%H%M')}.{ext_pedido}"
                 codigo = await self._rever(modelo0, codigo, ext_pedido, __event_emitter__)
                 if ext_pedido == "pptx":
                     codigo = _acertar_diapositivos(codigo, txt0)
@@ -1301,7 +1716,8 @@ class Filter:
                             tamanho = ""
                         else:
                             tamanho = f" ({codigo.count(chr(10)) + 1} linhas)"
-                        frase = f"Criei o ficheiro {nome}{tipo}{tamanho}. Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
+                        verbo = "Aqui tens o ficheiro completo" if acao in ("completo", "validar") and base else "Criei o ficheiro"
+                        frase = f"{verbo}: {nome}{tipo}{tamanho}. Abre-o na fonte indicada por baixo desta resposta (no telemovel: ecra Portatil > Ficheiros criados pela IA)." + (" Atencao: o ficheiro pode estar incompleto; escreve 'continua' para o completar." if self.ultimo_incompleto else "")
                         if self.editado:
                             frase += " Alterei so as partes necessarias (o resto do ficheiro ficou igual)."
                         if self.duplicados_removidos:
@@ -1312,6 +1728,8 @@ class Filter:
                             frase += " (Nao consegui verificar o codigo automaticamente: falta o Node.js no portatil.)" if ext in ("html", "js") else ""
                         elif self.ultima_verificacao:
                             frase += " Atencao, o verificador automatico ainda encontrou: " + "; ".join(self.ultima_verificacao[:4]) + ". Escreve 'corrige' para tentar de novo."
+                        elif ext in ("html", "js") and len(codigo) > GRANDE * 3:
+                            frase += " A sintaxe do JavaScript foi verificada e nao tem erros (nao testei a pagina a funcionar)."
                         elif ext in ("html", "js"):
                             frase += " Verificado automaticamente: sem erros de JavaScript nem botoes sem codigo." + (f" (corrigi {self.ultimas_correcoes} problema(s) encontrados pelo verificador)" if self.ultimas_correcoes else "")
                         material = _alteracoes(base, codigo)
@@ -1329,6 +1747,9 @@ class Filter:
                                 factos += "Design automatico: fundo creme, barra de titulo azul-escura com linha dourada, rodape com o titulo e numero do diapositivo. "
                         if factos:
                             material = "FACTOS DO FICHEIRO CRIADO (verdade absoluta): " + factos + "\n\n" + material
+                        if acao in ("completo", "validar") and base and codigo == base:
+                            self._responder_so(body, frase)
+                            return body
                         body["messages"] = [
                             {"role": "system", "content": (
                                 "Escreve em portugues de Portugal a resposta final ao utilizador, so em texto (NUNCA codigo nem blocos de codigo). "
@@ -1338,16 +1759,7 @@ class Filter:
                                 "imagens, cores, legendas, rodapes ou funcionalidades que la nao estejam; se o pedido pediu algo que os factos mostram que "
                                 "nao foi feito, diz claramente que nao foi feito. No fim, uma linha com o que ele deve testar primeiro.")},
                             {"role": "user", "content": "PEDIDO DO UTILIZADOR:\n" + txt0[:2000] + "\n\nMATERIAL (" + ("alteracoes face a versao anterior" if base else "resumo do ficheiro criado") + "):\n" + material}]
-                        body["max_tokens"] = 500
-                        body["temperature"] = 0.2
-                        body["options"] = {"num_predict": 500, "temperature": 0.2, "num_ctx": 32768}
-                        body["chat_template_kwargs"] = {"enable_thinking": False}
-                        body["reasoning_effort"] = "none"   # motor Basalt
-                        body["think"] = False
-                        body["tool_ids"] = []
-                        body["files"] = []   # o material ja foi usado: evita nova pesquisa nos anexos
-                        if isinstance(body.get("metadata"), dict):
-                            body["metadata"]["files"] = []
+                        self._resposta_curta(body)
                         return body
                 if __event_emitter__:
                     await __event_emitter__({"type": "status", "data": {"description": "Nao consegui gravar o ficheiro", "done": True}})
@@ -1365,6 +1777,8 @@ class Filter:
                 n_anx, c_anx = await self._anexo_codigo(body)
                 msgs = body.get("messages") or []
                 ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
+                if c_anx and len(c_anx) > GRANDE and ultima is not None:
+                    c_anx = await asyncio.to_thread(_excertos, c_anx, re.findall(r"[\wÀ-ÿ-]{4,}", _pedido_limpo(_texto(ultima))), GRANDE) or c_anx[:GRANDE]
                 if c_anx and ultima is not None:
                     ultima["content"] = _texto(ultima) + f"\n\nFICHEIRO ANEXADO ({n_anx}):\n```\n{c_anx[:90000]}\n```"
                     body["files"] = [f for f in (body.get("files") or []) if not str((f.get("file") or {}).get("meta", {}).get("name", f.get("name", ""))).lower().endswith(Path(n_anx).suffix)]
@@ -1376,7 +1790,7 @@ class Filter:
         try:
             msgs = body.get("messages") or []
             ultima = next((m for m in reversed(msgs) if m.get("role") == "user"), None)
-            if ultima and PEDIDO.search(_texto(ultima)):
+            if ultima and CRIAR.search(_pedido_limpo(_texto(ultima))):
                 msgs.insert(0, {"role": "system", "content": INSTRUCAO})
                 body["messages"] = msgs
                 # Sem ferramentas neste pedido: o modelo escreve o ficheiro e o filtro grava-o (mais fiavel e muito mais rapido,
@@ -1385,6 +1799,102 @@ class Filter:
         except Exception:
             pass
         return body
+
+    async def _gravar_bloco(self, info: dict, lang: str, codigo: str, completo: bool, emitter=None) -> str:
+        """Grava um bloco de codigo que o modelo escreveu na resposta e devolve o texto que aparece no lugar dele."""
+        chat, tok, modelo = info.get("chat") or "", _token(), info.get("modelo") or ""
+        ext = EXT.get(lang, "txt")
+        inteiro = bool(re.search(r"<html[\s>]|<!doctype html", codigo[:600], re.IGNORECASE))
+        if ext == "txt" and inteiro:
+            ext = "html"
+        try:
+            if not chat or not tok:
+                raise RuntimeError("sem conversa ou sem ligacao aos conectores")
+            if ext == "html" and inteiro:
+                if not completo or not _completo(codigo):
+                    if emitter:
+                        await emitter({"type": "status", "data": {"description": "A completar o ficheiro...", "done": False}})
+                    codigo = await self._continuar(modelo, codigo, ext, info.get("pedido") or "")
+                codigo = await self._rever(modelo, _so_documento(codigo), ext, emitter)
+            nome_atual, texto_atual = self._base(chat, [])
+            m = re.search(r"<title>\s*([^<]{2,60}?)\s*</title>", codigo, re.IGNORECASE)
+            if inteiro and nome_atual.endswith("." + ext) and len(codigo) >= len(texto_atual) * 0.6:
+                nome = nome_atual   # versao nova do ficheiro desta conversa (a anterior fica guardada em .anterior)
+            elif m:
+                nome = f"{_slug(m.group(1)) or 'ficheiro'}.{ext}"
+                if nome == nome_atual:   # bem mais pequeno do que o atual: nunca o substitui
+                    nome = f"{Path(nome).stem}-{time.strftime('%H%M%S')}.{ext}"
+            else:
+                info["n"] = info.get("n", 0) + 1
+                nome = f"codigo-{time.strftime('%H%M%S')}-{info['n']}.{ext}"
+            async with httpx.AsyncClient(timeout=120) as c:
+                r = await c.post(f"{CONECTORES}/estado/ficheiro-criar?chat={chat}", json={"nome": nome, "conteudo": codigo}, headers={"Authorization": f"Bearer {tok}"})
+            if r.status_code != 200:
+                raise RuntimeError(f"HTTP {r.status_code}: {r.text[:150]}")
+            _log(f"codigo da resposta gravado: {nome} ({codigo.count(chr(10)) + 1} linhas)")
+            await _mostrar_ficheiros(emitter, chat)
+            if emitter:
+                await emitter({"type": "status", "data": {"description": "Ficheiro gravado", "done": True}})
+            resto = "" if not (ext == "html" and inteiro) or _completo(codigo) else " Ficou incompleto: escreve 'continua' para o acabar."
+            return f"\n\U0001F4C4 **{nome}** gravado ({codigo.count(chr(10)) + 1} linhas).{resto}\n"
+        except Exception as e:
+            _log(f"ERRO ao gravar o codigo da resposta: {type(e).__name__}: {str(e)[:200]}")
+            return "\n\u26A0\uFE0F Nao consegui gravar o ficheiro no portatil (os Conectores estao ligados?). Pede outra vez: \"da-me o ficheiro completo\".\n"
+
+    async def stream(self, event: dict, __metadata__: dict | None = None, __event_emitter__=None, __request__=None) -> dict:
+        """Cada bocado da resposta, antes de chegar ao ecra (chat web e telemovel). O codigo nunca passa linha a linha: fica
+        retido, e gravado como ficheiro inteiro e no lugar dele aparece so o nome do ficheiro."""
+        try:
+            if not self.valves.guardar_codigo_longo or not isinstance(event, dict) or __request__ is None or "ia_local_media" in str(event.get("model") or ""):
+                return event
+            escolhas = event.get("choices") or []
+            if not escolhas:
+                return event
+            info = getattr(__request__.state, "ia_local", None)
+            if info is None:
+                return event   # pedidos internos (titulos, sugestoes) ou de imagem
+            if (__metadata__ or {}).get("chat_id"):
+                info["chat"] = str(__metadata__["chat_id"])
+            st = info.get("st")
+            if st is None:
+                st = info["st"] = {"txt": _SemCodigo(self.valves.linhas_minimas), "rac": _Raciocinio(), "pensa": False}
+            e = escolhas[0]
+            delta = e.get("delta")
+            if not isinstance(delta, dict):
+                return event
+            fim = bool(e.get("finish_reason"))
+            for k in ("reasoning_content", "reasoning"):
+                if isinstance(delta.get(k), str) and delta[k]:
+                    delta[k] = st["rac"].alimentar(delta[k])
+            saida = ""
+            pecas = re.split(r"(</?think>)", delta.get("content") or "") if isinstance(delta.get("content"), str) else [""]
+            for i, p in enumerate(pecas):
+                if p in ("<think>", "</think>"):
+                    if p == "</think>":
+                        saida += st["rac"].alimentar("", True) if not st["rac"].cheio else ""
+                    st["pensa"] = p == "<think>"
+                    st["rac"] = _Raciocinio() if st["pensa"] else st["rac"]
+                    saida += p
+                    continue
+                ultimo = fim and i == len(pecas) - 1
+                if st["pensa"]:
+                    saida += st["rac"].alimentar(p, ultimo)
+                    continue
+                for x in st["txt"].alimentar(p, ultimo):
+                    if x[0] == "texto":
+                        saida += x[1]
+                    elif x[0] == "linhas":
+                        if __event_emitter__:
+                            await __event_emitter__({"type": "status", "data": {"description": f"A escrever o ficheiro... {x[1]} linhas", "done": False}})
+                    else:
+                        saida += await self._gravar_bloco(info, x[1], x[2], x[3], __event_emitter__)
+            if saida or isinstance(delta.get("content"), str):
+                delta["content"] = saida
+            if fim:
+                info["st"] = None   # a seguir a uma ferramenta comeca outra resposta no mesmo pedido
+        except Exception as ex:
+            _log(f"ERRO no stream: {type(ex).__name__}: {str(ex)[:200]}")
+        return event
 
     def _guardar_codigo(self, body: dict) -> dict:
         """Rede de seguranca: se a IA mesmo assim despejou um ficheiro inteiro no chat, grava-o e troca-o por um aviso."""
@@ -1400,7 +1910,9 @@ class Filter:
             blocos = [b for b in BLOCO.finditer(texto) if b.group(2).count("\n") + 1 >= self.valves.linhas_minimas]
             chat = _chat_id(body)
             token = _token()
-            if not blocos and re.search(r"(j[aá] (foi )?criad|est[aá] criad|aba .?ficheiros)", texto, re.IGNORECASE):
+            d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat)
+            recente = d.is_dir() and any(f.is_file() and not f.name.startswith("_") and time.time() - f.stat().st_mtime < 1800 for f in d.iterdir())
+            if not blocos and not recente and re.search(r"(j[aá] (foi )?criad|est[aá] criad|aba .?ficheiros)", texto, re.IGNORECASE):
                 msgs[-1]["content"] = texto + "\n\n\u26A0\uFE0F Nao foi gravado nenhum ficheiro (a resposta nao trouxe o codigo). Pede outra vez: \"escreve o ficheiro completo\"."
                 body["messages"] = msgs
                 return body
