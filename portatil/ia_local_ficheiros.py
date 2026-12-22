@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.2
+version: 6.3
 """
 import asyncio
 import difflib
@@ -98,7 +98,12 @@ PEDE_FMT = re.compile(r"\b(em|no|num|numa|para|formato|ficheiro|documento|export
 
 def _sem_caminhos(txt: str) -> str:
     """Tira enderecos e caminhos (https://..., C:\\pasta\\a.py, /x/y.json): um ficheiro mencionado nao e um ficheiro pedido."""
-    return re.sub(r"https?://\S+|\S*[\\/]\S*", " ", txt or "")
+    # "Three.js", "Node.js"... sao bibliotecas, nao nomes de ficheiros
+    return re.sub(r"https?://\S+|\S*[\\/]\S*|\b(?:three|node|p5|phaser|pixi|babylon|matter|cannon|vue|react|next|chart|d3|tone|howler|anime|express)(?:\.min)?\.js\b", " ", txt or "", flags=re.IGNORECASE)
+
+
+# Coisas para abrir e usar no browser: "um jogo em JavaScript" e uma pagina que se abre com dois cliques, nao um .js solto
+PARA_ABRIR = re.compile(r"\b(jogos?|joguinho|game|puzzles?|p[aá]ginas?|site|website|app|aplica[cç]\w+|calculadora|quiz|dashboard|painel|rel[oó]gio|simulador|html5?|canvas)\b", re.IGNORECASE)
 PARADAS = {"quero", "criar", "cria", "faz", "fazer", "gera", "gerar", "para", "como", "esta", "este", "isso", "ficheiro", "excel", "folha", "calculo", "word",
            "documento", "preciso", "podes", "gostava", "sobre", "apresentação", "apresentacao", "powerpoint", "slides", "diapositivos",
            "acrescenta", "imagens", "pdf", "word", "excel", "converte", "passa", "uma", "umas", "pode", "tenha", "seja", "mais", "muito", "ficheiros", "planilha", "docx", "xlsx"}
@@ -208,6 +213,8 @@ def _formato(txt: str) -> str:
         return "html" if e == "htm" else ("yml" if e == "yaml" else e)
     for ext, rx in FORMATOS:
         if rx.search(txt or ""):
+            if ext in ("js", "json", "svg", "xml") and PARA_ABRIR.search(txt) and not PEDE_FMT.search(txt):
+                continue
             return ext
     return "html"
 
@@ -621,6 +628,37 @@ def _juntar_instrucao(m: dict, texto: str) -> None:
         m["content"] = list(m["content"]) + [{"type": "text", "text": t}]
     else:
         m["content"] = _texto(m) + t
+
+
+def _ram_livre_mb() -> int:
+    """RAM livre no Windows, em MB; 0 se nao se souber."""
+    try:
+        import ctypes
+
+        class M(ctypes.Structure):
+            _fields_ = [("n", ctypes.c_ulong), ("carga", ctypes.c_ulong)] + [(c, ctypes.c_ulonglong) for c in ("total", "livre", "a", "b", "c", "d", "e")]
+        m = M()
+        m.n = ctypes.sizeof(M)
+        return int(m.livre >> 20) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else 0
+    except Exception:
+        return 0
+
+
+async def _dar_ram() -> None:
+    """Pouca RAM: o ComfyUI (se nao estiver a desenhar) e o Ollama largam os modelos que guardam."""
+    try:
+        async with httpx.AsyncClient(timeout=8) as c:
+            q = (await c.get("http://127.0.0.1:8188/queue")).json()
+            if not q.get("queue_running") and not q.get("queue_pending"):
+                await c.post("http://127.0.0.1:8188/free", json={"unload_models": True, "free_memory": True})
+    except Exception:
+        pass
+    try:
+        async with httpx.AsyncClient(timeout=10) as c:
+            for m in (await c.get("http://127.0.0.1:11434/api/ps")).json().get("models") or []:
+                await c.post("http://127.0.0.1:11434/api/generate", json={"model": m.get("name") or m.get("model"), "keep_alive": 0})
+    except Exception:
+        pass
 
 
 def _orcamento(body: dict, ctx: int) -> int:
@@ -1949,12 +1987,19 @@ class Filter:
             ctx = await asyncio.to_thread(_ctx_llama)
             conta = _contador_llama()
             usado = await asyncio.to_thread(lambda: sum(conta(_texto(m)) for m in conv)) + 200
-            r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
-                             json={"model": _e_llama(modelo), "messages": conv, "max_tokens": max(2000, min(48000, ctx - usado - 500)), "stream": False,
-                                   "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none",
-                                   "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0})
-            if r.status_code != 200:
-                raise RuntimeError(f"llama.cpp {r.status_code}: {r.text[:200]}")
+            for tentativa in range(4):
+                r = await c.post("http://127.0.0.1:8081/v1/chat/completions",
+                                 json={"model": _e_llama(modelo), "messages": conv, "max_tokens": max(2000, min(48000, ctx - usado - 500)), "stream": False,
+                                       "chat_template_kwargs": {"enable_thinking": False}, "reasoning_effort": "none",
+                                       "temperature": 0.7, "top_p": 0.8, "top_k": 20, "min_p": 0.0})
+                if r.status_code == 200:
+                    break
+                if tentativa == 3 or not re.search(r"RAM (low|critical)", r.text):
+                    raise RuntimeError(f"llama.cpp {r.status_code}: {r.text[:200]}")
+                # Falta de RAM passageira (outro programa a abrir): liberta, espera e repete, em vez de falhar o pedido
+                _log(f"pouca RAM, tentativa {tentativa + 1}: {r.text[:160]}")
+                await _dar_ram()
+                await asyncio.sleep(6 * (tentativa + 1))
             j = r.json()["choices"][0]
             return j["message"].get("content") or "", j.get("finish_reason")
         r = await c.post("http://127.0.0.1:11434/api/chat",
@@ -2051,6 +2096,8 @@ class Filter:
             if encolheu and __event_emitter__:
                 await __event_emitter__({"type": "status", "data": {"description": "Conversa longa: as mensagens antigas seguem encurtadas, com todos os pedidos e os trechos ligados a esta pergunta", "done": True}})
             await self._liberar_ollama()
+            if 0 < await asyncio.to_thread(_ram_livre_mb) < 1600:
+                await _dar_ram()
         else:
             # Raciocinio leve: o Qwen4 do Ollama aceita "low" (metade do tempo de "high"); os outros ficam sem raciocinio
             body.setdefault("think", "low" if "qwen4" in str(body.get("model") or "").lower() else False)

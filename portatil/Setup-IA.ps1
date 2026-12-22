@@ -769,6 +769,10 @@ function Obter-Gsq {
 # a app e o Automatico nao mudam. Se nao arrancar, o instalador volta ao llama.cpp.
 $script:BasaltCfg = $null
 function Obter-Basalt {
+  # Fecha o motor antes de mexer nele e impede que alguem o ligue a meio; o instalador volta a liga-lo no fim, ja com a configuracao nova
+  Set-Content -LiteralPath (Join-Path $HOME 'IA-Local-motor-em-atualizacao.txt') -Value (Get-Date -Format o) -ErrorAction SilentlyContinue
+  Get-Process -Name 'basalt' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+  Start-Sleep -Seconds 2
   $pasta = Join-Path $HOME 'IA-Local-basalt'
   $mod = Join-Path $pasta 'modelos'
   New-Item -ItemType Directory -Force -Path $pasta, $mod | Out-Null
@@ -908,10 +912,14 @@ function Obter-Basalt {
     }
   }
   # Configuracao simples (sem cache no disco nem previsao escolhida): usada se o motor recusar a completa
+  # RAM: por omissao o motor enche-a ate ~2,6 GB livres e recusa pedidos abaixo de 2 GB; bastava outro programa abrir para o chat
+  # dar erro ("RAM low"). Agora so recusa abaixo de 1 GB, e (na configuracao completa) deixa ~1,5 GB a mais livres
+  $j.models[0]['ram-reserve-mib'] = 1024
   $cfgS = Join-Path $pasta 'basalt_config_simples.json'
   [IO.File]::WriteAllText($cfgS, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
   # Conversas guardadas no SSD: o motor so atende um pedido de cada vez e, com pouca RAM livre, deitava fora a leitura da conversa
   # sempre que aparecia outro pedido (em 57 de 78 pedidos grandes releu tudo). Assim volta a le-la do disco. Maximo 8 GB.
+  if ($ramDet -lt 40) { $j.models[0]['resident-budget-gib'] = 13 }
   $j.models[0]['conversation-cache-disk-mib'] = 8192
   $j.models[0]['conversation-cache-disk-min-tokens'] = 2048
   $j.models[0]['conversation-cache-min-free-mib'] = 2048
@@ -926,7 +934,7 @@ function Obter-Basalt {
   $script:BasaltCfg = @{ exe = $exe.FullName; raiz = $raiz; config = $cfgB; simples = $cfgS; config32k = $null; versao = $versaoB; fichPrev = $fichPrev; medirPrev = $medirPrev }
   # Configuracao de reserva (contexto 32k e rascunho MTP, a recomendada para 8 GB), usada se a de 64k nao arrancar
   $cfgB2 = Join-Path $pasta 'basalt_config_32k.json'
-  $j.models[0]['max-context'] = 32768; $j.models[0]['drafter'] = 'mtp'
+  $j.models[0]['max-context'] = 32768; $j.models[0]['drafter'] = 'mtp'; $j.models[0].Remove('resident-budget-gib')
   [IO.File]::WriteAllText($cfgB2, ($j | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding $false))
   $script:BasaltCfg.config32k = $cfgB2
   Ok "Motor Basalt pronto (Qwen4 NVFP4, porta 8081)"
@@ -938,7 +946,10 @@ function Medir-Escrita {
   $tok = 0; $seg = 0.0
   foreach ($p in 'Explica em tres paragrafos como funciona a energia solar numa casa em Portugal.', 'Escreve uma pagina HTML com um relogio digital, um botao de alarme e o JavaScript necessario.', 'Resume em pontos as diferencas entre um carro eletrico e um carro a gasoleo, com precos, autonomia e manutencao.') {
     $c = @{ model = 'qwen4-q4'; messages = @(@{ role = 'user'; content = $p }); max_tokens = 350; temperature = 0; stream = $false; reasoning_effort = 'none' } | ConvertTo-Json -Depth 5
-    $r = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $c -TimeoutSec 180
+    $r = $null
+    for ($t = 0; $t -lt 3 -and -not $r; $t++) {
+      try { $r = Invoke-RestMethod 'http://127.0.0.1:8081/v1/chat/completions' -Method Post -ContentType 'application/json' -Body $c -TimeoutSec 180 } catch { if ($t -eq 2) { throw }; Start-Sleep -Seconds 12 }
+    }
     $n = [int]$r.usage.completion_tokens
     if ($n -lt 50 -or -not $r.timings -or -not $r.timings.predicted_ms) { return 0 }
     $tok += $n; $seg += [double]$r.timings.predicted_ms / 1000
@@ -1785,6 +1796,7 @@ if ($script:LlamaCfg) {
 }
 if ($UsarBasalt) {
   try { Obter-Basalt | Out-Null } catch { Aviso "Basalt: $($_.Exception.Message). Fica o llama.cpp." }
+  finally { Remove-Item -LiteralPath (Join-Path $HOME 'IA-Local-motor-em-atualizacao.txt') -Force -ErrorAction SilentlyContinue }
 }
 if ($script:BasaltCfg) {
   # O lancador do llama.cpp fica guardado como reserva; o principal passa a arrancar o Basalt
@@ -1812,6 +1824,13 @@ function Parar-Pedido {
   if (Test-Path $fp) { try { if ([double]((Get-Content $fp -Raw).Trim()) -gt (Agora)) { return $true } } catch { } }
   $fd = Join-Path $HOME 'IA-Local-desligado.txt'
   if ((Test-Path $fd) -and (@(Get-Content $fd) -contains 'qwen4-llamacpp')) { return $true }
+  return $false
+}
+function Instalador-ACorrer {
+  # O instalador fecha o motor para o atualizar e liga-o no fim (a variavel vem do proprio instalador quando e ele a ligar)
+  if (Test-Path (Join-Path $HOME 'IA-Local-motor-em-atualizacao.txt')) {
+    try { return ((Get-Date) - (Get-Item (Join-Path $HOME 'IA-Local-motor-em-atualizacao.txt')).LastWriteTime).TotalMinutes -lt 60 } catch { }
+  }
   return $false
 }
 function VRAM-Livre {
@@ -1859,11 +1878,19 @@ foreach ($c in $configs) {
   Libertar-Placa
   Libertar-RAM
   Write-Output "[IA Local] a arrancar o Basalt ($c)"
-  $p = Start-Process -FilePath $exe -ArgumentList 'serve', '--config', "`"$c`"" -WorkingDirectory $raiz -NoNewWindow -Wait -PassThru
-  if ($p.ExitCode -eq 0) { exit 0 }
-  Write-Output "[IA Local] o Basalt parou (codigo $($p.ExitCode))"
-  if (Parar-Pedido) { exit 0 }
-  Start-Sleep -Seconds 3
+  # So passa para uma configuracao mais pequena (menos contexto) se o motor recusar esta. Outra falha (motor a ser atualizado,
+  # processo fechado) repete a mesma: antes bastava uma para ficar horas com 32k de contexto em vez de 128k
+  for ($t = 1; $t -le 3; $t++) {
+    if (Instalador-ACorrer) { exit 0 }
+    $ini = Get-Date
+    $p = Start-Process -FilePath $exe -ArgumentList 'serve', '--config', "`"$c`"" -WorkingDirectory $raiz -NoNewWindow -Wait -PassThru
+    if ($p.ExitCode -eq 0) { exit 0 }
+    Write-Output "[IA Local] o Basalt parou (codigo $($p.ExitCode))"
+    if (Parar-Pedido) { exit 0 }
+    if ($p.ExitCode -eq 78) { break }
+    if (((Get-Date) - $ini).TotalMinutes -gt 3) { $t = 0 }   # esteve a trabalhar: nao e um problema da configuracao
+    Start-Sleep -Seconds 8
+  }
 }
 if ($reserva -and (Test-Path $reserva)) {
   Write-Output '[IA Local] o Basalt nao carregou: a usar o llama.cpp (reserva) ate o Qwen4 voltar a arrancar'
@@ -2585,6 +2612,8 @@ if (-not $owOk) {
           Start-Sleep 5
           $prontoL = Pronto-8081
           $vivo = [bool](Get-Process -Name $motorNome -ErrorAction SilentlyContinue)
+          # O lancador do Basalt repete sozinho e muda de configuracao se for preciso: enquanto estiver aberto nao se mexe
+          if (-not $vivo -and $script:BasaltCfg) { $vivo = [bool](Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" -ErrorAction SilentlyContinue | Where-Object { $_.CommandLine -like '*Iniciar-Basalt.ps1*' }) }
           if ($prontoL -or $vivo -or $i -lt 6) { continue }
           # O servidor fechou-se: Basalt 64k -> Basalt 32k -> llama.cpp; llama.cpp otimizado -> llama.cpp seguro
           if ($script:BasaltCfg -and $script:BasaltLauncher32k) {
