@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 2.1
+version: 2.2
 """
 import base64
 import json
@@ -551,19 +551,31 @@ def _traduzir_edicao(pedido: str) -> str:
 
 
 def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
+    # Juntar 2-3 fotos (estilos/pessoas diferentes) e uma tarefa bem mais dificil do que uma edicao simples de 1 foto
+    # (apagar texto, mudar uma cor): a Lightning (4 passos, cfg 1.0) foi destilada so para o caso simples e, com a placa
+    # de 8 GB quase toda ocupada pelo codificador de texto (~7 GB de 7.9 GB ficam sempre fora da placa, medido no
+    # registo), a juncao de varias fotos nessas 4 passadas nao chega a convergir: sai um mosaico de blocos de cor em vez
+    # de uma imagem. Com varias fotos, salta-se a Lightning e usa-se mais passos/cfg (mais lento, mas converge).
+    varias = len(nomes) >= 2
     wf = {
         "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": cfg["unet"]}},
-        "2": {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": cfg["lora"], "strength_model": 1.0}},
-        "3": {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": ["2", 0], "shift": 3.0}},
-        "4": {"class_type": "CFGNorm", "inputs": {"model": ["3", 0], "strength": 1.0}},
         "5": {"class_type": "CLIPLoader", "inputs": {"clip_name": cfg["clip"], "type": "qwen_image", "device": "default"}},
         "6": {"class_type": "VAELoader", "inputs": {"vae_name": cfg["vae"]}},
     }
+    modelo_base = "1"
+    if not varias:
+        wf["2"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": cfg["lora"], "strength_model": 1.0}}
+        modelo_base = "2"
+    wf["3"] = {"class_type": "ModelSamplingAuraFlow", "inputs": {"model": [modelo_base, 0], "shift": 3.0}}
+    wf["4"] = {"class_type": "CFGNorm", "inputs": {"model": ["3", 0], "strength": 1.0}}
     pos = {"clip": ["5", 0], "prompt": pedido, "vae": ["6", 0]}
     neg = {"clip": ["5", 0], "prompt": "", "vae": ["6", 0]}
     for i, n in enumerate(nomes[:3], start=1):
         wf[f"1{i}"] = {"class_type": "LoadImage", "inputs": {"image": n}}
-        wf[f"2{i}"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": [f"1{i}", 0], "upscale_method": "lanczos", "megapixels": 1.0, "resolution_steps": 1}}
+        # com varias fotos, as de referencia (2a, 3a) ficam mais pequenas: menos trabalho para o codificador de texto,
+        # que ja esta sob pressao de memoria; a 1a (a base) mantem a resolucao
+        mpx = 1.0 if (i == 1 or not varias) else 0.6
+        wf[f"2{i}"] = {"class_type": "ImageScaleToTotalPixels", "inputs": {"image": [f"1{i}", 0], "upscale_method": "lanczos", "megapixels": mpx, "resolution_steps": 1}}
         pos[f"image{i}"] = [f"2{i}", 0]
         neg[f"image{i}"] = [f"2{i}", 0]
     wf["7"] = {"class_type": "TextEncodeQwenImageEditPlus", "inputs": pos}
@@ -574,7 +586,7 @@ def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list) -> dict:
         wf["9"] = {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}}
     wf["10"] = {"class_type": "KSampler", "inputs": {
         "model": ["4", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["9", 0],
-        "seed": secrets.randbelow(2**31 - 1) + 1, "steps": 4, "cfg": 1.0,
+        "seed": secrets.randbelow(2**31 - 1) + 1, "steps": 12 if varias else 4, "cfg": 2.5 if varias else 1.0,
         "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}}
     wf["30"] = {"class_type": "VAEDecode", "inputs": {"samples": ["10", 0], "vae": ["6", 0]}}
     wf["31"] = {"class_type": "SaveImage", "inputs": {"images": ["30", 0], "filename_prefix": "IA-Local-Edit"}}
@@ -730,6 +742,8 @@ class Pipe:
         try:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
+            if len(imagens) >= 2:
+                _libertar_comfy()   # juntar varias fotos poe mais pressao na placa: liberta tudo o resto primeiro
             nomes = [_carregar_comfy(b) for b in imagens]
             wf = _fluxo_qwen_edit(cfg, pedido_en, nomes)
             saida = None
