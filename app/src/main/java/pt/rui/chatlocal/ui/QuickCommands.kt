@@ -25,8 +25,20 @@ object QuickCommands {
     private fun tool(name: String, label: String, vararg kv: Pair<String, Any>) =
         QuickAction.Tool(name, JSONObject().apply { kv.forEach { (k, v) -> put(k, v) } }, label)
 
+    /** "quero que obtenhas o apk mais recente do projeto raspadinha": nome do projeto, ou null se nao for um pedido desses. */
+    fun apkProject(n: String): String? {
+        if (n.length > 160 || !Regex("\\bapk\\b").containsMatchIn(n)) return null
+        if (Regex("\\b(cri\\w*|compil\\w*|ger[ae]\\w*|corrig\\w*|erros?|porque|como|alter\\w*|mud\\w*|analis\\w*|assin\\w*|nao)\\b").containsMatchIn(n)) return null
+        if (!Regex("\\b(obt\\w*|descarreg\\w*|sac\\w*|tra(z|gas|zer)|da me|manda\\w*|envi\\w*|coloc\\w*|poe|busc\\w*|arranj\\w*|quero|preciso|instal\\w*|recente|ultim[oa])\\b").containsMatchIn(n)) return null
+        val m = Regex("\\b(?:projeto|app|aplicacao|repositorio|repo|jogo)(?: d[aoe])? ([a-z0-9 ]+)").find(n)
+            ?: Regex("\\bapk(?: mais recente| recente| atual| final)? d[aoe] ([a-z0-9 ]+)").find(n) ?: return null
+        val stop = setOf("e", "mais", "para", "no", "na", "que", "aqui", "por", "com", "mo", "ma", "me", "do", "da", "de", "github", "agora", "se", "ja", "recente", "ultima", "apk", "coloca", "envia", "manda")
+        return m.groupValues[1].trim().split(' ').takeWhile { it !in stop }.take(4).joinToString(" ").ifBlank { null }
+    }
+
     fun match(text: String): QuickAction? {
         val n = normalize(text)
+        apkProject(n)?.let { return tool("github_apk", "Ir buscar o APK de $it", "projeto" to it) }
         if (n.isEmpty() || n.length > 80) return null
         fun r(p: String) = Regex("^$p$").matchEntire(n)
         r("(tranca|trancar|fecha|fechar) $CARRO")?.let { return tool("tesla_trancas", "Trancar o carro", "trancar" to true) }
@@ -114,7 +126,7 @@ object QuickCommands {
 
     /** Transforma o resultado (muitas vezes JSON) em frases simples. */
     fun format(tool: String, raw: String): String {
-        val t = raw.trim()
+        val t = raw.replace(FILE_MARK, "").trim()
         val o = runCatching { JSONObject(t) }.getOrNull() ?: return t
         return when (tool) {
             "tesla_estado" -> {

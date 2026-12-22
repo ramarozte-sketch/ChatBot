@@ -65,7 +65,7 @@ fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
     }
     LaunchedEffect(open) {
         text = null
-        open?.let { (f, n) -> vm.laptopFileText(f, n).onSuccess { text = it }.onFailure { text = "Não consegui abrir: ${it.message}" } }
+        open?.takeIf { !isBinary(it.second) }?.let { (f, n) -> vm.laptopFileText(f, n).onSuccess { text = it }.onFailure { text = "Não consegui abrir: ${it.message}" } }
     }
 
     viewing?.let { p -> PictureViewer(p) { viewing = null } }
@@ -76,7 +76,8 @@ fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
             val o = open
             if (o != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                    if (isBinary(o.second)) LaptopFileCard(vm, o.first, o.second)
+                    else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
                         FilledTonalButton(onClick = {
                             scope.launch { vm.laptopFileUrl(o.first, o.second, false)?.let { ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(it))) } }
                         }) { Text("Abrir no navegador") }
@@ -85,7 +86,7 @@ fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
                         }) { Text("Descarregar") }
                         OutlinedButton(onClick = { text?.let { clip.setText(AnnotatedString(it)) } }) { Text("Copiar") }
                     }
-                    Box(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
+                    if (!isBinary(o.second)) Box(Modifier.heightIn(max = 380.dp).verticalScroll(rememberScrollState())) {
                         SelectionContainer {
                             Text(text ?: "A abrir…", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                         }

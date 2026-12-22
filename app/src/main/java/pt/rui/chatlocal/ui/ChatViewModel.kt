@@ -1314,6 +1314,14 @@ class ChatViewModel(private val app: Application) {
         laptop.fileText(base, key, folder, name)
     }
 
+    /** Traz um ficheiro do portatil para a app (pasta temporaria partilhavel). */
+    suspend fun fetchLaptopFile(folder: String, name: String, progress: (Int) -> Unit): Result<File> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        val f = File(File(app.cacheDir, "partilha").apply { mkdirs() }, name.replace(Regex("[^A-Za-z0-9._-]"), "_"))
+        laptop.download(base, key, folder, name, f, progress)
+        f
+    }
+
     /** Endereco da pagina do Monitor (recursos do portatil e velocidade dos modelos). */
     suspend fun laptopMonitorUrl(): String? {
         val (base, key) = laptopTarget() ?: return null
@@ -1808,6 +1816,7 @@ class ChatViewModel(private val app: Application) {
             } finally {
                 val finalText = synchronized(text) { text.toString() }
                     .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
+                    .replace(FILE_MARK, "")
                     .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
                 val finalThink = synchronized(text) { think.toString() }
                 val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L

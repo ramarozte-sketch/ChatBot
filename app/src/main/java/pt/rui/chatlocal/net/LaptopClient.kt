@@ -80,6 +80,32 @@ class LaptopClient {
         }
     }
 
+    /** Descarrega um ficheiro do portatil para [dest], a dizer a percentagem. */
+    suspend fun download(base: String, key: String, folder: String, name: String, dest: java.io.File, progress: (Int) -> Unit) = withContext(Dispatchers.IO) {
+        val u = "$base/estado/ficheiro".toHttpUrl().newBuilder().addQueryParameter("c", folder).addQueryParameter("n", name).build()
+        val req = Request.Builder().url(u).header("Authorization", "Bearer $key").get().build()
+        http.newBuilder().readTimeout(120, TimeUnit.SECONDS).callTimeout(0, TimeUnit.SECONDS).build().newCall(req).execute().use { r ->
+            if (r.code == 404) throw IOException("O ficheiro já não está no portátil")
+            if (!r.isSuccessful) throw IOException("O portátil respondeu ${r.code}")
+            val body = r.body ?: throw IOException("Resposta vazia")
+            val total = body.contentLength()
+            var done = 0L
+            var last = -1
+            val part = java.io.File(dest.path + ".parte")
+            body.byteStream().use { i -> part.outputStream().use { o ->
+                val buf = ByteArray(1 shl 16)
+                while (true) {
+                    val n = i.read(buf); if (n < 0) break
+                    o.write(buf, 0, n); done += n
+                    val p = if (total > 0) (done * 100 / total).toInt() else 0
+                    if (p != last) { last = p; progress(p) }
+                }
+            } }
+            if (total > 0 && done != total) { part.delete(); throw IOException("O download ficou a meio; tenta outra vez") }
+            dest.delete(); part.renameTo(dest)
+        }
+    }
+
     suspend fun logs(base: String, key: String, name: String, lines: Int = 300): JSONObject = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/estado/registos?f=$name&n=$lines").header("Authorization", "Bearer $key").get().build()
         http.newCall(req).execute().use { r ->

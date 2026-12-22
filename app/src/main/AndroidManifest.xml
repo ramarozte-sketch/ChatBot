@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Instalar o APK de um projeto trazido do GitHub (o Android pede sempre confirmacao) -->
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <!-- Modo de voz continuo -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Respostas em segundo plano -->

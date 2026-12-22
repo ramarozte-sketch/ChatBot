@@ -477,6 +477,8 @@ def soundbar_controlo(
 # GitHub
 # ======================================================================
 GH = "https://api.github.com"
+import mimetypes as _mt
+_mt.add_type("application/vnd.android.package-archive", ".apk")   # sem isto o telemovel recebia o APK como texto
 
 
 def _gh(method: str, path: str, **kw: Any) -> httpx.Response:
@@ -545,6 +547,145 @@ def github_ultimo_erro(repositorio: str) -> str:
             keep.update(range(max(0, i - 3), min(len(log), i + 6)))
     keep.update(range(max(0, len(log) - 30), len(log)))
     return "\n".join(log[i] for i in sorted(keep))[-20000:]
+
+
+def _simples(t: str) -> str:
+    import unicodedata
+    return re.sub(r"[^a-z0-9]+", "", unicodedata.normalize("NFKD", str(t or "")).encode("ascii", "ignore").decode().lower())
+
+
+def _achar_repo(projeto: str) -> dict:
+    """Repositorio do Rui pelo nome (completo, parcial ou com pequenas diferencas)."""
+    import difflib
+    alvo = str(projeto or "").strip().strip("/")
+    if re.fullmatch(r"[\w.-]+/[\w.-]+", alvo):
+        try:
+            return _gh("GET", f"/repos/{alvo}").json()
+        except RuntimeError:
+            alvo = alvo.split("/")[-1]
+    repos = _gh("GET", "/user/repos", params={"per_page": 100, "sort": "pushed"}).json()
+    a = _simples(alvo)
+    if not a:
+        raise RuntimeError("Diz de que projeto queres o APK. Repositorios: " + ", ".join(r["name"] for r in repos[:20]))
+    for igual in (lambda n: n == a, lambda n: n.startswith(a) or a.startswith(n) and len(n) > 3, lambda n: len(a) > 3 and a in n):
+        r = next((r for r in repos if igual(_simples(r["name"]))), None)   # a lista vem do mais recente para o mais antigo
+        if r:
+            return r
+    perto = difflib.get_close_matches(a, [_simples(r["name"]) for r in repos], 3, 0.7)
+    if perto:
+        return next(r for r in repos if _simples(r["name"]) == perto[0])
+    raise RuntimeError(f"Nao encontrei nenhum repositorio parecido com '{projeto}'. Os mais recentes: " + ", ".join(r["name"] for r in repos[:15]))
+
+
+_APK_MAX = 300_000_000
+
+
+def _baixar_gh(caminho: str, destino: Path, aceitar: str) -> None:
+    h = {"Authorization": f"Bearer {need('github_token', 'o token do GitHub')}", "Accept": aceitar, "X-GitHub-Api-Version": "2022-11-28"}
+    with httpx.stream("GET", GH + caminho, headers=h, timeout=httpx.Timeout(120, connect=20), follow_redirects=True) as r:
+        if r.status_code >= 400:
+            r.read()
+            raise RuntimeError(f"GitHub {r.status_code} ao descarregar" + (" (o token precisa da permissao 'Actions: Read')" if r.status_code in (401, 403) and "artifacts" in caminho else ""))
+        tam = 0
+        with open(destino, "wb") as f:
+            for b in r.iter_bytes(1 << 18):
+                tam += len(b)
+                if tam > _APK_MAX:
+                    raise RuntimeError("Ficheiro demasiado grande (mais de 300 MB)")
+                f.write(b)
+
+
+def _melhor_apk(nomes: list) -> str:
+    """Entre varios APK: o de producao e para todos os telemoveis, antes dos de teste ou de um so processador."""
+    def pts(n):
+        x = n.lower()
+        return (("debug" in x or "unsigned" in x or "androidtest" in x) * 4 + ("x86" in x) * 3 + ("armeabi" in x) * 2 + ("arm64" in x) - ("universal" in x) - ("release" in x), len(x))
+    return min(nomes, key=pts)
+
+
+@mcp.tool(title="GitHub: obter APK", annotations=READ)
+async def github_apk(projeto: str) -> str:
+    """Vai buscar o APK mais recente de um projeto Android do Rui (releases ou compilacoes do GitHub Actions) e entrega-o nesta conversa,
+    pronto a instalar. Usa SEMPRE esta ferramenta quando pedirem o APK, a app compilada ou o instalador Android de um projeto.
+    projeto = nome do projeto ou do repositorio (ex.: 'raspadinha')."""
+    return await asyncio.to_thread(_obter_apk, projeto)   # o download demora: nao pode parar os outros conectores
+
+
+def _obter_apk(projeto: str) -> str:
+    import tempfile
+    import zipfile
+    repo = _achar_repo(projeto)
+    nome, ramo = repo["full_name"], repo.get("default_branch") or "main"
+    pasta, titulo, origem = _contexto_conversa()
+    d = FICHEIROS_DIR / pasta
+    d.mkdir(parents=True, exist_ok=True)
+    cands, erros = [], []   # (data, tipo, versao, dados)
+    try:
+        for r in _gh("GET", f"/repos/{nome}/releases", params={"per_page": 15}).json():
+            apks = {a["name"]: a for a in r.get("assets") or [] if a["name"].lower().endswith(".apk")}
+            if apks and not r.get("draft"):
+                a = apks[_melhor_apk(list(apks))]
+                cands.append((a.get("updated_at") or r.get("published_at") or "", "release", r.get("tag_name") or r.get("name") or "", a))
+                break
+    except RuntimeError as e:
+        erros.append(str(e))
+    try:
+        arts = [a for a in _gh("GET", f"/repos/{nome}/actions/artifacts", params={"per_page": 50}).json().get("artifacts") or [] if not a.get("expired")]
+        do_ramo = [a for a in arts if (a.get("workflow_run") or {}).get("head_branch") == ramo] or arts
+        # primeiro os que dizem "apk" ou "release" no nome; os relatorios de testes ficam para o fim
+        do_ramo.sort(key=lambda a: a["created_at"], reverse=True)
+        do_ramo.sort(key=lambda a: not re.search(r"apk|release|app", a["name"], re.I))
+        cands += [(a["created_at"], "compilacao", f"compilacao de {a['created_at'][:10]}", a) for a in do_ramo[:3]]
+    except RuntimeError as e:
+        erros.append(str(e))
+    # A release e publicada segundos depois do artefacto da mesma compilacao: so conta como mais recente o que passar de 10 minutos
+    from datetime import datetime
+    def quando(c):
+        try:
+            return datetime.fromisoformat(c[0].replace("Z", "+00:00")).timestamp() + (600 if c[1] == "release" else 0)
+        except ValueError:
+            return 0.0
+    cands.sort(key=quando, reverse=True)
+    for data, tipo, versao, a in cands:
+        tmp = Path(tempfile.mkstemp(suffix=".tmp", dir=str(PASTA))[1])
+        try:
+            if tipo == "release":
+                _baixar_gh(f"/repos/{nome}/releases/assets/{a['id']}", tmp, "application/octet-stream")
+            else:
+                _baixar_gh(f"/repos/{nome}/actions/artifacts/{a['id']}/zip", tmp, "application/vnd.github+json")
+                with zipfile.ZipFile(tmp) as z:
+                    apks = [i.filename for i in z.infolist() if i.filename.lower().endswith(".apk") and 0 < i.file_size <= _APK_MAX]
+                    if not apks:
+                        continue
+                    tmp2 = tmp.with_suffix(".apk")
+                    with z.open(_melhor_apk(apks)) as e, open(tmp2, "wb") as s:
+                        while b := e.read(1 << 20):
+                            s.write(b)
+                tmp.unlink()
+                tmp = tmp2
+            if not zipfile.is_zipfile(tmp) or "AndroidManifest.xml" not in zipfile.ZipFile(tmp).namelist():
+                erros.append(f"{a['name']} nao e um APK valido")
+                continue
+            fim = d / (_slug(f"{repo['name']}-{versao if tipo == 'release' else data[:10]}", 80) + ".apk")
+            tmp.replace(fim)
+            if not (d / "_conversa.json").exists():
+                (d / "_conversa.json").write_text(json.dumps({"titulo": titulo, "origem": origem}, ensure_ascii=False), encoding="utf-8")
+            res = f"Aqui esta o APK mais recente de {repo['name']}: {fim.name} ({fim.stat().st_size / 1048576:.1f} MB, {versao}, publicado a {data[8:10]}/{data[5:7]}/{data[:4]})."
+            if origem == "web":
+                from urllib.parse import quote
+                res += f" Descarregar: http://localhost:{cfg().get('porta') or 8765}/f/{pasta}/{quote(fim.name)}?dl=1"
+            return res + ("" if origem == "web" else f" [ficheiro:{pasta}/{fim.name}]")   # a app troca a marca por um botao
+        except (RuntimeError, OSError, zipfile.BadZipFile, httpx.HTTPError) as e:
+            erros.append(f"{type(e).__name__}: {str(e)[:150]}")
+        finally:
+            tmp.unlink(missing_ok=True)
+    try:
+        runs = _gh("GET", f"/repos/{nome}/actions/runs", params={"per_page": 1}).json().get("workflow_runs", [])
+        estado = (f" A ultima compilacao ({runs[0]['created_at'][:10]}) ficou: {runs[0].get('conclusion') or runs[0]['status']}." if runs
+                  else " Este repositorio nunca foi compilado no GitHub Actions (nao tem compilacao automatica).")
+    except RuntimeError:
+        estado = ""
+    return f"O projeto {nome} nao tem nenhum APK publicado (nem em Releases, nem nas compilacoes recentes).{estado}" + (" Detalhe: " + "; ".join(erros[:3]) if erros else "")
 
 
 @mcp.tool(title="GitHub: escrever ficheiro", annotations=ACT)
@@ -1063,7 +1204,7 @@ def ficheiros_criar(nome: str, conteudo: str) -> str:
     """Cria um ficheiro COMPLETO no portatil (ex.: nome='snake.html', conteudo=o codigo inteiro). Para Excel (.xlsx) usa conteudo em JSON {"folhas":[{"nome":"Folha1","linhas":[["A","B"],[1,"=A2*2"]]}]}; para Word (.docx) ou PDF (.pdf) usa texto com # titulos e - listas; para PowerPoint (.pptx) usa '# Titulo' por diapositivo e '- ' para os pontos; para CSV usa texto CSV. Usa SEMPRE a extensao do formato que o utilizador pediu. Fica na aba "Ficheiros" desta conversa, na app e no painel do portatil. Usa isto sempre que o utilizador pedir um ficheiro, jogo, pagina, script ou documento final; escreve o conteudo todo, sem abreviar."""
     pasta, titulo, origem = _contexto_conversa()
     n, tam, f = _gravar_ficheiro(nome, conteudo, pasta, titulo, origem)
-    return f"Ficheiro criado: {n} ({tam} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}."
+    return f"Ficheiro criado: {n} ({tam} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}." + ("" if origem == "web" else f" [ficheiro:{pasta}/{n}]")
 
 
 @mcp.tool(title="Ficheiros: listar", annotations=READ)
@@ -2710,6 +2851,7 @@ class ChaveDeAcesso:
                    (b"content-security-policy", b"sandbox allow-scripts allow-pointer-lock allow-modals")]
             if (query.get("dl") or [""])[0] == "1":
                 cab.append((b"content-disposition", f'attachment; filename="{f.name}"'.encode()))
+            cab.append((b"content-length", str(f.stat().st_size).encode()))
             await send({"type": "http.response.start", "status": 200, "headers": cab})
             await send({"type": "http.response.body", "body": f.read_bytes()})
             return
@@ -2784,6 +2926,7 @@ class ChaveDeAcesso:
                    (b"content-security-policy", b"sandbox allow-scripts allow-pointer-lock allow-modals")] + CORS
             if (query.get("dl") or [""])[0] == "1":
                 cab.append((b"content-disposition", f'attachment; filename="{f.name}"'.encode()))
+            cab.append((b"content-length", str(f.stat().st_size).encode()))
             await send({"type": "http.response.start", "status": 200, "headers": cab})
             await send({"type": "http.response.body", "body": f.read_bytes()})
             return
