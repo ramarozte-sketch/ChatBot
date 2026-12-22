@@ -1163,7 +1163,8 @@ private fun statsText(m: Alt): String {
         val secs = m.durationMs / 1000.0
         val tps = m.tokens / secs.coerceAtLeast(0.1)
         val pt = Locale.forLanguageTag("pt-PT")
-        parts += (if (m.tokensEstimated) "~" else "") + String.format(pt, "%.1f tok/s", tps)
+        // Imagens e videos: os "tokens" eram o tamanho do ficheiro
+        if (!m.model.startsWith("ia_local_media.")) parts += (if (m.tokensEstimated) "~" else "") + String.format(pt, "%.1f tok/s", tps)
         parts += String.format(pt, "%.1f s", secs)
     }
     return parts.joinToString(" · ")

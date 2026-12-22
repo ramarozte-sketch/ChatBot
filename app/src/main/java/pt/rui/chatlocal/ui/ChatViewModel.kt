@@ -1808,6 +1808,7 @@ class ChatViewModel(private val app: Application) {
             } finally {
                 val finalText = synchronized(text) { text.toString() }
                     .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
+                    .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
                 val finalThink = synchronized(text) { think.toString() }
                 val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L
                 val tokens = if (usage > 0) usage else (finalText.length + finalThink.length) / 4
@@ -2331,6 +2332,13 @@ class ChatViewModel(private val app: Application) {
         }
         return JSONArray().put(JSONObject().put("role", "user").put("content", parts))
     }
+
+    /** Com a imagem pronta, tira as linhas de andamento ("A processar... 42s", instrucao em ingles, pausa do Qwen4). */
+    private fun limparProgresso(t: String): String = t.lines().filterNot { l ->
+        val x = l.trim()
+        !x.startsWith("![") && (x.startsWith("A editar ") || x.startsWith("A processar") || x.startsWith("A gerar ") || x.startsWith("A preparar ") ||
+            x.startsWith("Sem imagem anexada") || x.startsWith("*Instrucao usada") || x.startsWith("*Desenho:") || x.startsWith("*Pedido usado") || x.startsWith("*(O Qwen4"))
+    }.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
 
     private val CRIAR_NOVA = Regex("(?i)\\b(cria|criar|gera|gerar|desenha|desenhar|nova imagem|outra imagem|imagem nova|faz(er)? (um|uma|outra?)|make a|create|draw)\\b")
 

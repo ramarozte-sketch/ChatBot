@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 2.5
+version: 2.6
 """
 import base64
 import json
@@ -132,10 +132,28 @@ def _textos_da_imagem(pedido: str) -> list:
         return _titulo_simples(pedido)   # sem resposta do modelo o cartaz tem na mesma o texto em portugues
 
 
-def _fonte(tam: int):
+_NATAL = re.compile(r"\b(natal\w*|natal[ií]ci\w*|festiv\w*|boas festas|christmas)\b", re.IGNORECASE)
+_ELEGANTE = re.compile(r"\b(elegante\w*|cursiv\w*|manuscrit\w*|caligr[aá]fic\w*|[aà] m[aã]o|casamento\w*|batizado\w*|rom[aâ]ntic\w*|bonita)\b", re.IGNORECASE)
+_DIVERTIDA = re.compile(r"\b(divertid\w*|infantil|infantis|crian[cç]as?|anivers[aá]rio|festa de anos|engra[cç]ad\w*|redond\w*)\b", re.IGNORECASE)
+_CORES = {"dourad": ("#FFD778", "#5A2A00"), "vermelh": ("#E5262B", "#FFFFFF"), "branc": ("#FFFFFF", "#0B1530"), "verde": ("#2FA84F", "#FFFFFF"), "azul": ("#3F8CFF", "#FFFFFF"),
+          "amarel": ("#FFE14A", "#3A2A00"), "rosa": ("#FF7AB8", "#4A0030"), "pret": ("#111111", "#FFFFFF"), "laranja": ("#FF9A2E", "#3A1500"), "pratead": ("#E6EAF0", "#2A3340")}
+
+
+def _estilo(pedido: str, textos: list) -> dict:
+    """Tipo de letra e cores: o que o pedido disser; senao, conforme o assunto (Natal, casamento, festa de criancas)."""
+    t = pedido + " " + " ".join(textos)
+    letra = "elegante" if _ELEGANTE.search(pedido) else "natal" if _NATAL.search(t) else "divertida" if _DIVERTIDA.search(t) else ""
+    cor = next((c for k, c in _CORES.items() if re.search(r"\b" + k + r"\w*", _ASPAS.sub(" ", pedido), re.IGNORECASE)), None)
+    return {"letra": letra, "cor": cor or (("#FFD778", "#7A1010") if letra == "natal" else ("#FFFFFF", "#0B1530")), "cor2": cor[0] if cor else "#FFE27A"}
+
+
+def _fonte(tam: int, letra: str = ""):
     from PIL import ImageFont
-    for f in ("C:/Windows/Fonts/seguibl.ttf", "C:/Windows/Fonts/ariblk.ttf", "C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/segoeuib.ttf",
-              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"):
+    pastas = (Path.home() / "open-webui" / "marca" / "fontes", Path(__file__).parent / "marca" / "fontes" if "__file__" in globals() else Path("."))
+    extra = {"natal": ["C:/Windows/Fonts/segoescb.ttf"], "elegante": ["C:/Windows/Fonts/segoescb.ttf", "C:/Windows/Fonts/Gabriola.ttf"], "divertida": ["C:/Windows/Fonts/comicbd.ttf"]}.get(letra, [])
+    for f in ([str(d / f"{letra}.ttf") for d in pastas] if letra else []) + extra + [
+              "C:/Windows/Fonts/seguibl.ttf", "C:/Windows/Fonts/ariblk.ttf", "C:/Windows/Fonts/arialbd.ttf", "C:/Windows/Fonts/segoeuib.ttf",
+              "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf", "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf"]:
         try:
             return ImageFont.truetype(f, tam)
         except Exception:
@@ -143,56 +161,159 @@ def _fonte(tam: int):
     return ImageFont.load_default(tam)
 
 
-def _escrever_texto(png: bytes, textos: list, em_baixo: bool = False) -> bytes:
-    """Escreve os textos na imagem (o primeiro grande, os outros mais pequenos), centrados, sobre uma faixa escurecida."""
+def _livre(im, em_baixo: bool):
+    """Mapa (reduzido) do que esta ocupado na imagem e, por coluna, ate onde vai o fundo vazio a partir de cima (ceu) ou de baixo."""
+    import numpy as np
+    from PIL import ImageFilter
+    w = 320
+    h = max(8, round(im.height * w / im.width))
+    a = np.asarray(im.convert("L").resize((w, h)).filter(ImageFilter.GaussianBlur(1)), dtype=np.float32)
+    g = np.zeros_like(a)
+    g[:, 1:-1] += np.abs(a[:, 2:] - a[:, :-2])
+    g[1:-1, :] += np.abs(a[2:, :] - a[:-2, :])
+    cheio = g > 14
+    # uma mancha isolada (estrela, grao) nao conta: precisa de vizinhos
+    v = sum(np.roll(np.roll(cheio, dy, 0), dx, 1).astype(np.int8) for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+    cheio &= v >= 4
+    m = cheio[::-1] if em_baixo else cheio
+    fundo = np.where(m.any(axis=0), m.argmax(axis=0), h)
+    return fundo, w / im.width
+
+
+def _onde_cabe(im, textos: list, letra: str, em_baixo: bool, lado: str):
+    """Maior tamanho de letra e o sitio onde o texto cabe todo no fundo vazio (ceu, parede de cima...), sem tocar no assunto da
+    foto. Devolve (linhas [(texto, fonte, altura)], x, y, largura) ou None se nao houver espaco."""
+    from PIL import ImageDraw
+    fundo, k = _livre(im, em_baixo)
+    W, H = im.size
+    d = ImageDraw.Draw(im)
+    margem = int(min(W, H) * 0.03)
+    alvo = W * (0.25 if lado == "esq" else 0.75 if lado == "dir" else 0.5)
+    pal = textos[0].split()
+    partidas = [[textos[0]]] + ([[" ".join(pal[:n]), " ".join(pal[n:])] for n in range(1, len(pal))] if 1 < len(pal) <= 8 else [])
+    melhor = None
+    for linhas0 in partidas:
+        for passo in range(30):
+            tam = int(min(W, H) * 0.17 * 0.93 ** passo)
+            if tam < min(W, H) * 0.05:
+                break
+            f, f2 = _fonte(tam, letra), _fonte(max(14, int(tam * 0.5)), letra)
+            linhas = [(t, f) for t in linhas0] + [(t, f2) for t in textos[1:]]
+            med = [(t, ft, d.textbbox((0, 0), t, font=ft, stroke_width=max(1, ft.size // 24))) for t, ft in linhas]
+            larg = max(b[2] - b[0] for _, _, b in med)
+            esp = int(tam * 0.16)
+            alt = sum(b[3] - b[1] for _, _, b in med) + esp * (len(med) - 1)
+            if larg > W - 2 * margem:
+                continue
+            xs = sorted(range(margem, W - margem - larg + 1, max(4, W // 60)) or [margem], key=lambda x: abs(x + larg / 2 - alvo))
+            if lado:
+                xs = [x for x in xs if (x + larg / 2 < W * 0.45) == (lado == "esq")] or xs
+            achou = None
+            for x in xs:
+                a, b = max(0, int((x - margem * 0.5) * k)), min(len(fundo), int((x + larg + margem * 0.5) * k) + 1)
+                vazio = int(fundo[a:b].min() / k)
+                if vazio >= alt + margem * 1.6:
+                    sobra = vazio - alt
+                    y = min(int(sobra * 0.5), int(H * 0.12))
+                    y = max(y, int(margem * 0.8))
+                    achou = (x, H - y - alt if em_baixo else y)
+                    break
+            if achou:
+                pontos = tam * (1 - 1.3 * abs(achou[0] + larg / 2 - alvo) / W) * (1.0 if len(linhas0) == 1 else 0.85)   # maior, mas de preferencia ao centro
+                if not melhor or pontos > melhor[0]:
+                    melhor = (pontos, [(t, ft, b, esp) for t, ft, b in med], achou[0], achou[1], larg)
+    return melhor[1:] if melhor else None
+
+
+def _escrever_texto(png: bytes, textos: list, em_baixo: bool = False, pedido: str = "") -> bytes:
+    """Escreve os textos na imagem com a letra e as cores do pedido: no fundo vazio, sem tapar o assunto da foto; se nao houver
+    espaco vazio, numa faixa escurecida em cima (ou em baixo)."""
     import io
     from PIL import Image, ImageDraw, ImageFilter
     im = Image.open(io.BytesIO(png)).convert("RGB")
     W, H = im.size
-    d0 = ImageDraw.Draw(im)
-    linhas = []   # (texto, fonte, altura, cor)
-    for i, t in enumerate(textos):
-        tam = int(min(H, W) * (0.12 if i == 0 else 0.05))   # pelo lado menor: numa foto ao alto o titulo tapava metade
-        while True:
-            f = _fonte(tam)
-            partes, atual = [], ""
-            for p in t.split():
-                n = (atual + " " + p).strip()
-                if d0.textlength(n, font=f) <= W * 0.9 or not atual:
-                    atual = n
-                else:
-                    partes.append(atual)
-                    atual = p
-            partes.append(atual)
-            if (len(partes) <= (2 if i == 0 else 2) and all(d0.textlength(x, font=f) <= W * 0.9 for x in partes)) or tam <= 16:
-                break
-            tam = int(tam * 0.93)
-        linhas += [(x, f, int(tam * 1.18), "#FFFFFF" if i == 0 else "#FFE27A") for x in partes]
-    margem = int(H * 0.035)
-    alt = sum(l[2] for l in linhas) + margem * 2
-    y0 = H - alt if em_baixo else 0
-    # faixa escura que se desvanece para dentro da imagem (o texto le-se sobre qualquer fundo)
-    fx = int(alt * 1.35)
-    masc = Image.new("L", (1, H), 0)
-    for y in range(H):
-        d = (H - 1 - y) if em_baixo else y
-        masc.putpixel((0, y), 0 if d >= fx else int(175 * min(1.0, (fx - d) / (fx - alt * 0.75))))
-    im.paste(Image.new("RGB", (W, H), "#0B1530"), (0, 0), masc.resize((W, H)))
+    est = _estilo(pedido, textos)
+    lado = "esq" if re.search(r"\b[aà] esquerda|canto .{0,12}esquerdo\b", pedido, re.IGNORECASE) else "dir" if re.search(r"\b[aà] direita|canto .{0,12}direito\b", pedido, re.IGNORECASE) else ""
+    pos = []   # (x, y, texto, fonte, cor)
+    try:
+        sitio = _onde_cabe(im, textos, est["letra"], em_baixo, lado)
+    except Exception as e:
+        print(f"[ia_local_media] sem procura de espaco: {type(e).__name__}: {e}", flush=True)
+        sitio = None
+    if sitio:
+        linhas, x0, y, larg = sitio
+        for i, (t, f, b, esp) in enumerate(linhas):
+            pos.append((x0 + (larg - (b[2] - b[0])) / 2 - b[0], y - b[1], t, f, est["cor"][0] if f is linhas[0][1] else est["cor2"]))
+            y += b[3] - b[1] + esp
+    else:
+        d0 = ImageDraw.Draw(im)
+        linhas = []
+        for i, t in enumerate(textos):
+            tam = int(min(H, W) * (0.12 if i == 0 else 0.05))   # pelo lado menor: numa foto ao alto o titulo tapava metade
+            while True:
+                f = _fonte(tam, est["letra"])
+                partes, atual = [], ""
+                for p in t.split():
+                    n = (atual + " " + p).strip()
+                    if d0.textlength(n, font=f) <= W * 0.9 or not atual:
+                        atual = n
+                    else:
+                        partes.append(atual)
+                        atual = p
+                partes.append(atual)
+                if (len(partes) <= 2 and all(d0.textlength(x, font=f) <= W * 0.9 for x in partes)) or tam <= 16:
+                    break
+                tam = int(tam * 0.93)
+            linhas += [(x, f, int(tam * 1.18), est["cor"][0] if i == 0 else est["cor2"]) for x in partes]
+        margem = int(H * 0.035)
+        alt = sum(l[2] for l in linhas) + margem * 2
+        y = (H - alt if em_baixo else 0) + margem
+        # faixa escura que se desvanece para dentro da imagem (o texto le-se sobre qualquer fundo)
+        fx = int(alt * 1.35)
+        masc = Image.new("L", (1, H), 0)
+        for yy in range(H):
+            dd = (H - 1 - yy) if em_baixo else yy
+            masc.putpixel((0, yy), 0 if dd >= fx else int(175 * min(1.0, (fx - dd) / (fx - alt * 0.75))))
+        im.paste(Image.new("RGB", (W, H), "#0B1530"), (0, 0), masc.resize((W, H)))
+        for t, f, h, cor in linhas:
+            pos.append(((W - d0.textlength(t, font=f)) / 2, y, t, f, cor))
+            y += h
     sombra = Image.new("RGBA", (W, H), (0, 0, 0, 0))
-    ds, y = ImageDraw.Draw(sombra), y0 + margem
-    pos = []
-    for t, f, h, cor in linhas:
-        x = (W - d0.textlength(t, font=f)) / 2
-        pos.append((x, y, t, f, cor))
-        ds.text((x + H * 0.004, y + H * 0.006), t, font=f, fill=(0, 0, 0, 200))
-        y += h
-    im = Image.alpha_composite(im.convert("RGBA"), sombra.filter(ImageFilter.GaussianBlur(H * 0.005)))
+    ds = ImageDraw.Draw(sombra)
+    for x, y, t, f, cor in pos:
+        ds.text((x + f.size * 0.03, y + f.size * 0.05), t, font=f, fill=(0, 0, 0, 210), stroke_width=max(2, f.size // 14), stroke_fill=(0, 0, 0, 150))
+    im = Image.alpha_composite(im.convert("RGBA"), sombra.filter(ImageFilter.GaussianBlur(max(2, pos[0][3].size * 0.07))))
     d1 = ImageDraw.Draw(im)
     for x, y, t, f, cor in pos:
-        d1.text((x, y), t, font=f, fill=cor, stroke_width=max(1, int(f.size * 0.035)), stroke_fill="#0B1530")
+        d1.text((x, y), t, font=f, fill=cor, stroke_width=max(1, f.size // 24), stroke_fill=est["cor"][1])
     s = io.BytesIO()
     im.convert("RGB").save(s, "PNG")
     return s.getvalue()
+
+
+_EM_BAIXO = re.compile(r"\b(em baixo|por baixo|embaixo|no fundo da|ao fundo|rodap[eé]|na parte de baixo|no ch[aã]o)\b", re.IGNORECASE)
+_SOBRE_TEXTO = re.compile(r"\b(textos?|letras?|fonte|frase|t[ií]tulo|legenda|palavras?|escrev\w*|escrit\w*|tapar|tape|cobrir|cubra|leg[ií]ve\w*)\b"
+                          r"|^\W*(p[oõ]e|coloca|mete|faz)(-[oa])?\s+(em|no|na|ao|[aà]|mais|maior|bem)\b.{0,25}$", re.IGNORECASE)
+_MUDA_CENA = re.compile(r"\b(adiciona\w*|acrescenta\w*|p[oõ]e|p[oô]r|coloca\w*|mete\w*|tira\w*|retira\w*|remov\w*|apaga\w*|muda\w*|troca\w*|substitu\w*|transforma\w*|altera\w*|faz\w*|junta\w*|combina\w*|pinta\w*|torna\w*|decora\w*)\b", re.IGNORECASE)
+_TEXTO_VELHO = re.compile(r"\b(corrig\w*|errad\w*|(troca|substitu|muda|altera|apaga|remov|tira|retira)\w*\s+(o |os |a |as |este |esse )?(texto|t[ií]tulo|letras?|frase|palavras?|legenda))\b", re.IGNORECASE)
+
+
+def _so_a_cena(pedido: str) -> str:
+    """O que o pedido quer mudar na propria foto, sem o que diz respeito ao texto (esse escreve-o o programa). Dizer ao editor
+    "poe o texto com letra festiva" fazia-o inventar palavras na imagem."""
+    t = _ASPAS.sub(" texto ", pedido)
+    partes = re.split(r"[.;,\n]+|\b(?:e|mas|depois)\b(?=\s+(?:tamb[eé]m\s+)?(?:adiciona|acrescenta|p[oõ]e|coloca|mete|tira|retira|remov|apaga|muda|troca|substitu|transforma|faz|junta|pinta|decora|escreve|sem|com))", t, flags=re.IGNORECASE)
+    return ". ".join(re.sub(r"\s+", " ", p).strip() for p in partes if p and _MUDA_CENA.search(p) and not _SOBRE_TEXTO.search(p))
+
+
+def _com_texto(png: bytes, textos: list, pedido: str) -> bytes:
+    if not textos:
+        return png
+    try:
+        return _escrever_texto(png, textos, bool(_EM_BAIXO.search(pedido)), pedido)
+    except Exception as e:
+        print(f"[ia_local_media] nao escrevi o texto: {type(e).__name__}: {e}", flush=True)
+        return png
 
 
 def _direita(dados: bytes) -> bytes:
@@ -202,16 +323,6 @@ def _direita(dados: bytes) -> bytes:
     s = io.BytesIO()
     ImageOps.exif_transpose(Image.open(io.BytesIO(dados))).convert("RGB").save(s, "PNG")
     return s.getvalue()
-
-
-def _com_texto(png: bytes, textos: list, pedido: str) -> bytes:
-    if not textos:
-        return png
-    try:
-        return _escrever_texto(png, textos, bool(re.search(r"\b(em baixo|no fundo|rodap[eé]|na parte de baixo)\b", pedido, re.IGNORECASE)))
-    except Exception as e:
-        print(f"[ia_local_media] nao escrevi o texto: {type(e).__name__}: {e}", flush=True)
-        return png
 
 
 def _melhorar_pedido(pedido: str, tipo: str, sem_letras: bool = False) -> str:
@@ -752,27 +863,21 @@ class Pipe:
         textos = _textos_da_imagem(pedido) if _COM_TEXTO.search(pedido) or _citados(pedido) else []
         por_cima = bool(textos) and not _NUM_OBJETO.search(pedido)
         if por_cima and imagens:
-            resto = re.sub(r"\b(corrig\w+|troca|muda|altera|escreve|p[oõ]e|coloca)?\s*(o )?texto\b[^.]*?(todo errado|errado|para|por|:)?", " ", _ASPAS.sub(" ", pedido), flags=re.IGNORECASE)
-            resto = re.sub(r"\b(escreve|est[aá]|todo|errado|e|para)\b|[,.:;]", " ", resto, flags=re.IGNORECASE).strip()
-            pedido_en = ("Remove all text, letters, words and numbers from the image and fill those areas naturally with the surrounding background. "
-                         "Keep the people, objects, colors and composition exactly the same.")
-            if len(resto) > 12:
-                pedido_en += " Also: " + _traduzir_edicao(_ASPAS.sub(" ", pedido) if len(resto) > 40 else resto)
-        elif not imagens and not _NUM_OBJETO.search(pedido):
-            pedido_en = _melhorar_pedido(pedido, "image", bool(_COM_TEXTO.search(pedido)))   # imagem nova: descricao do desenho, sem letras
-        else:
-            pedido_en = _traduzir_edicao(pedido)
-        if por_cima and len(imagens) == 1 and len(resto) <= 12 and not re.search(r"\b(corrig|troca|substitu|muda|alter|errad|apaga|remov|tira)\w*", pedido, re.IGNORECASE):
-            # So escrever um texto na foto: escreve-se por cima da original, sem a redesenhar (imediato e a foto fica igual)
-            try:
-                png = _escrever_texto(_direita(imagens[0]), textos, bool(re.search(r"\b(em baixo|no fundo|rodap[eé]|na parte de baixo)\b", pedido, re.IGNORECASE)))
+            cena, velho = _so_a_cena(pedido), bool(_TEXTO_VELHO.search(_ASPAS.sub(" ", pedido)))
+            if len(imagens) == 1 and not cena and not velho:
+                # So escrever um texto na foto: escreve-se por cima da original, sem a redesenhar (imediato e a foto fica igual)
+                png = _com_texto(_direita(imagens[0]), textos, pedido)
                 pasta = Path.home() / "Imagens IA"
                 pasta.mkdir(parents=True, exist_ok=True)
                 (pasta / f"edicao-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)
                 yield f"*Texto na imagem: {' / '.join(textos)}*\n\n![imagem](data:image/png;base64," + base64.b64encode(png).decode() + ")\n"
                 return
-            except Exception as e:
-                print(f"[ia_local_media] texto direto falhou, sigo pelo editor: {type(e).__name__}: {e}", flush=True)
+            pedido_en = ("Remove all text, letters, words and numbers from the image and fill those areas naturally with the surrounding background. " if velho else "")
+            pedido_en += (_traduzir_edicao(cena).rstrip(" .") + ". " if cena else "") + "Keep everything else exactly the same. Do not add any text, letters or signs."
+        elif not imagens and not _NUM_OBJETO.search(pedido):
+            pedido_en = _melhorar_pedido(pedido, "image", bool(_COM_TEXTO.search(pedido)))   # imagem nova: descricao do desenho, sem letras
+        else:
+            pedido_en = _traduzir_edicao(pedido)
         yield f"*Instrucao usada: {pedido_en}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if por_cima else "")
         _libertar_texto()
         pausado, _ = _preparar_placa(20)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre

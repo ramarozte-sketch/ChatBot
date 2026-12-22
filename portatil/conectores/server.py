@@ -1828,7 +1828,7 @@ def _llama_alias() -> str:
 _RE_LLAMA = _re.compile(r"(?P<pe>prompt eval time\s*=\s*(?P<pms>[\d.]+)\s*ms\s*/\s*(?P<pn>\d+)\s*tokens)"
                         r"|(?<!prompt )(?P<ev>eval time\s*=\s*(?P<ems>[\d.]+)\s*ms\s*/\s*(?P<en>\d+)\s*(?:tokens|runs))"
                         r"|(?P<tt>total time\s*=\s*(?P<tms>[\d.]+)\s*ms)")
-_RE_CTX = _re.compile(r"n_ctx_slot\s*=\s*(\d+)|n_ctx\s*=\s*(\d+)")
+_RE_CTX = _re.compile(r"n_ctx_slot\s*=\s*(\d+)|(?:\bn_|\[server\][^\n]*?\b)ctx\s*=\s*(\d+)")   # Basalt: "[server] ... ctx=131072"
 # Basalt: "[server] s0 done  pp=1234/56c 0.5s 2400t/s  tg=300 85.2t/s acc=70% dl=3.1  ttft=0.6s  end=stop ..."
 _RE_BASALT = _re.compile(r"\bdone\s+pp=(?P<pp>\d+)/(?P<pc>\d+)c(?:\s+(?P<ps>[\d.]+)s)?(?:\s+(?P<pr>[\d.]+)t/s)?\s+tg=(?P<tg>\d+)"
                          r"(?:\s+(?P<tr>[\d.]+)t/s)?(?:\s+acc=(?P<acc>\d+)%)?(?:\s+dl=[\d.]+)?(?:\s+ttft=(?P<ttft>[\d.]+)s)?")
@@ -1968,6 +1968,12 @@ def metricas() -> dict:
         pass
     try:
         if httpx.get("http://127.0.0.1:8081/health", timeout=1.5).status_code == 200:
+            if not _MET["llama_ctx"]:   # conectores reiniciados com o motor ja ligado: a linha do registo ja passou
+                try:
+                    for m in httpx.get("http://127.0.0.1:8081/v1/models", timeout=2).json().get("data") or []:
+                        _MET["llama_ctx"] = int(m.get("context_length") or (m.get("meta") or {}).get("n_ctx") or 0) or _MET["llama_ctx"]
+                except Exception:
+                    pass
             modelos.append({"nome": f"{_llama_alias()} ({_MET.get('motor') or 'llama.cpp'})", "tamanho": 0, "vram": 0, "ctx": _MET["llama_ctx"]})
     except Exception:
         pass

@@ -2063,8 +2063,9 @@ try {
 $marcaDir = Join-Path $webDir 'marca'
 New-Item -ItemType Directory -Force $marcaDir | Out-Null
 # (inclui os icones do chat web: o Open WebUI copia-os ao arrancar, via marca\aplicar_marca.py no lancador)
-New-Item -ItemType Directory -Force (Join-Path $marcaDir 'web') | Out-Null
-$marcaFich = @('chatbot-ia.ico', 'chatbot-ia-orbe.png', 'aplicar_marca.py') + @('apple-touch-icon.png', 'favicon-96x96.png', 'favicon.ico', 'favicon.png', 'favicon.svg', 'logo.png', 'site.webmanifest', 'splash-dark.png', 'splash.png', 'web-app-manifest-192x192.png', 'web-app-manifest-512x512.png', 'ia-local-acompanhamento.js' | ForEach-Object { "web/$_" })
+New-Item -ItemType Directory -Force (Join-Path $marcaDir 'web'), (Join-Path $marcaDir 'fontes') | Out-Null
+# Tipos de letra livres para escrever texto nas imagens (Natal, elegante, divertida)
+$marcaFich = @('chatbot-ia.ico', 'chatbot-ia-orbe.png', 'aplicar_marca.py', 'fontes/natal.ttf', 'fontes/elegante.ttf', 'fontes/divertida.ttf', 'fontes/LICENCA-natal.txt', 'fontes/LICENCA-elegante.txt', 'fontes/LICENCA-divertida.txt') + @('apple-touch-icon.png', 'favicon-96x96.png', 'favicon.ico', 'favicon.png', 'favicon.svg', 'logo.png', 'site.webmanifest', 'splash-dark.png', 'splash.png', 'web-app-manifest-192x192.png', 'web-app-manifest-512x512.png', 'ia-local-acompanhamento.js' | ForEach-Object { "web/$_" })
 foreach ($mf in $marcaFich) {
   $dst = Join-Path $marcaDir ($mf -replace '/', '\')
   if (-not (Descarregar "$repoRaw/marca/$mf" "$dst.novo")) {

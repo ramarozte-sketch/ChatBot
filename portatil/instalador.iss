@@ -61,6 +61,7 @@ Source: "marca\chatbot-ia.ico"; DestDir: "{app}\marca"; Flags: ignoreversion
 Source: "marca\chatbot-ia-orbe.png"; DestDir: "{app}\marca"; Flags: ignoreversion
 Source: "marca\aplicar_marca.py"; DestDir: "{app}\marca"; Flags: ignoreversion
 Source: "marca\web\*"; DestDir: "{app}\marca\web"; Flags: ignoreversion
+Source: "marca\fontes\*"; DestDir: "{app}\marca\fontes"; Flags: ignoreversion
 
 [Run]
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -STA -File ""{app}\Instalador-IA.ps1"""; Description: "Escolher as opções e instalar agora"; Flags: postinstall nowait runhidden skipifsilent
