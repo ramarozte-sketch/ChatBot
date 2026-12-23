@@ -44,12 +44,14 @@ object AppLog {
     private fun now() = SimpleDateFormat("dd/MM HH:mm:ss.SSS", Locale.ROOT).format(Date())
     private fun memory(): String = Runtime.getRuntime().let { "memória ${(it.totalMemory() - it.freeMemory()) shr 20} de ${it.maxMemory() shr 20} MB" }
 
-    private fun append(line: String) = synchronized(lock) {
+    private fun append(line: String) {
         val d = dir ?: return
-        runCatching {
-            val f = File(d, "app.log")
-            if (f.length() > MAX) { File(d, "app.1.log").delete(); f.renameTo(File(d, "app.1.log")) }
-            File(d, "app.log").appendText(line + "\n")
+        synchronized(lock) {
+            runCatching {
+                val f = File(d, "app.log")
+                if (f.length() > MAX) { File(d, "app.1.log").delete(); f.renameTo(File(d, "app.1.log")) }
+                File(d, "app.log").appendText(line + "\n")
+            }
         }
     }
 
@@ -151,12 +153,14 @@ object AppLog {
     }
 
     // ---------------- Ver e enviar ----------------
-    fun text(): String = synchronized(lock) {
+    fun text(): String {
         val d = dir ?: return ""
-        listOf("app.1.log", "app.log").map { File(d, it) }.filter { it.isFile }.joinToString("") { it.readText() }
+        return synchronized(lock) {
+            listOf("app.1.log", "app.log").map { File(d, it) }.filter { it.isFile }.joinToString("") { it.readText() }
+        }
     }
 
-    fun clear() = synchronized(lock) { dir?.listFiles()?.forEach { it.delete() }; lastCrash = null; Unit }
+    fun clear() { synchronized(lock) { dir?.listFiles()?.forEach { it.delete() } }; lastCrash = null }
 
     /** Espera que o que esta na fila fique escrito. */
     fun flush() { runCatching { disk.submit {}.get() } }
