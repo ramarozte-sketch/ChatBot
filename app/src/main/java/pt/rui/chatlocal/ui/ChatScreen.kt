@@ -88,6 +88,8 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
         }
     }
 
+    LaunchedEffect(screen, st.current?.id) { pt.rui.chatlocal.AppLog.screen(screen + if (screen == "chat" && st.current != null) " (conversa com ${st.current?.messages?.size} mensagens)" else "") }
+    CrashNotice(vm)
     if (st.locked) {
         LockScreen(onUnlocked = { vm.setLocked(false) })
         return
@@ -804,14 +806,16 @@ private fun MessageList(
     val scope = rememberCoroutineScope()
     val streaming = st.streamingHere
     val last = conv.messages.lastOrNull()
+    // Dois ids iguais na mesma lista fechavam a app
+    val msgs = remember(conv.messages) { conv.messages.distinctBy { it.id } }
     val lastLen = (last?.content?.length ?: 0) + (last?.thinking?.length ?: 0)
 
     LaunchedEffect(conv.id, conv.messages.size) {
-        if (conv.messages.isNotEmpty()) list.scrollToItem(conv.messages.lastIndex, Int.MAX_VALUE / 2)
+        if (conv.messages.isNotEmpty()) list.scrollToItem(msgs.lastIndex, Int.MAX_VALUE / 2)
     }
     LaunchedEffect(lastLen) {
         if (streaming && !list.isScrollInProgress && conv.messages.isNotEmpty()) {
-            list.scrollToItem(conv.messages.lastIndex, Int.MAX_VALUE / 2)
+            list.scrollToItem(msgs.lastIndex, Int.MAX_VALUE / 2)
         }
     }
 
@@ -822,8 +826,8 @@ private fun MessageList(
             verticalArrangement = Arrangement.spacedBy(18.dp),
             modifier = Modifier.fillMaxSize(),
         ) {
-            itemsIndexed(conv.messages, key = { _, m -> m.id }) { i, m ->
-                val isLast = i == conv.messages.lastIndex
+            itemsIndexed(msgs, key = { _, m -> m.id }) { i, m ->
+                val isLast = i == msgs.lastIndex
                 if (m.role == "user") {
                     UserMessage(
                         m,
@@ -832,7 +836,7 @@ private fun MessageList(
                         onRemember = { vm.addMemory(m.content) },
                     )
                 } else {
-                    val sources = conv.messages.getOrNull(i - 1)?.takeIf { it.role == "user" }?.sources.orEmpty()
+                    val sources = msgs.getOrNull(i - 1)?.takeIf { it.role == "user" }?.sources.orEmpty()
                     Column {
                     AssistantMessage(
                         m = m,
@@ -895,7 +899,7 @@ private fun MessageList(
         }
         if (list.canScrollForward) {
             SmallFloatingActionButton(
-                onClick = { scope.launch { list.animateScrollToItem(conv.messages.lastIndex, Int.MAX_VALUE / 2) } },
+                onClick = { scope.launch { list.animateScrollToItem(msgs.lastIndex, Int.MAX_VALUE / 2) } },
                 containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 8.dp),
             ) { Icon(Icons.Filled.KeyboardArrowDown, contentDescription = "Ir para o fim") }

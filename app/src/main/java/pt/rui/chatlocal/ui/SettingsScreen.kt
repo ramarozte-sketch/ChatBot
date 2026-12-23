@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.BugReport
 import androidx.compose.material.icons.outlined.Cloud
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Image
@@ -111,6 +112,7 @@ private val PAGES = listOf(
     "App" to listOf(
         Page("aspeto", "Aspeto e notificações", Icons.Outlined.Palette) { s, _ -> "Tema " + when (s.theme) { ThemeMode.SYSTEM -> "do sistema"; ThemeMode.LIGHT -> "claro"; ThemeMode.DARK -> "escuro" } },
         Page("seguranca", "Segurança", Icons.Outlined.Lock) { s, _ -> if (s.lockApp) "App bloqueada com biometria" else "Bloqueio desligado" },
+        Page("registo", "Registo e erros", Icons.Outlined.BugReport) { _, _ -> pt.rui.chatlocal.AppLog.lastCrash?.let { "Fechou-se: $it" } ?: "Para perceber falhas e bloqueios" },
         Page("copia", "Cópia de segurança", Icons.Outlined.Save) { _, _ -> "Exportar e importar tudo" },
     ),
 )
@@ -123,6 +125,7 @@ private val PAGES = listOf(
 fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     val d = remember { Draft(vm) }
     var page by rememberSaveable { mutableStateOf(if (st.settings.isConfigured || st.settings.hasCloud) "" else "portatil") }
+    LaunchedEffect(page) { pt.rui.chatlocal.AppLog.screen("definições" + if (page.isBlank()) "" else " › $page") }
     LaunchedEffect(st.settings) { d.external(st.settings) }
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { d.commit() }
     fun back() {
@@ -166,6 +169,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                     "aspeto" -> LookPage(d)
                     "seguranca" -> SecurityPage(d, vm)
                     "copia" -> BackupPage(d)
+                    "registo" -> LogPage(vm)
                 }
                 Spacer(Modifier.height(24.dp))
             }

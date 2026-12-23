@@ -273,4 +273,28 @@ class SyncTest {
         android.graphics.BitmapFactory.decodeByteArray(d, 0, d.size, o)
         assertEquals(20 to 40, o.outWidth to o.outHeight)
     }
+
+    @Test
+    fun registo() {
+        AppLog.start(app)
+        AppLog.i("Authorization: Bearer abcdef123456 e http://x/estado?k=segredo1&s=1 e \"api_key\": \"sk-abcdefgh12345\" e ghp_ABCDEFGH1234567")
+        AppLog.e("teste", IllegalStateException("falhou"))
+        AppLog.flush()
+        val t = AppLog.text()
+        listOf("abcdef123456", "segredo1", "abcdefgh12345", "ABCDEFGH1234567").forEach { assertTrue(it, it !in t) }
+        assertTrue("IllegalStateException: falhou" in t && "s=1" in t && "app aberta" in t)
+        // A app a cair: fica escrito antes de o processo acabar
+        val h = Thread.getDefaultUncaughtExceptionHandler()!!
+        runCatching { h.uncaughtException(Thread.currentThread(), RuntimeException("rebentou")) }
+        assertTrue("A APP FECHOU-SE" in AppLog.text() && "RuntimeException: rebentou" in AppLog.text())
+        // O ecra parado: regista-se onde estava
+        ChatLocalApp.inForeground = true
+        AppLog.watchScreen(300)
+        Thread.sleep(1200)
+        shadowOf(Looper.getMainLooper()).idle()
+        Thread.sleep(300); AppLog.flush()
+        ChatLocalApp.inForeground = false
+        assertTrue(AppLog.text(), "BLOQUEIO do ecrã" in AppLog.text() && "SyncTest" in AppLog.text())
+        assertTrue(AppLog.export(app).readText().contains("Registo do Android"))
+    }
 }

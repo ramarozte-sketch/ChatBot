@@ -21,6 +21,7 @@ class ChatLocalApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        AppLog.start(this)
         val nm = getSystemService(NotificationManager::class.java)
         nm.createNotificationChannel(
             NotificationChannel(CH_WORK, "A gerar resposta", NotificationManager.IMPORTANCE_LOW).apply {
@@ -43,6 +44,13 @@ class ChatLocalApp : Application() {
         runCatching { Routines.scheduleAll(this) }
         runCatching { Reminders.scheduleAll(this) }
         runCatching { ServiceAlertWorker.schedule(this, pt.rui.chatlocal.data.Store(this).loadSettings().serviceAlerts) }
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        // Pouca memoria: larga o que se pode voltar a calcular, antes que o Android feche a app
+        AppLog.i("o Android pediu memória (nível $level)")
+        if (level >= TRIM_MEMORY_RUNNING_LOW) pt.rui.chatlocal.ui.clearTextCache()
     }
 
     companion object {

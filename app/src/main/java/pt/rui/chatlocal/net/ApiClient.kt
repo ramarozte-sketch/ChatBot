@@ -244,7 +244,7 @@ class ApiClient {
             (0 until arr.length()).map {
                 val o = arr.getJSONObject(it)
                 RemoteChat(o.optString("id"), o.optString("title", "Conversa"), o.optLong("updated_at", 0L))
-            }.filter { it.id.isNotBlank() }
+            }.filter { it.id.isNotBlank() }.distinctBy { it.id }   // fixadas e pastas podem vir repetidas: ids iguais fechavam a app no menu
         }
     }
 

@@ -190,7 +190,7 @@ class Store(context: Context) {
         if (c.temporary) return
         waiting[c.id] = c
         queue.execute {
-            waiting.remove(c.id)?.let { runCatching { saveConversation(it) }.onFailure { e -> android.util.Log.e("ChatLocal", "gravar conversa", e) } }
+            waiting.remove(c.id)?.let { runCatching { saveConversation(it) }.onFailure { e -> pt.rui.chatlocal.AppLog.e("gravar conversa", e) } }
         }
     }
 

@@ -44,6 +44,7 @@ import pt.rui.chatlocal.net.WakeOnLan
 import pt.rui.chatlocal.data.Alt
 import pt.rui.chatlocal.data.Attachment
 import pt.rui.chatlocal.data.CLOUD_PREFIX
+import pt.rui.chatlocal.AppLog
 import pt.rui.chatlocal.data.AUTO_MODEL
 import pt.rui.chatlocal.data.EDIT_MODEL
 import pt.rui.chatlocal.data.FLUX3_MODEL
@@ -157,7 +158,11 @@ internal fun gpuFull(msg: String): Boolean =
  * quando sais da app; o servico em primeiro plano impede o Android de a fechar.
  */
 class ChatViewModel(private val app: Application) {
-    private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val viewModelScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + kotlinx.coroutines.CoroutineExceptionHandler { _, e ->
+        // Um erro inesperado numa tarefa fechava a app inteira: fica registado e a app continua
+        AppLog.e("tarefa falhou em «${AppLog.screen}»", e)
+        toast("Algo falhou: ${e.message ?: e.javaClass.simpleName}. Ficou no registo da app.")
+    })
     private val store = Store(app)
     private val api = ApiClient()
     private val web = WebTools()
@@ -1027,6 +1032,7 @@ class ChatViewModel(private val app: Application) {
         if (!s.syncOpenWebUI || !canSync() || syncJob?.isActive == true || System.currentTimeMillis() < syncPausedUntil) return
         syncJob = viewModelScope.launch {
             loaded.join()
+            val t0 = android.os.SystemClock.elapsedRealtime()
             try {
                 if (activeBase.isBlank()) resolveLocal() ?: run { syncPausedUntil = System.currentTimeMillis() + 300_000; return@launch }
                 store.pendingArchive().forEach { id ->
@@ -1051,12 +1057,13 @@ class ChatViewModel(private val app: Application) {
                 if (isConnectionError(e)) { activeBase = ""; return@launch }
             }
             syncSafe { syncMemory() }
+            (android.os.SystemClock.elapsedRealtime() - t0).let { if (it > 3000) AppLog.i("sincronização: $it ms, ${_ui.value.conversations.size} conversas") }
         }
     }
 
     /** Uma conversa com problemas nao pode impedir as outras. */
     private suspend fun syncSafe(block: suspend () -> Unit) {
-        try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("ChatLocal", "sincronizar", e) }
+        try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { if (!isConnectionError(e)) AppLog.e("sincronizar", e) }
     }
 
     private suspend fun syncMemory() {
@@ -1419,6 +1426,7 @@ class ChatViewModel(private val app: Application) {
         if (st.settings.memoryEnabled) {
             MEMORY_RE.find(text.trim())?.groupValues?.get(2)?.takeIf { it.length > 3 }?.let { addMemory(it) }
         }
+        AppLog.i("pergunta: ${text.length} caracteres, ${st.attachments.size} anexo(s), modelo $model")
         val user = Message(role = "user", content = text.trim(), attachments = st.attachments)
         val base = st.current ?: Conversation(
             title = makeTitle(user),
@@ -2219,6 +2227,7 @@ class ChatViewModel(private val app: Application) {
                         tokensEstimated = usage == 0,
                     )
                 }
+                AppLog.i("resposta: ${finalText.length} caracteres em $genMs ms, modelo $realModel" + (err?.let { ", erro: $it" } ?: ""))
                 if (err != null && !failed) toast("Resposta interrompida: $err")
                 val done = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
                 _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null) }

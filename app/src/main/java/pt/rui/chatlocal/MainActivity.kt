@@ -65,11 +65,14 @@ class MainActivity : FragmentActivity() {
             System.currentTimeMillis() - backgroundAt > LOCK_AFTER_MS
         ) vm.setLocked(true)
         backgroundAt = 0L
+        AppLog.i("app à frente")
+        AppLog.watchScreen()
         vm.onForeground()
     }
 
     override fun onStop() {
         ChatLocalApp.inForeground = false
+        AppLog.i("app em segundo plano")
         if (!isChangingConfigurations) backgroundAt = System.currentTimeMillis()
         super.onStop()
     }

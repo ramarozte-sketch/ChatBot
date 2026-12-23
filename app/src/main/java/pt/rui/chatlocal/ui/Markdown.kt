@@ -104,6 +104,9 @@ private val MEDIA_RE = Regex("^!\\[([^\\]]*)]\\(data:(image/[a-zA-Z0-9.+-]+);bas
 private val parsed = object : android.util.LruCache<String, List<MdBlock>>(8_000_000) { override fun sizeOf(key: String, value: List<MdBlock>) = key.length }
 private val split = object : android.util.LruCache<String, Pair<String, String>>(8_000_000) { override fun sizeOf(key: String, value: Pair<String, String>) = key.length }
 
+/** Pouca memoria: volta a calcular-se quando for preciso. */
+fun clearTextCache() { parsed.evictAll(); split.evictAll() }
+
 fun parseBlocks(md: String): List<MdBlock> =
     if (md.length < 2000) parseNow(md) else parsed.get(md) ?: parseNow(md).also { parsed.put(md, it) }
 

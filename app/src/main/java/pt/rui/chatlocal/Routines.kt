@@ -84,6 +84,7 @@ class RoutineWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ct
         val (text, ok) = try {
             vm.runRoutine(r) to true
         } catch (e: Exception) {
+            AppLog.e("rotina", e)
             ("Não consegui correr a rotina: ${e.message ?: e}") to false
         }
         vm.markRoutineRun(r, text)

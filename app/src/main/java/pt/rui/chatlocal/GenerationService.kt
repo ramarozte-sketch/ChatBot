@@ -30,10 +30,17 @@ class GenerationService : Service() {
             .setProgress(0, 0, true)
             .setContentIntent(ChatLocalApp.openAppIntent(this))
             .build()
+        if (pending > 0) pending--
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
         try {
             ServiceCompat.startForeground(this, NOTIF_ID, n, type)
         } catch (e: Exception) {
+            AppLog.e("serviço em segundo plano", e)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (stopWanted && pending == 0) {   // a resposta acabou antes de o servico arrancar
+            stopWanted = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -47,6 +54,12 @@ class GenerationService : Service() {
         return START_NOT_STICKY
     }
 
+    /** O Android 15 so deixa estes servicos correr 6 horas por dia; quem nao para quando ele avisa e fechado a forca. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppLog.i("serviço em segundo plano: tempo esgotado")
+        stopSelf()
+    }
+
     override fun onDestroy() {
         runCatching { wake?.release() }
         wake = null
@@ -57,16 +70,23 @@ class GenerationService : Service() {
         private const val NOTIF_ID = 1
         private const val EXTRA_TEXT = "texto"
 
+        /** Pedido o arranque, o servico tem mesmo de aparecer: para-lo antes disso faz o Android fechar a app. */
+        private var pending = 0
+        private var stopWanted = false
+
         fun start(ctx: Context, text: String) {
+            stopWanted = false
+            pending++
             runCatching {
                 ContextCompat.startForegroundService(
                     ctx,
                     Intent(ctx, GenerationService::class.java).putExtra(EXTRA_TEXT, text),
                 )
-            }
+            }.onFailure { pending--; AppLog.e("arrancar o serviço em segundo plano", it) }
         }
 
         fun stop(ctx: Context) {
+            if (pending > 0) { stopWanted = true; return }
             runCatching { ctx.stopService(Intent(ctx, GenerationService::class.java)) }
         }
     }
