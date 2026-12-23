@@ -142,6 +142,7 @@ def _nova_pagina(tam: str = "pc"):
                 break
             except Exception as ex:
                 ult = ex
+                print(f"[navegador] {canal}: {ex}"[:3000], flush=True)
         if not _e["nav"]:
             _fechar()
             raise RuntimeError(f"Nao consegui abrir o Chrome nem o Edge neste portatil: {str(ult).splitlines()[0][:200]}")

@@ -1,12 +1,13 @@
 # -*- coding: utf-8 -*-
 """Testa o conector "Testes no Chrome" com um Chrome ou Edge verdadeiro (corre no GitHub, em Windows)."""
 import sys,os,json,tempfile,time,asyncio,threading,http.server
-casa=tempfile.mkdtemp(); os.environ['HOME']=os.environ['USERPROFILE']=casa
+casa=tempfile.mkdtemp(); from pathlib import Path
+Path.home=staticmethod(lambda: Path(casa))   # sem mudar USERPROFILE: no Windows o Chrome precisa do verdadeiro para arrancar
 sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','conectores'))
 sys.stdout.reconfigure(encoding='utf-8')
 import server as S, pessoal as P, navegador as N
 from pathlib import Path
-S.CONFIG_PATH=Path(os.environ['HOME'])/'config.json'; S.CONFIG_PATH.write_text('{"token":"t","aceitar_acoes_web":"auto"}')
+S.CONFIG_PATH=Path(casa)/'config.json'; S.CONFIG_PATH.write_text('{"token":"t","aceitar_acoes_web":"auto"}')
 S._ferramentas_em_threads()
 bad=0
 def ok(n,c,e=''):
