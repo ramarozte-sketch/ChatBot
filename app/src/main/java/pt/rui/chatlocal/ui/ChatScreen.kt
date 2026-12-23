@@ -1028,9 +1028,9 @@ private fun AssistantMessage(
         if (answer.isBlank() && streaming) {
             if (thinking.isEmpty() || status != null) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
-                    CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.primary)
+                    ThinkingOrb(Modifier.size(34.dp))
                     Spacer(Modifier.width(10.dp))
-                    Text(status ?: "A pensar…", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    ThinkingText(status, drawing = m.model.startsWith("ia_local_media."))
                 }
             }
         } else if (d.error) {
@@ -1045,6 +1045,8 @@ private fun AssistantMessage(
                 MarkdownView(answer, RespostaStyle.copy(color = MaterialTheme.colorScheme.onBackground))
             }
         }
+
+        if (streaming && answer.isNotBlank()) ThinkingOrb(Modifier.padding(top = 6.dp).size(22.dp))
 
         if (sources.isNotEmpty() && !streaming) {
             Row(

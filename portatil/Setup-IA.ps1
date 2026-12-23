@@ -2853,19 +2853,33 @@ Responde so com JSON, sem mais texto: { "follow_ups": ["sugestao 1", "sugestao 2
     try {
       $siTodos = @{ time = $false; memory = $false; chat = $false; notes = $false; knowledge = $false; channels = $false; web_search = $false; image_generation = $false; code_interpreter = $false; skills = $false; tasks = $false }
       $todosM = @((Invoke-RestMethod 'http://127.0.0.1:8080/api/models' -Headers $h).data | Where-Object { $_.id -and ($_.id -eq 'ia_local_auto.auto' -or ($_.id -notmatch 'ia_local|IA Local' -and -not $_.pipe)) })
+      # O PowerShell do Windows le as respostas do chat como se fossem Latin-1: o "✦" do Automatico voltava trocado por letras estranhas
+      # e ficava gravado assim no nome do modelo. Desfaz a troca (mesmo repetida); um nome normal fica como esta
+      function Sem-Trocas($t) {
+        $t = [string]$t
+        for ($v = 0; $v -lt 4; $v++) {
+          $ok1 = $true; foreach ($c in $t.ToCharArray()) { if ([int]$c -gt 255) { $ok1 = $false; break } }
+          if (-not $ok1) { break }
+          try { $d = (New-Object Text.UTF8Encoding($false, $true)).GetString([Text.Encoding]::GetEncoding(28591).GetBytes($t)) } catch { break }
+          if ($d -eq $t) { break }
+          $t = $d
+        }
+        return $t
+      }
       $nM = 0
       foreach ($mo in $todosM) {
         try {
           $ex = $null
           try { $ex = Invoke-RestMethod ('http://127.0.0.1:8080/api/v1/models/model?id=' + [uri]::EscapeDataString($mo.id)) -Headers $h } catch { }
+          if ($ex) { try { $ex = (Sem-Trocas ($ex | ConvertTo-Json -Depth 20 -Compress)) | ConvertFrom-Json } catch { } }
           if ($ex) {
             $metaH = @{}; if ($ex.meta) { $ex.meta.PSObject.Properties | ForEach-Object { $metaH[$_.Name] = $_.Value } }
             $capsH = @{}; if ($metaH.capabilities) { $metaH.capabilities.PSObject.Properties | ForEach-Object { $capsH[$_.Name] = $_.Value } }
             $capsH.builtin_tools = $false; $metaH.capabilities = $capsH; $metaH.builtinTools = $siTodos
-            $corpoM = @{ id = $ex.id; base_model_id = $ex.base_model_id; name = $ex.name; params = $ex.params; meta = $metaH; is_active = $true } | ConvertTo-Json -Depth 8
+            $corpoM = @{ id = $ex.id; base_model_id = $ex.base_model_id; name = (Sem-Trocas $ex.name); params = $ex.params; meta = $metaH; is_active = $true } | ConvertTo-Json -Depth 8
             Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/model/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoM)) | Out-Null
           } else {
-            $corpoM = @{ id = $mo.id; base_model_id = $null; name = $mo.name; params = @{}; is_active = $true; meta = @{ builtinTools = $siTodos; capabilities = @{ builtin_tools = $false } } } | ConvertTo-Json -Depth 8
+            $corpoM = @{ id = $mo.id; base_model_id = $null; name = (Sem-Trocas $mo.name); params = @{}; is_active = $true; meta = @{ builtinTools = $siTodos; capabilities = @{ builtin_tools = $false } } } | ConvertTo-Json -Depth 8
             Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/models/create' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoM)) | Out-Null
           }
           $nM++

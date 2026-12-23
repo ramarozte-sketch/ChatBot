@@ -10,6 +10,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
@@ -55,7 +56,7 @@ class ScreensTest {
         val a = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
         a.setTheme(android.R.style.Theme_Material_Light_NoActionBar)
         a.setContent { ChatLocalTheme(ThemeMode.LIGHT) { Surface { content() } } }
-        idle(2500)
+        idle(1200)
         val v = a.window.decorView
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
@@ -66,6 +67,7 @@ class ScreensTest {
 
     @Test
     fun ecras() {
+        org.junit.Assume.assumeTrue("demora 7 minutos: so com ECRAS=1", System.getenv("ECRAS") == "1")
         val connectors = javaClass.getResource("/conectores.json")!!.readText()
         val server = MockWebServer()
         var asked = 0
@@ -98,10 +100,11 @@ class ScreensTest {
         }
         vm.selectModel("qwen4-q4")
         assertTrue(vm.send("Que tempo faz amanhã?"))
-        idle(7000)
+        idle(6500)
         assertTrue("nao perguntou pela fila", asked > 0)
         assertEquals("abc", vm.ui.value.laptopBusy?.first)
         shot("fila") { ChatApp(vm, null) }
+        shot("orbe") { Column(Modifier.padding(20.dp)) { pt.rui.chatlocal.ui.ThinkingOrb(Modifier.size(200.dp)); pt.rui.chatlocal.ui.ThinkingText(null) } }
         vm.stop()
         idle(1000)
         assertEquals(null, vm.ui.value.laptopBusy)

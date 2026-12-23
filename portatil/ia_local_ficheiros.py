@@ -2186,7 +2186,7 @@ class Filter:
         if __event_emitter__:
             outro = await asyncio.to_thread(_fila_ocupada)
             if outro:
-                await __event_emitter__({"type": "status", "data": {"description": f"O portatil esta a responder a \u00ab{outro[:60]}\u00bb; este pedido vem a seguir (ver e parar: Monitor > ver e parar)", "done": True}})
+                await __event_emitter__({"type": "status", "data": {"description": f"O portátil está a responder a «{outro[:60]}». Este pedido vem a seguir (podes parar o outro no Painel › Ver e parar pedidos)", "done": True}})
         _fila_por(d, "a ler o pedido")
         trabalho = asyncio.ensure_future(self._inlet(body, __user__, __event_emitter__, __request__))
         try:

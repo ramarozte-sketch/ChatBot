@@ -170,7 +170,7 @@ class Pipe:
         self.valves = self.Valves()
 
     def pipes(self):
-        return [{"id": "auto", "name": "✦ Automatico (escolhe o modelo sozinho)"}]
+        return [{"id": "auto", "name": "✦ Automático (escolhe o modelo sozinho)"}]
 
     async def pipe(self, body: dict):
         return _em_fundo(self._pipe_sync, body)
