@@ -26,6 +26,7 @@ import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -376,7 +377,18 @@ private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean
         val picture = remember(b64) { ChatPicture(alt.ifBlank { "Imagem" }, mime, b64 = b64) }
         val bmp = pictureBitmap(picture, 1280)
         var aberta by remember { mutableStateOf(false) }
-        if (bmp != null) Image(bmp, alt, Modifier.fillMaxWidth().clip(shape).clickable { aberta = true }, contentScale = ContentScale.FillWidth)
+        // O tamanho esta no inicio do ficheiro: reserva-se logo o espaco, para a conversa abrir mesmo no fim
+        val ratio = remember(b64) {
+            runCatching {
+                val head = Base64.decode(b64.take(64_000).filterNot { it == '\n' || it == '\r' }.let { it.take(it.length / 4 * 4) }, Base64.DEFAULT)
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(head, 0, head.size, o)
+                if (o.outWidth > 0 && o.outHeight > 0) o.outWidth.toFloat() / o.outHeight else null
+            }.getOrNull()
+        }
+        val space = if (ratio != null) Modifier.fillMaxWidth().aspectRatio(ratio) else Modifier.fillMaxWidth()
+        if (bmp != null) Image(bmp, alt, space.clip(shape).clickable { aberta = true }, contentScale = ContentScale.FillWidth)
+        else if (ratio != null) Spacer(space.clip(shape).background(MaterialTheme.colorScheme.surfaceVariant))
         if (aberta) PictureViewer(picture) { aberta = false }
     }
 }
