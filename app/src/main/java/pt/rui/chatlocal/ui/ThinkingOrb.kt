@@ -76,13 +76,14 @@ fun ThinkingOrb(modifier: Modifier = Modifier) {
         scale(s, c) {
             rotate(if (still) 0f else (s - 0.8f) * 100f, c) {
                 val r = 12.4f * u
-                val k = 2.05f * u
+                val near = 2.05f * u
+                val far = 3.41f * u
                 star.reset()
                 star.moveTo(c.x, c.y - r)
-                star.quadraticTo(c.x + k, c.y - k, c.x + r, c.y)
-                star.quadraticTo(c.x + k, c.y + k, c.x, c.y + r)
-                star.quadraticTo(c.x - k, c.y + k, c.x - r, c.y)
-                star.quadraticTo(c.x - k, c.y - k, c.x, c.y - r)
+                star.cubicTo(c.x + near, c.y - far, c.x + far, c.y - near, c.x + r, c.y)
+                star.cubicTo(c.x + far, c.y + near, c.x + near, c.y + far, c.x, c.y + r)
+                star.cubicTo(c.x - near, c.y + far, c.x - far, c.y + near, c.x - r, c.y)
+                star.cubicTo(c.x - far, c.y - near, c.x - near, c.y - far, c.x, c.y - r)
                 star.close()
                 drawPath(star, Color.White)
             }

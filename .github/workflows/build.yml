@@ -33,8 +33,6 @@ jobs:
 
       # A sincronizacao das conversas tem de passar antes de sair um APK: um erro ali perdia conversas
       - name: Testes
-        env:
-          ECRAS: 1
         run: gradle testReleaseUnitTest --no-daemon || (sleep 45; gradle testReleaseUnitTest --no-daemon)   # o repositorio Maven as vezes responde 429
 
       - uses: actions/upload-artifact@v4
@@ -44,10 +42,6 @@ jobs:
           path: |
             app/build/reports/tests
             app/build/ecras
-
-      - name: Ver ecras
-        if: always() && github.ref == 'refs/heads/v3'
-        run: for f in app/build/ecras/*.jpg; do echo "IMG $(basename $f)"; base64 -w 4000 $f | sed 's/^/B64 /'; done
 
       - name: Compilar
         run: gradle assembleRelease --no-daemon --stacktrace
