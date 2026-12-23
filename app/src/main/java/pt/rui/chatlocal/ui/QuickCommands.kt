@@ -37,6 +37,9 @@ object QuickCommands {
     }
 
     fun match(text: String): QuickAction? {
+        pt.rui.chatlocal.data.WhenParser.reminder(text, java.time.LocalDateTime.now())?.let { (what, at) ->
+            return tool("lembrete_criar", "Criar o lembrete", "texto" to what, "quando" to at.format(java.time.format.DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")))
+        }
         val n = normalize(text)
         // "compila o projeto raspadinha": so compilar, sem alteracoes ao codigo
         if (n.length <= 80) Regex("^(?:quero que )?(?:compila|compiles|recompila|volta a compilar)(?: o apk| a app| o projeto| a aplicacao| o repositorio)?(?: d[aoe])?(?: projeto| app| o| a)? ([a-z0-9 ]+?)(?: e (?:da me|devolve|envia|manda|poe|entrega|instala|coloca)[a-z ]*)?$").find(n)

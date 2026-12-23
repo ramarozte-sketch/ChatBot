@@ -36,6 +36,8 @@ import pt.rui.chatlocal.ChatLocalApp
 import pt.rui.chatlocal.GenerationService
 import pt.rui.chatlocal.Routines
 import pt.rui.chatlocal.data.Routine
+import pt.rui.chatlocal.data.MemoryItem
+import pt.rui.chatlocal.PhoneTools
 import pt.rui.chatlocal.net.LaptopClient
 import pt.rui.chatlocal.net.LanScan
 import pt.rui.chatlocal.net.WakeOnLan
@@ -131,6 +133,8 @@ data class UiState(
     val imagePrompt: String = "",
     // Conectores
     val confirm: ToolConfirm? = null,
+    /** Enquanto se espera pela resposta: o outro pedido que o portatil esta a tratar (id, descricao). */
+    val laptopBusy: Pair<String, String>? = null,
     val connectors: List<Connector> = emptyList(),
     val locked: Boolean = false,
 ) {
@@ -192,12 +196,12 @@ class ChatViewModel(private val app: Application) {
     init {
         val s = store.loadSettings()
         speaker.rate = s.speechRate
-        viewModelScope.launch { delay(4000); syncPending(); delay(6000); syncAllFiles() }
+        viewModelScope.launch { delay(10_000); syncAllFiles() }
         _ui.value = UiState(
             settings = s,
             conversations = store.loadConversations(),
             projects = store.loadProjects(),
-            memory = store.loadMemory(),
+            memory = store.loadMemory().filterNot { it.deleted }.map { it.text },
             prompts = store.loadPrompts(),
             images = store.loadImages(),
             connectors = store.loadConnectors(),
@@ -340,7 +344,7 @@ class ChatViewModel(private val app: Application) {
         runCatching { api.listModels(Endpoint.cloud(s)) }
 
     fun saveSettings(s: Settings) {
-        if (s.syncOpenWebUI && !_ui.value.settings.syncOpenWebUI) viewModelScope.launch { delay(500); syncPending() }
+        if (s.syncOpenWebUI && !_ui.value.settings.syncOpenWebUI) viewModelScope.launch { delay(500); syncNow() }
         if (s.serviceAlerts != _ui.value.settings.serviceAlerts) runCatching { pt.rui.chatlocal.ServiceAlertWorker.schedule(app, s.serviceAlerts) }
         store.saveSettings(s)
         speaker.rate = s.speechRate
@@ -442,7 +446,8 @@ class ChatViewModel(private val app: Application) {
         val enabled = _ui.value.connectors.filter { it.enabled }
         val urls = enabled.map { it to connectorUrl(it) }
         val cacheKey = urls.joinToString("|") { (c, u) -> "${c.id}=$u=${c.auth.hashCode()}" }
-        if (!force && toolsCacheKey == cacheKey) toolsCache?.let { return it to emptyList() }
+        val phone = PhoneTools.tools(app, _ui.value.settings)
+        if (!force && toolsCacheKey == cacheKey) toolsCache?.let { return it + phone to emptyList() }
         val all = mutableListOf<McpTool>()
         val failed = mutableListOf<String>()
         val used = HashSet<String>()
@@ -469,10 +474,11 @@ class ChatViewModel(private val app: Application) {
             toolsCache = all
             toolsCacheKey = cacheKey
         }
-        return all to failed
+        return all + phone to failed
     }
 
     private suspend fun callConnectorTool(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
+        if (tool.connectorId == PhoneTools.ID) return PhoneTools.call(app, tool.callName, args)
         val c = _ui.value.connectors.firstOrNull { it.id == tool.connectorId } ?: return "Conector removido" to false
         var url = connectorUrl(c) ?: return "Sem endereço para ${c.name}" to false
         if (c.builtIn) {
@@ -618,21 +624,23 @@ class ChatViewModel(private val app: Application) {
     }
 
     // ---------------- Memoria ----------------
+    private fun setMemory(items: List<MemoryItem>) {
+        store.saveMemory(items)
+        _ui.update { it.copy(memory = items.filterNot { m -> m.deleted }.map { m -> m.text }) }
+    }
+
     fun addMemory(text: String) {
         val t = text.trim().removeSuffix(".")
         if (t.isBlank()) return
-        val list = (_ui.value.memory.filterNot { it.equals(t, true) } + t)
-        store.saveMemory(list)
-        _ui.update { it.copy(memory = list) }
+        setMemory(store.loadMemory().filterNot { it.text.equals(t, true) } + MemoryItem(t, System.currentTimeMillis()))
         toast("Guardado na memória")
+        viewModelScope.launch { syncSafe { syncMemory() } }
     }
 
     fun removeMemory(index: Int) {
-        val list = _ui.value.memory.toMutableList()
-        if (index !in list.indices) return
-        list.removeAt(index)
-        store.saveMemory(list)
-        _ui.update { it.copy(memory = list) }
+        val text = _ui.value.memory.getOrNull(index) ?: return
+        setMemory(store.loadMemory().map { if (it.text == text) MemoryItem(it.text, System.currentTimeMillis(), true) else it })
+        viewModelScope.launch { syncSafe { syncMemory() } }
     }
 
     // ---------------- Prompts guardados ----------------
@@ -682,7 +690,9 @@ class ChatViewModel(private val app: Application) {
 
     fun deleteChat(id: String) {
         if (_ui.value.streaming && _ui.value.genConvId == id) stop()
+        conversationNow(id)?.remoteId?.takeIf { _ui.value.settings.syncOpenWebUI }?.let { store.setPendingArchive(store.pendingArchive() + it) }
         store.deleteConversation(id)
+        viewModelScope.launch { syncJob?.join(); syncNow() }
         _ui.update { st ->
             st.copy(
                 conversations = st.conversations.filterNot { it.id == id },
@@ -692,7 +702,7 @@ class ChatViewModel(private val app: Application) {
     }
 
     fun renameChat(id: String, title: String) =
-        modifyChat(id) { it.copy(title = title.trim().ifBlank { it.title }, titled = true) }
+        modifyChat(id) { it.copy(title = title.trim().ifBlank { it.title }, titled = true) }.also { conversationNow(id)?.let(::pushRemote) }
 
     fun togglePin(id: String) = modifyChat(id) { it.copy(pinned = !it.pinned) }
 
@@ -771,136 +781,284 @@ class ChatViewModel(private val app: Application) {
     fun openRemoteChat(remote: RemoteChat) {
         viewModelScope.launch {
             try {
-                val obj = api.getRemoteChat(localEndpoint(), remote.id)
-                val chat = obj.optJSONObject("chat") ?: JSONObject()
-                val msgs = remoteMessages(chat)
-                if (msgs.isEmpty()) { toast("Esta conversa está vazia"); return@launch }
-                val model = chat.optJSONArray("models")?.optString(0).orEmpty()
-                val existing = _ui.value.conversations.firstOrNull { it.remoteId == remote.id }
-                val conv = (existing ?: Conversation(title = obj.optString("title", remote.title), remoteId = remote.id, fromLaptop = true))
-                    .copy(
-                        title = obj.optString("title", remote.title),
-                        messages = msgs,
-                        model = model,
-                        titled = true,
-                        updatedAt = System.currentTimeMillis(),
-                    )
-                store.saveConversation(conv)
-                _ui.update { st ->
-                    st.copy(conversations = store.loadConversations(), bg = stash(st), current = conv, pendingProjectId = null, temporary = false)
-                }
+                val id = _ui.value.conversations.firstOrNull { it.remoteId == remote.id }?.id ?: importRemote(remote)
+                if (id == null) { toast("Esta conversa está vazia"); return@launch }
+                openChat(id)
+            } catch (e: CancellationException) {
+                throw e
             } catch (e: Exception) {
                 toast("Não foi possível abrir a conversa: ${e.message}")
             }
         }
     }
 
-    private fun remoteMessages(chat: JSONObject): List<Message> {
+    // ---- As mesmas conversas nos dois lados. A regra: nunca apagar uma mensagem; se os dois mudaram, ficam as duas partes ----
+    private val syncMutex = Mutex()
+    private val conversationNow = { id: String -> _ui.value.let { st -> st.current?.takeIf { it.id == id } ?: st.bg?.takeIf { it.id == id } ?: st.conversations.firstOrNull { it.id == id } } }
+
+    /** Mensagens da conversa visivel no portatil, por ordem. */
+    private fun remotePath(chat: JSONObject): List<JSONObject> {
         val hist = chat.optJSONObject("history")
         val map = hist?.optJSONObject("messages")
-        val currentId = hist?.optString("currentId").orEmpty()
-        val ordered = mutableListOf<JSONObject>()
+        val currentId = if (hist == null || hist.isNull("currentId")) "" else hist.optString("currentId")
+        val ordered = ArrayDeque<JSONObject>()
         if (map != null && currentId.isNotBlank() && map.has(currentId)) {
+            val seen = HashSet<String>()
             var id: String? = currentId
-            var guard = 0
-            while (id != null && map.has(id) && guard++ < 2000) {
+            while (id != null && map.has(id) && seen.add(id)) {
                 val m = map.getJSONObject(id)
-                ordered.add(0, m)
+                ordered.addFirst(m)
                 id = if (m.isNull("parentId")) null else m.optString("parentId").ifBlank { null }
             }
         } else {
             val arr = chat.optJSONArray("messages") ?: JSONArray()
             for (i in 0 until arr.length()) ordered.add(arr.getJSONObject(i))
         }
-        return ordered.mapNotNull { o ->
-            val role = o.optString("role")
-            if (role != "user" && role != "assistant") return@mapNotNull null
-            Message(
-                id = o.optString("id").ifBlank { pt.rui.chatlocal.data.newId() },
-                role = role,
-                content = o.optString("content"),
-                model = o.optString("model"),
-                createdAt = o.optLong("timestamp", 0L) * 1000,
-            )
+        return ordered.filter { it.optString("id").isNotBlank() && it.optString("role") in setOf("user", "assistant") }
+    }
+
+    /** O texto de uma mensagem tal como vai para o portatil. */
+    private fun remoteText(m: Message): String = buildString {
+        append(if (m.role == "assistant") splitThinking(m.displayed().content).second else m.content)
+        m.attachments.filter { !it.isImage && it.text != null }.forEach { a ->
+            append("\n\nFicheiro anexado: ").append(a.name).append("\n```").append(a.name.substringAfterLast('.', "")).append('\n').append(a.text).append("\n```")
         }
     }
 
-    private fun toOpenWebUI(c: Conversation): JSONObject {
+    private fun cleanRemote(o: JSONObject): Pair<String, String> {
+        val raw = if (o.isNull("content")) "" else o.optString("content")
+        if (o.optString("role") == "user") return "" to raw
+        val (think, text) = splitThinking(raw)
+        return think to text.replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "").trim()   // endereco que so abre no PC
+    }
+
+    /** Mensagem nova do portatil, com as imagens. */
+    private suspend fun fromRemote(ep: Endpoint, o: JSONObject): Message {
+        val role = o.optString("role")
+        var (think, text) = cleanRemote(o)
+        val urls = LinkedHashSet<String>()
+        o.optJSONArray("files")?.let { f ->
+            for (i in 0 until f.length()) f.optJSONObject(i)?.takeIf { it.optString("type") == "image" || it.optString("content_type").startsWith("image/") }
+                ?.let { x -> urls += x.optString("url").ifBlank { x.optString("id") } }
+        }
+        val inline = Regex("!\\[[^\\]]*\\]\\((/api/v1/files/[^)\\s]+)\\)")
+        inline.findAll(text).forEach { urls += it.groupValues[1] }
+        val attachments = mutableListOf<Attachment>()
+        val images = mutableListOf<String>()
+        for (u in urls.filter { it.isNotBlank() }.take(8)) {
+            val b = api.remoteImage(ep, u) ?: continue
+            if (role == "user") attachments += Attachment("imagem.jpg", if (b.size > 4 && b[0] == 0x89.toByte()) "image/png" else "image/jpeg", base64 = Base64.encodeToString(b, Base64.NO_WRAP))
+            else {
+                val (w, h) = imageSize(b)
+                images += saveGenerated(b, "Imagem do portátil", "Portátil", w, h, 0).file
+                text = text.replace(Regex("!\\[[^\\]]*\\]\\(" + Regex.escape(u) + "\\)"), "").trim()
+            }
+        }
+        val ts = o.optDouble("timestamp", 0.0)
+        return Message(
+            id = o.optString("id"), role = role, content = text, thinking = think, model = if (o.isNull("model")) "" else o.optString("model"),
+            createdAt = if (ts > 0) (ts * 1000).toLong() else System.currentTimeMillis(), attachments = attachments, images = images,
+        )
+    }
+
+    /** Imagem de uma mensagem do telemovel, reduzida para nao encher a base de dados do portatil. */
+    private fun imageForRemote(bytes: ByteArray): JSONObject? = runCatching {
+        val b = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, b)
+        var sample = 1
+        while (maxOf(b.outWidth, b.outHeight) / (sample * 2) >= 1280) sample *= 2
+        val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = sample })
+        val out = java.io.ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 85, out)
+        JSONObject().put("type", "image").put("url", "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP))
+    }.getOrNull()
+
+    private fun toRemote(m: Message, parent: String?, models: JSONArray): JSONObject {
+        val d = m.displayed()
+        val files = JSONArray()
+        m.attachments.filter { it.isImage }.forEach { a -> runCatching { Base64.decode(a.base64.orEmpty(), Base64.NO_WRAP) }.getOrNull()?.let(::imageForRemote)?.let { files.put(it) } }
+        m.images.forEach { n -> File(store.imagesDir, n).takeIf { it.isFile }?.let { imageForRemote(it.readBytes()) }?.let { files.put(it) } }
+        val o = JSONObject().put("id", m.id).put("parentId", parent ?: JSONObject.NULL).put("childrenIds", JSONArray())
+            .put("role", m.role).put("content", remoteText(m)).put("timestamp", m.createdAt / 1000)
+        if (files.length() > 0) o.put("files", files)
+        if (m.role == "user") o.put("models", models)
+        else o.put("model", d.model.removePrefix(CLOUD_PREFIX)).put("modelName", d.model).put("done", true)
+        return o
+    }
+
+    /** Poe esta conversa igual nos dois lados. Devolve false se nao deu (sem rede, ou mudou a meio: fica para a proxima). */
+    private suspend fun syncOne(convId: String, importing: Boolean = false): Boolean = syncMutex.withLock {
+        val c = conversationNow(convId) ?: return true
+        if (c.temporary || c.detached || (c.messages.isEmpty() && !importing)) return true
+        if (_ui.value.streaming && _ui.value.genConvId == convId) return false
+        if (activeBase.isBlank()) resolveLocal() ?: return false
+        val ep = localEndpoint()
         val models = JSONArray().put(c.model.removePrefix(CLOUD_PREFIX))
-        val msgs = JSONArray()
-        val hist = JSONObject()
-        var parent: String? = null
-        c.messages.forEachIndexed { i, m ->
-            val d = m.displayed()
-            val o = JSONObject()
-                .put("id", m.id)
-                .put("parentId", parent ?: JSONObject.NULL)
-                .put("childrenIds", JSONArray().apply { c.messages.getOrNull(i + 1)?.let { put(it.id) } })
-                .put("role", m.role)
-                .put("content", if (m.role == "assistant") splitThinking(d.content).second else m.content)
-                .put("timestamp", m.createdAt / 1000)
-            if (m.role == "user") o.put("models", models)
-            else o.put("model", d.model.removePrefix(CLOUD_PREFIX)).put("modelName", d.model).put("done", true)
-            msgs.put(o)
-            hist.put(m.id, o)
-            parent = m.id
+        val remote = c.remoteId?.let { id ->
+            api.getRemoteChat(ep, id) ?: run {
+                // Apagada no portatil: aqui fica guardada, mas ja nao se envia (senao voltava a aparecer la).
+                // Se nao ha la nenhuma das nossas, o chat do portatil foi reinstalado: volta a enviar-se tudo
+                val ours = _ui.value.conversations.mapNotNull { it.remoteId }.toSet()
+                val reinstalled = api.listRemoteChats(ep).none { it.id in ours }
+                applySync(c, c.copy(remoteId = null, syncedLeaf = null, syncedTitle = "", detached = !reinstalled))
+                return true
+            }
         }
-        return JSONObject()
-            .put("title", c.title)
-            .put("models", models)
-            .put("params", JSONObject())
-            .put("messages", msgs)
-            .put("history", JSONObject().put("messages", hist).put("currentId", parent ?: JSONObject.NULL))
-            .put("tags", JSONArray())
-            .put("timestamp", c.updatedAt)
+        val chat = remote?.optJSONObject("chat") ?: JSONObject()
+        val path = remotePath(chat)
+        // O portatil ainda esta a escrever a resposta: espera pelo fim
+        path.lastOrNull()?.let { l -> if (l.optString("role") == "assistant" && !l.optBoolean("done", true) && System.currentTimeMillis() / 1000 - l.optDouble("timestamp", 0.0) < 900) return false }
+        val map = chat.optJSONObject("history")?.optJSONObject("messages") ?: JSONObject()
+        val known = map.keys().asSequence().toSet() + path.map { it.optString("id") }
+        val plan = pt.rui.chatlocal.data.SyncMerge.plan(c.messages.map { it.id }, path.map { it.optString("id") }, known, c.syncedLeaf)
+        // Mensagem posta outra vez na caixa para corrigir: o corte so conta quando a enviares
+        if (plan.push.isEmpty() && plan.moved && c.messages.size < path.size) return true
+        val byId = c.messages.associateBy { it.id }
+        val pathById = path.associateBy { it.optString("id") }
+        val merged = plan.order.mapNotNull { id ->
+            val mine = byId[id]
+            val theirs = pathById[id]
+            when {
+                mine == null -> theirs?.let { fromRemote(ep, it) }
+                // Texto corrigido a mao no portatil
+                theirs != null && mine.versions.isEmpty() && !mine.error -> cleanRemote(theirs).second.let { t ->
+                    if (t.isNotBlank() && t.trim() != remoteText(mine).trim() && mine.images.isEmpty()) mine.copy(content = t, attachments = mine.attachments.filter { it.isImage }) else mine
+                }
+                else -> mine
+            }
+        }
+        if (merged.isEmpty()) return true
+        val remoteTitle = remote?.optString("title").orEmpty()
+        val myTitleWins = remote == null || (c.title != c.syncedTitle && c.titled)
+        val title = if (myTitleWins || remoteTitle.isBlank()) c.title else remoteTitle
+        var at = remote?.optLong("updated_at") ?: 0L
+        var rid = c.remoteId
+        if (remote == null || plan.push.isNotEmpty() || plan.moved || (myTitleWins && title != remoteTitle)) {
+            plan.push.forEach { (id, parent) -> byId[id]?.let { map.put(id, withContext(Dispatchers.Default) { toRemote(it, parent, models) }) } }
+            // As ligacoes entre mensagens (cada uma sabe as seguintes)
+            map.keys().forEach { k -> map.getJSONObject(k).put("childrenIds", JSONArray()) }
+            map.keys().forEach { k -> map.getJSONObject(k).let { m -> if (!m.isNull("parentId")) map.optJSONObject(m.optString("parentId"))?.getJSONArray("childrenIds")?.put(k) } }
+            val body = JSONObject().put("title", title).put("history", JSONObject().put("messages", map).put("currentId", plan.leaf ?: JSONObject.NULL))
+            if (remote == null) body.put("models", models).put("params", JSONObject()).put("messages", JSONArray()).put("tags", JSONArray()).put("timestamp", c.updatedAt)
+            val saved = api.saveRemoteChat(ep, rid, body)
+            rid = saved.optString("id")
+            at = saved.optLong("updated_at")
+            if (remote == null && !c.fromLaptop) runCatching { laptopPost("conversa-par", JSONObject().put(rid, c.id)) }
+        }
+        val pulled = merged.size > c.messages.size || merged.lastOrNull()?.id != c.messages.lastOrNull()?.id
+        applySync(
+            c,
+            c.copy(
+                messages = merged, title = title, titled = c.titled || remote != null, remoteId = rid,
+                model = c.model.ifBlank { chat.optJSONArray("models")?.optString(0).orEmpty() },
+                updatedAt = if (pulled && at > 0) maxOf(c.updatedAt, at * 1000) else c.updatedAt,
+                followups = if (pulled) emptyList() else c.followups,
+                syncedLeaf = plan.leaf, syncedTitle = title, syncedAt = at,
+            ),
+        )
     }
 
-    /** Envia para o portatil as conversas que ainda la nao estao (feitas antes de ligar a sincronizacao ou sem rede). */
-    fun syncPending() {
+    /** Grava o resultado, a menos que a conversa tenha mudado entretanto (nesse caso junta-se da proxima vez). */
+    private fun applySync(before: Conversation, after: Conversation): Boolean {
+        val now = conversationNow(before.id) ?: return false
+        if (_ui.value.streaming && _ui.value.genConvId == before.id || now.messages.map { it.id } != before.messages.map { it.id }) {
+            // So o que nao mexe nas mensagens
+            if (now.remoteId == null && after.remoteId != null) _ui.update { st ->
+                val f = { x: Conversation -> if (x.id == before.id) x.copy(remoteId = after.remoteId) else x }
+                st.copy(current = st.current?.let(f), bg = st.bg?.let(f), conversations = st.conversations.map(f))
+            }
+            return false
+        }
+        // As mensagens que ja ca estavam ficam como estao agora (podem ter recebido ficheiros enquanto se falava com o portatil)
+        val mine = now.messages.associateBy { it.id }
+        val old = before.messages.associateBy { it.id }
+        val n = after.copy(messages = after.messages.map { m -> if (old[m.id] == m) mine[m.id] ?: m else m }, pinned = now.pinned, followups = if (after.followups.isEmpty()) after.followups else now.followups,
+            title = if (now.title != before.title) now.title else after.title)
+        if (n == now) return true
+        store.saveConversation(n)
+        _ui.update { st -> st.copy(conversations = store.loadConversations(), current = if (st.current?.id == n.id) n else st.current) }
+        return true
+    }
+
+    /** Traz uma conversa do portatil que ainda nao esta no telemovel. Devolve o id local, ou null se estiver vazia. */
+    private suspend fun importRemote(r: RemoteChat): String? {
+        val shell = Conversation(title = r.title, remoteId = r.id, fromLaptop = true, titled = true, updatedAt = r.updatedAt * 1000)
+        _ui.update { it.copy(conversations = it.conversations + shell) }
+        try {
+            syncOne(shell.id, importing = true)
+        } finally {
+            _ui.update { st -> st.copy(conversations = st.conversations.filterNot { it.id == shell.id && it.messages.isEmpty() }) }
+        }
+        return conversationNow(shell.id)?.id
+    }
+
+    private var syncJob: Job? = null
+    private var syncPausedUntil = 0L
+
+    /** Conversas e memoria iguais nos dois lados: ao abrir a app, ao voltar a ela e de 30 em 30 segundos com ela aberta. */
+    fun syncNow() {
         val s = _ui.value.settings
-        if (!s.syncOpenWebUI || !canSync()) return
-        val pend = _ui.value.conversations.filter { it.remoteId == null && !it.temporary && it.messages.isNotEmpty() }
-        if (pend.isEmpty()) return
-        viewModelScope.launch {
+        if (!s.syncOpenWebUI || !canSync() || syncJob?.isActive == true || System.currentTimeMillis() < syncPausedUntil) return
+        syncJob = viewModelScope.launch {
             try {
-                if (activeBase.isBlank()) resolveLocal()
-                for (c in pend) {
-                    val id = api.saveRemoteChat(localEndpoint(), null, toOpenWebUI(c))
-                    val latest = store.loadConversations().firstOrNull { it.id == c.id } ?: c
-                    store.saveConversation(latest.copy(remoteId = id))
+                if (activeBase.isBlank()) resolveLocal() ?: run { syncPausedUntil = System.currentTimeMillis() + 300_000; return@launch }
+                store.pendingArchive().forEach { id ->
+                    api.archiveRemoteChat(localEndpoint(), id)
+                    store.setPendingArchive(store.pendingArchive() - id)
                 }
-                _ui.update { it.copy(conversations = store.loadConversations()) }
+                val list = api.listRemoteChats(localEndpoint()).filterNot { it.title.startsWith("[Teste]") }
+                val seen = list.associateBy { it.id }
+                val mine = _ui.value.conversations
+                for (c in mine) {
+                    if (c.temporary || c.detached || c.messages.isEmpty()) continue
+                    val r = c.remoteId?.let { seen[it] }
+                    if (c.remoteId == null || (r != null && r.updatedAt != c.syncedAt) || c.syncedLeaf != c.messages.last().id || (c.titled && c.title != c.syncedTitle)) syncSafe { syncOne(c.id) }
+                }
+                val have = mine.mapNotNull { it.remoteId }.toSet()
+                list.filter { it.id !in have }.sortedByDescending { it.updatedAt }.take(30).forEach { r -> syncSafe { importRemote(r) } }
+                _ui.update { it.copy(remoteChats = list) }
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // sem rede: tenta outra vez na proxima abertura da app
+                // sem rede ou portatil desligado: tenta outra vez mais tarde
+                if (isConnectionError(e)) { activeBase = ""; return@launch }
+            }
+            syncSafe { syncMemory() }
+        }
+    }
+
+    /** Uma conversa com problemas nao pode impedir as outras. */
+    private suspend fun syncSafe(block: suspend () -> Unit) {
+        try { block() } catch (e: CancellationException) { throw e } catch (e: Exception) { android.util.Log.w("ChatLocal", "sincronizar", e) }
+    }
+
+    private suspend fun syncMemory() {
+        if (_ui.value.connectors.none { it.builtIn && it.enabled }) return
+        val sent = store.loadMemory()
+        val (base, key) = laptopTarget() ?: return
+        val back = store.memoryFromJson(JSONArray(laptop.call(base, key, "memoria", JSONObject().put("itens", store.memoryToJson(sent)).toString())))
+        if (store.loadMemory() != sent) return   // mudou entretanto: fica para a proxima
+        if (back != sent) setMemory(back)
+    }
+
+    private var foregroundJob: Job? = null
+
+    fun onForeground() {
+        foregroundJob?.cancel()
+        syncPausedUntil = 0
+        foregroundJob = viewModelScope.launch {
+            delay(1500)
+            while (ChatLocalApp.inForeground) {
+                syncNow()
+                delay(30_000)
             }
         }
     }
 
     private fun pushRemote(c: Conversation) {
         val s = _ui.value.settings
-        if (!s.syncOpenWebUI || !canSync() || c.temporary || c.messages.isEmpty()) return
-        viewModelScope.launch {
-            try {
-                val id = api.saveRemoteChat(localEndpoint(), c.remoteId, toOpenWebUI(c))
-                if (id != c.remoteId) {
-                    val latest = _ui.value.conversations.firstOrNull { it.id == c.id } ?: c
-                    val n = latest.copy(remoteId = id)
-                    store.saveConversation(n)
-                    _ui.update { st ->
-                        st.copy(
-                            conversations = store.loadConversations(),
-                            current = if (st.current?.id == n.id) st.current?.copy(remoteId = id) else st.current,
-                        )
-                    }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                // Sincronizacao em segundo plano: falhas nao interrompem a conversa
-            }
-        }
+        if (!s.syncOpenWebUI || !canSync() || c.temporary) return
+        viewModelScope.launch { syncSafe { syncOne(c.id) } }
     }
 
     // ---------------- Projetos ----------------
@@ -1234,7 +1392,7 @@ class ChatViewModel(private val app: Application) {
         )
         _ui.update { it.copy(current = conv, attachments = emptyList(), pendingProjectId = null) }
         val quick = if (st.settings.quickCommands && user.attachments.isEmpty()) QuickCommands.match(user.content) else null
-        if (quick != null && (quick is QuickAction.WakeLaptop || _ui.value.connectors.any { it.builtIn && it.enabled })) {
+        if (quick != null && (quick is QuickAction.WakeLaptop || (quick is QuickAction.Tool && quick.name == "lembrete_criar" && st.settings.phoneReminders) || _ui.value.connectors.any { it.builtIn && it.enabled })) {
             runQuick(conv, quick)
         } else {
             runAssistant(conv, model)
@@ -1254,9 +1412,9 @@ class ChatViewModel(private val app: Application) {
                 text = when (action) {
                     is QuickAction.WakeLaptop -> wakeLaptop()
                     is QuickAction.Tool -> {
-                        val (tools, _) = loadTools()
-                        val tool = tools.firstOrNull { it.callName == action.name && _ui.value.connectors.firstOrNull { c -> c.id == it.connectorId }?.builtIn == true }
-                            ?: throw IOException("O conector \"${action.name}\" não está disponível (o portátil está ligado e com o servidor de conectores atualizado?)")
+                        val tools = PhoneTools.tools(app, _ui.value.settings).filter { it.name == action.name }.ifEmpty { loadTools().first }
+                        val tool = tools.firstOrNull { it.callName == action.name && it.connectorId == PhoneTools.ID || it.callName == action.name && _ui.value.connectors.firstOrNull { c -> c.id == it.connectorId }?.builtIn == true }
+                            ?: throw IOException("O conector \"${action.name}\" não está disponível. Vê em Definições › Conectores se está ligado e com os dados preenchidos, e se o portátil está ligado.")
                         val allowed = tool.readOnly || !_ui.value.settings.confirmActions || askConfirm(tool.copy(title = action.label), action.args)
                         if (!allowed) {
                             ok = false
@@ -1422,9 +1580,32 @@ class ChatViewModel(private val app: Application) {
     }
 
     /** Endereco da pagina do Monitor (recursos do portatil e velocidade dos modelos). */
-    suspend fun laptopMonitorUrl(): String? {
+    suspend fun laptopPageUrl(page: String, query: String = ""): String? {
         val (base, key) = laptopTarget() ?: return null
-        return "$base/estado/monitor?k=${java.net.URLEncoder.encode(key, "UTF-8")}"
+        return "$base/estado/$page?k=${java.net.URLEncoder.encode(key, "UTF-8")}" + if (query.isBlank()) "" else "&$query"
+    }
+
+    private suspend fun laptopPost(path: String, body: JSONObject): String {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        return laptop.call(base, key, path, body.toString())
+    }
+
+    /** Conectores do portatil: quais estao ligados e o que falta preencher. */
+    suspend fun laptopConnectors(change: JSONObject? = null): Result<JSONArray> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        JSONArray(laptop.call(base, key, "conectores", change?.toString())).also { if (change != null) toolsCacheKey = "" }
+    }
+
+    suspend fun testLaptopConnector(id: String): Result<String> = safely { JSONObject(laptopPost("conector-testar", JSONObject().put("id", id))).optString("resultado") }
+
+    /** O que o portatil esta a fazer agora (respostas e imagens). */
+    suspend fun laptopQueue(): Result<List<JSONObject>> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        JSONArray(laptop.call(base, key, "fila")).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+    }
+
+    fun stopLaptopJob(id: String) {
+        viewModelScope.launch { toast(safely { JSONObject(laptopPost("parar", JSONObject().put("id", id))).optString("resultado") }.getOrElse { "Não consegui parar: ${it.message}" }) }
     }
 
     suspend fun laptopFilesTabUrl(): String? {
@@ -1580,7 +1761,7 @@ class ChatViewModel(private val app: Application) {
         val model = (helperModelName() ?: s.defaultModel.ifBlank { _ui.value.selectedModel }).removePrefix(CLOUD_PREFIX)
         if (model.isBlank() || model == AUTO_MODEL) throw IOException("Escolhe o modelo rápido nas Definições")
         val ep = localEndpoint()
-        val tools = if (_ui.value.connectors.any { it.enabled }) runCatching { loadTools().first }.getOrDefault(emptyList()).filter { it.readOnly } else emptyList()
+        val tools = if (_ui.value.connectors.any { it.enabled }) runCatching { loadTools().first }.getOrDefault(emptyList()).filter { it.readOnly && it.name !in PhoneTools.NOT_IN_ROUTINES } else PhoneTools.tools(app, s).filter { it.readOnly && it.name !in PhoneTools.NOT_IN_ROUTINES }
         val toolsJson = if (tools.isEmpty()) null else toolsToJson(tools)
         val now = java.text.SimpleDateFormat("EEEE, d 'de' MMMM 'de' yyyy, HH:mm", java.util.Locale.forLanguageTag("pt-PT")).format(java.util.Date())
         val msgs = JSONArray()
@@ -1690,6 +1871,22 @@ class ChatViewModel(private val app: Application) {
             var err: String? = null
             var isCloud = model.startsWith(CLOUD_PREFIX)
             var realModel = model.removePrefix(CLOUD_PREFIX)
+            // O portatil responde a um pedido de cada vez: se ha outro a frente, mostra qual e deixa para-lo
+            val watcher = viewModelScope.launch {
+                delay(5000)
+                while (firstAt == 0L && !isCloud) {
+                    val mine = setOfNotNull("app-${conv.id}", conv.remoteId)
+                    val other = laptopQueue().getOrNull()?.firstOrNull { it.optString("conversa") !in mine && it.optString("fase").startsWith("a ") }
+                    _ui.update { st ->
+                        st.copy(laptopBusy = other?.let { o ->
+                            val s = if (o.isNull("segundos")) 0 else o.optInt("segundos")
+                            o.optString("id") to "«${o.optString("pedido").ifBlank { "outro pedido" }}»" + (if (s >= 90) " (há ${s / 60} min)" else if (s > 0) " (há $s s)" else "")
+                        })
+                    }
+                    delay(4000)
+                }
+                _ui.update { it.copy(laptopBusy = null) }
+            }
             try {
                 prepareContext()
                 setStatus(null)
@@ -1723,7 +1920,7 @@ class ChatViewModel(private val app: Application) {
                     updateAssistant(assistant.id) { it.copy(model = realModel) }
                 }
                 // Conectores disponiveis (servidor MCP no portatil)
-                val tools: List<McpTool> = if (aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && _ui.value.connectors.any { it.enabled }) {
+                val tools: List<McpTool> = if (aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && (_ui.value.connectors.any { it.enabled } || PhoneTools.tools(app, s).isNotEmpty())) {
                     setStatus("A ligar aos conectores…")
                     val (list, failed) = loadTools()
                     setStatus(null)
@@ -1774,6 +1971,7 @@ class ChatViewModel(private val app: Application) {
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
                 val payload = if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
                 val toolUses = mutableListOf<ToolUse>()
+                var leuEmail = history.any { m -> m.toolUses.any { it.name.startsWith("E-mail") } }
                 var viaProxy = true
                 var attempt = 0
                 var round = 0
@@ -1901,10 +2099,12 @@ class ChatViewModel(private val app: Application) {
                         val args = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
                         val outcome: Pair<String, Boolean> = when {
                             tool == null -> "Ferramenta desconhecida: ${pc.name}" to false
-                            s.confirmActions && !tool.readOnly && !askConfirm(tool, args) ->
+                            // Depois de ler e-mails confirma-se sempre: um e-mail pode trazer ordens escondidas
+                            (s.confirmActions || leuEmail) && !tool.readOnly && !askConfirm(tool, args) ->
                                 "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
                             else -> {
                                 setStatus("A usar: ${tool.title}…")
+                                if (tool.callName.startsWith("email_")) leuEmail = true
                                 try {
                                     callConnectorTool(tool, args)
                                 } catch (e: CancellationException) {
@@ -1931,6 +2131,8 @@ class ChatViewModel(private val app: Application) {
             } catch (e: Exception) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
+                watcher.cancel()
+                _ui.update { it.copy(laptopBusy = null) }
                 val finalText = synchronized(text) { text.toString() }
                     .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
                     .replace(FILE_MARK, "")
@@ -2183,9 +2385,11 @@ class ChatViewModel(private val app: Application) {
                 }
             }
             if (withTools) {
-                val names = st.connectors.filter { it.enabled }.joinToString(", ") { it.name }
+                val phone = PhoneTools.tools(app, s)
+                val names = (st.connectors.filter { it.enabled }.map { it.name } + listOfNotNull("Telemóvel".takeIf { phone.isNotEmpty() })).joinToString(", ")
                 append("\n\nTens acesso a conectores (ferramentas): ").append(names).append(". ")
-                append("O conector do portátil inclui Tesla (Tessie), produção solar Growatt, TV Sony Bravia, soundbar Samsung, GitHub e ficheiros do PC. ")
+                append("O conector do portátil pode incluir Tesla, solar, TV, soundbar, GitHub, ficheiros do PC, notas e listas, luz e meteorologia, e-mail e Home Assistant. ")
+                if (phone.isNotEmpty()) append("Do telemóvel: agenda, lembretes e localização, conforme o que estiver ligado. ")
                 append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
                 append("Depois de usares um conector, responde com base no resultado, de forma curta. ")
                 append("Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (uma vez por zona) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir.")

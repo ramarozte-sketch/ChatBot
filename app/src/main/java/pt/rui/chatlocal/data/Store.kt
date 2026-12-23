@@ -64,6 +64,9 @@ class Store(context: Context) {
         cloudFallback = prefs.getBoolean("cloudFallback", true),
         whisperDictation = prefs.getBoolean("whisperDictation", false),
         serviceAlerts = prefs.getBoolean("serviceAlerts", false),
+        phoneCalendar = prefs.getBoolean("phoneCalendar", false),
+        phoneReminders = prefs.getBoolean("phoneReminders", true),
+        phoneLocation = prefs.getBoolean("phoneLocation", false),
     )
 
     private fun str(key: String): String = prefs.getString(key, "") ?: ""
@@ -114,6 +117,9 @@ class Store(context: Context) {
             .putBoolean("cloudFallback", s.cloudFallback)
             .putBoolean("whisperDictation", s.whisperDictation)
             .putBoolean("serviceAlerts", s.serviceAlerts)
+            .putBoolean("phoneCalendar", s.phoneCalendar)
+            .putBoolean("phoneReminders", s.phoneReminders)
+            .putBoolean("phoneLocation", s.phoneLocation)
             .apply()
     }
 
@@ -211,14 +217,30 @@ class Store(context: Context) {
     }
 
     // ---------- Memoria ----------
-    fun loadMemory(): List<String> = runCatching {
+    /** Inclui os factos apagados, para que o portatil tambem os apague. As versoes antigas guardavam so os textos. */
+    fun loadMemory(): List<MemoryItem> = runCatching {
         val arr = JSONArray(memoryFile.readText())
-        (0 until arr.length()).map { arr.getString(it) }
+        (0 until arr.length()).map { i ->
+            val o = arr.optJSONObject(i)
+            if (o == null) MemoryItem(arr.getString(i), 1) else MemoryItem(o.getString("texto"), o.optLong("t", 1), o.optBoolean("apagado", false))
+        }
     }.getOrDefault(emptyList())
 
-    fun saveMemory(list: List<String>) {
-        memoryFile.writeText(JSONArray().apply { list.forEach { put(it) } }.toString())
+    fun saveMemory(list: List<MemoryItem>) {
+        val tmp = File(memoryFile.path + ".tmp")
+        tmp.writeText(memoryToJson(list).toString())
+        tmp.renameTo(memoryFile)
     }
+
+    fun memoryToJson(list: List<MemoryItem>): JSONArray =
+        JSONArray().apply { list.forEach { put(JSONObject().put("texto", it.text).put("t", it.t).put("apagado", it.deleted)) } }
+
+    fun memoryFromJson(arr: JSONArray): List<MemoryItem> =
+        (0 until arr.length()).map { arr.getJSONObject(it) }.map { MemoryItem(it.getString("texto"), it.optLong("t", 1), it.optBoolean("apagado", false)) }
+
+    /** Conversas eliminadas aqui que ainda faltam arquivar no portatil (sem ligacao na altura). */
+    fun pendingArchive(): Set<String> = prefs.getStringSet("porArquivar", emptySet()).orEmpty().toSet()
+    fun setPendingArchive(ids: Set<String>) = prefs.edit().putStringSet("porArquivar", ids).apply()
 
     // ---------- Prompts guardados ----------
     fun loadPrompts(): List<SavedPrompt> = runCatching {
@@ -330,6 +352,10 @@ class Store(context: Context) {
         .put("titled", c.titled)
         .put("remoteId", c.remoteId ?: JSONObject.NULL)
         .put("fromLaptop", c.fromLaptop)
+        .put("syncedLeaf", c.syncedLeaf ?: JSONObject.NULL)
+        .put("syncedTitle", c.syncedTitle)
+        .put("syncedAt", c.syncedAt)
+        .put("detached", c.detached)
         .put("followups", JSONArray().apply { c.followups.forEach { put(it) } })
         .put("messages", JSONArray().apply { c.messages.forEach { put(msgToJson(it)) } })
 
@@ -346,6 +372,10 @@ class Store(context: Context) {
             titled = o.optBoolean("titled", false),
             remoteId = if (o.isNull("remoteId")) null else o.optString("remoteId").ifBlank { null },
             fromLaptop = o.optBoolean("fromLaptop", false),
+            syncedLeaf = if (o.isNull("syncedLeaf")) null else o.optString("syncedLeaf").ifBlank { null },
+            syncedTitle = o.optString("syncedTitle"),
+            syncedAt = o.optLong("syncedAt", 0L),
+            detached = o.optBoolean("detached", false),
             followups = (0 until fu.length()).map { fu.getString(it) },
             messages = (0 until arr.length()).map { msgFromJson(arr.getJSONObject(it)) },
         )

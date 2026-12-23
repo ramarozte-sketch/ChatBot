@@ -236,7 +236,7 @@ class ApiClient {
 
     // ---------------- Open WebUI: conversas (sincronizacao) ----------------
     suspend fun listRemoteChats(ep: Endpoint): List<RemoteChat> = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url(ep.base + "/api/v1/chats/?page=1").auth(ep).get().build()
+        val req = Request.Builder().url(ep.base + "/api/v1/chats/?page=1&include_pinned=true&include_folders=true").auth(ep).get().build()
         http.newCall(req).execute().use { r ->
             val body = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException(httpError(r.code, body))
@@ -248,24 +248,45 @@ class ApiClient {
         }
     }
 
-    suspend fun getRemoteChat(ep: Endpoint, id: String): JSONObject = withContext(Dispatchers.IO) {
+    /** Conversa do portatil, ou null se ja la nao existir (o Open WebUI responde 401 "could not find" nesse caso). */
+    suspend fun getRemoteChat(ep: Endpoint, id: String): JSONObject? = withContext(Dispatchers.IO) {
         val req = Request.Builder().url(ep.base + "/api/v1/chats/$id").auth(ep).get().build()
         http.newCall(req).execute().use { r ->
             val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful && body.contains("could not find", true)) return@withContext null
             if (!r.isSuccessful) throw IOException(httpError(r.code, body))
             JSONObject(body)
         }
     }
 
-    /** Cria (id nulo) ou atualiza uma conversa no Open WebUI. Devolve o id. */
-    suspend fun saveRemoteChat(ep: Endpoint, id: String?, chat: JSONObject): String = withContext(Dispatchers.IO) {
+    /** Arquiva no portatil (sai da lista, mas pode ser recuperada em Definicoes > Arquivadas). */
+    suspend fun archiveRemoteChat(ep: Endpoint, id: String) = withContext(Dispatchers.IO) {
+        val cur = getRemoteChat(ep, id) ?: return@withContext
+        if (cur.optBoolean("archived")) return@withContext   // o pedido alterna: nao a voltar a por na lista
+        val req = Request.Builder().url(ep.base + "/api/v1/chats/$id/archive").auth(ep).post(ByteArray(0).toRequestBody()).build()
+        http.newCall(req).execute().use { r -> if (!r.isSuccessful) throw IOException(httpError(r.code, r.body?.string().orEmpty())) }
+    }
+
+    /** Imagem de uma mensagem do portatil: "data:..." ou um ficheiro do Open WebUI. */
+    suspend fun remoteImage(ep: Endpoint, url: String): ByteArray? = withContext(Dispatchers.IO) {
+        if (url.startsWith("data:")) return@withContext runCatching { android.util.Base64.decode(url.substringAfter("base64,"), android.util.Base64.DEFAULT) }.getOrNull()
+        val path = if (url.startsWith("/api/v1/files/")) url else if (Regex("^[0-9a-f-]{36}$").matches(url)) "/api/v1/files/$url/content" else return@withContext null
+        runCatching {
+            medium.newCall(Request.Builder().url(ep.base + path).auth(ep).get().build()).execute().use { r ->
+                if (!r.isSuccessful || (r.body?.contentLength() ?: 0) > 20_000_000) null else r.body?.bytes()
+            }
+        }.getOrNull()
+    }
+
+    /** Cria (id nulo) ou atualiza uma conversa no Open WebUI. Devolve a resposta (id, updated_at...). */
+    suspend fun saveRemoteChat(ep: Endpoint, id: String?, chat: JSONObject): JSONObject = withContext(Dispatchers.IO) {
         val url = ep.base + if (id == null) "/api/v1/chats/new" else "/api/v1/chats/$id"
         val body = JSONObject().put("chat", chat).toString().toRequestBody(json)
         val req = Request.Builder().url(url).auth(ep).post(body).build()
         http.newCall(req).execute().use { r ->
             val txt = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException(httpError(r.code, txt))
-            JSONObject(txt).optString("id").ifBlank { id ?: throw IOException("O servidor não devolveu o id") }
+            JSONObject(txt).also { if (it.optString("id").isBlank()) throw IOException("O servidor não devolveu o id") }
         }
     }
 

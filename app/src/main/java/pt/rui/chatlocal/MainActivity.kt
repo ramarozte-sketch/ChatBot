@@ -65,6 +65,7 @@ class MainActivity : FragmentActivity() {
             System.currentTimeMillis() - backgroundAt > LOCK_AFTER_MS
         ) vm.setLocked(true)
         backgroundAt = 0L
+        vm.onForeground()
     }
 
     override fun onStop() {

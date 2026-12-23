@@ -37,14 +37,18 @@ _lock = threading.Lock()
 def cfg() -> dict:
     """Le o config.json sempre de novo (podes edita-lo sem reiniciar)."""
     try:
-        return json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        return json.loads(CONFIG_PATH.read_text(encoding="utf-8-sig"))
     except Exception:
         return {}
 
 
 def save_cfg(c: dict) -> None:
+    if not c.get("token") and CONFIG_PATH.exists() and CONFIG_PATH.stat().st_size > 20:
+        raise RuntimeError("O config.json dos conectores esta ilegivel: nao escrevo por cima (corre o instalador para o reparar)")
     with _lock:
-        CONFIG_PATH.write_text(json.dumps(c, indent=2, ensure_ascii=False), encoding="utf-8")
+        tmp = CONFIG_PATH.with_name("config.json.tmp")
+        tmp.write_text(json.dumps(c, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, CONFIG_PATH)
 
 
 def need(key: str, what: str) -> str:
@@ -85,6 +89,11 @@ import functools
 import re as _re
 
 _pendentes: dict = {}
+try:
+    import pessoal   # notas, memoria, e-mail, luz, Home Assistant, historico, fila e definicoes
+except Exception as _e_pessoal:   # sem ele o resto dos conectores continua a funcionar
+    pessoal = None
+    print("pessoal.py nao carregado:", _e_pessoal)
 _ESPERA_MIN_S = 6      # uma repeticao imediata do modelo nao conta como autorizacao do utilizador
 _VALIDADE_S = 300
 
@@ -98,7 +107,10 @@ def _cliente_web() -> bool:
 
 
 def _guarda_web(nome: str, args: tuple, kwargs: dict):
-    if str(cfg().get("aceitar_acoes_web", "manual")).strip().lower() == "auto" or not _cliente_web():
+    if not _cliente_web():
+        return None
+    # Depois de ler e-mails pede-se sempre autorizacao, mesmo no modo automatico: um e-mail pode trazer ordens escondidas
+    if str(cfg().get("aceitar_acoes_web", "manual")).strip().lower() == "auto" and not (pessoal and pessoal.email_recente()):
         return None
     agora = time.time()
     for k in [k for k, v in _pendentes.items() if v[1] < agora]:
@@ -565,6 +577,12 @@ def _ler_repo(repo: str, caminho: str, ref: str = "") -> tuple:
     return git, sha, dentro, (_abrir_zip(dados).read(dentro) if dentro else dados), dados
 
 
+def _historico(tipo: str, alvo: dict, antes: bytes | None, depois: bytes, conversa: str | None = None) -> None:
+    """Para se poder ver a diferenca e anular (pagina Alteracoes)."""
+    if pessoal:
+        pessoal.registar_alteracao(tipo, alvo, antes, depois, _contexto_conversa()[0] if conversa is None else conversa)
+
+
 def _gravar_repo(repo: str, git: str, sha: str, dentro: str, novo: bytes, dados_git: bytes, mensagem: str, ref: str = "") -> str:
     """Commit de um ficheiro; se estiver dentro de um zip, refaz o zip mantendo tudo o resto igual."""
     import zipfile
@@ -881,6 +899,7 @@ def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str
         return (f"NAO gravei: o ficheiro atual tem {len(atual)} caracteres e o novo so {len(conteudo)}, por isso ia perder-se codigo. "
                 "Usa github_editar para mudar so as partes necessarias.")
     c = _gravar_repo(repo, git, sha, dentro, conteudo.encode("utf-8"), dados, mensagem, ramo)
+    _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual if atual or (sha and not dentro) else None, conteudo.encode("utf-8"))
     return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''}. Para obter o APK com esta alteracao usa github_compilar."
 
 
@@ -932,8 +951,9 @@ def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str
         return "NAO alterei nada. " + erro
     if novo == texto.replace("\r\n", "\n"):
         return "Nada mudou: o texto novo e igual ao que la estava."
-    c = _gravar_repo(repo, git, sha, dentro, (novo.replace("\n", "\r\n") if crlf else novo).encode("utf-8"), dados,
-                     mensagem or f"Altera {(dentro or git).split('/')[-1]}", ramo)
+    final = (novo.replace("\n", "\r\n") if crlf else novo).encode("utf-8")
+    c = _gravar_repo(repo, git, sha, dentro, final, dados, mensagem or f"Altera {(dentro or git).split('/')[-1]}", ramo)
+    _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual, final)
     return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''} alterado. Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK."
 
 
@@ -1130,9 +1150,11 @@ def pc_escrever(caminho: str, conteudo: str) -> str:
     """Cria ou substitui um ficheiro de texto no portatil, em qualquer pasta (guarda uma copia .bak do anterior)."""
     p = _safe_escrita(caminho)
     p.parent.mkdir(parents=True, exist_ok=True)
-    if p.exists():
-        p.with_suffix(p.suffix + ".bak").write_bytes(p.read_bytes())
+    antes = p.read_bytes() if p.exists() else None
+    if antes is not None:
+        p.with_suffix(p.suffix + ".bak").write_bytes(antes)
     p.write_text(conteudo, encoding="utf-8")
+    _historico("pc", {"caminho": str(p)}, antes, p.read_bytes())
     return f"Guardado: {p} ({len(conteudo)} caracteres)." + _espelhar(str(p))
 
 
@@ -1290,6 +1312,38 @@ def _slug(t: str, n: int = 40) -> str:
     return (_re.sub(r"[^A-Za-z0-9._-]+", "-", t).strip("-._") or "x")[:n]
 
 
+PARES = Path.home() / "IA-Local-pessoal" / "conversas.json"
+
+
+def _pasta_web(chat: str) -> str:
+    """Pasta dos ficheiros de uma conversa do chat web. Se a conversa comecou no telemovel e continuou no PC, e a do telemovel."""
+    p = "web-" + _slug(chat)
+    try:
+        par = json.loads(PARES.read_text(encoding="utf-8")).get(chat)
+        if par and not (FICHEIROS_DIR / p).is_dir():
+            return "web-" + _slug("app-" + par)
+    except (OSError, ValueError, AttributeError):
+        pass
+    return p
+
+
+def _emparelhar(pares: dict) -> dict:
+    """{id no chat web: id no telemovel}"""
+    with _lock:
+        try:
+            m = json.loads(PARES.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            m = {}
+        novos = {str(k): str(v) for k, v in pares.items() if re.fullmatch(r"[A-Za-z0-9-]{8,60}", str(k)) and re.fullmatch(r"[A-Za-z0-9-]{8,60}", str(v))}
+        if any(m.get(k) != v for k, v in novos.items()):
+            m = dict(list({**m, **novos}.items())[-3000:])
+            PARES.parent.mkdir(parents=True, exist_ok=True)
+            tmp = PARES.with_suffix(".tmp")
+            tmp.write_text(json.dumps(m), encoding="utf-8")
+            os.replace(tmp, PARES)
+    return {"pares": len(novos)}
+
+
 def _contexto_conversa() -> tuple[str, str, str]:
     """(pasta, titulo, origem) da conversa que chamou a ferramenta (a app manda ?conversa=&titulo=; o Open WebUI manda um cabecalho)."""
     try:
@@ -1308,7 +1362,7 @@ def _contexto_conversa() -> tuple[str, str, str]:
         return (velha if (FICHEIROS_DIR / velha).is_dir() and not (FICHEIROS_DIR / nova).is_dir() else nova), titulo, "telemovel"
     web = h.get("x-openwebui-chat-id") or ""
     if web:
-        return "web-" + _slug(web), "", "web"
+        return _pasta_web(web), "", "web"
     return "geral-" + time.strftime("%Y-%m-%d"), "Sem conversa identificada", "geral"
 
 
@@ -1470,9 +1524,11 @@ def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: 
     if titulo or not meta.exists():
         meta.write_text(json.dumps({"titulo": titulo, "origem": origem}, ensure_ascii=False), encoding="utf-8")
     f = d / n
-    if f.exists():
-        f.with_name(f.name + ".anterior").write_bytes(f.read_bytes())
+    antes = f.read_bytes() if f.exists() else None
+    if antes is not None:
+        f.with_name(f.name + ".anterior").write_bytes(antes)
     f.write_bytes(b)
+    _historico("ficheiro", {"nome": n, "caminho": str(f)}, antes, b, pasta)
     if Path(n).suffix.lower() in (".xlsx", ".docx", ".pptx", ".pdf"):
         (d / ("_fonte_" + n + ".txt")).write_text(conteudo, encoding="utf-8")   # texto de origem, para a IA poder alterar o ficheiro depois
     return n, len(b), f
@@ -3131,9 +3187,12 @@ th:first-child,td:first-child{text-align:left}.ring{width:130px;height:130px;mar
   <div class="s" id="cx" style="text-align:center"></div></div>
  <div class="c"><div class="t">Pedidos recentes</div><table><thead><tr><th>Hora</th><th>Modelo</th><th>Pedido</th><th>Saída</th><th>Tok/s</th><th>1.º token</th><th>Duração</th></tr></thead><tbody id="tb"></tbody></table></div>
 </div>
+<div class="c"><div class="t"><span>A trabalhar agora</span><span><a style="color:inherit" id="lat">ver e parar</a> · <a style="color:inherit" id="lal">alterações</a> · <a style="color:inherit" id="lde">conectores</a> · <a style="color:inherit" id="lno">notas</a></span></div><div id="fila">livre</div></div>
 <script>
 let SEL='';const K=new URLSearchParams(location.search).get('k')||'';const H={cpu:[],mem:[],gpu:[],t:[],w:[],v:[]};
 const $=id=>document.getElementById(id);
+[['lat','atividade'],['lal','alteracoes'],['lde','definicoes'],['lno','notas']].forEach(([i,u])=>$(i).href='/estado/'+u+'?k='+encodeURIComponent(K));
+const fl=()=>fetch('/estado/fila?k='+encodeURIComponent(K)).then(r=>r.json()).then(L=>{const e=$('fila');e.textContent=L.map(p=>(p.pedido||'Pedido')+' ('+p.fase+')').join('  ·  ')||'livre'}).catch(()=>{});fl();setInterval(fl,3000);
 const gb=b=>(b/1073741824).toFixed(1),mb=b=>b>=1048576?(b/1048576).toFixed(1)+' MB/s':(b/1024).toFixed(0)+' KB/s';
 function sp(id,a,cor,max){const s=$(id);if(!a.length){s.innerHTML='';return}const w=300,h=70,m=max||Math.max(1,...a),pts=a.map((v,i)=>(i/(Math.max(1,a.length-1))*w).toFixed(1)+','+(h-3-(v/m)*(h-8)).toFixed(1));
  s.setAttribute('viewBox','0 0 '+w+' '+h);s.setAttribute('preserveAspectRatio','none');s.innerHTML='<polyline fill="none" stroke="'+cor+'" stroke-width="1.6" vector-effect="non-scaling-stroke" points="'+pts.join(' ')+'"/>'}
@@ -3220,6 +3279,9 @@ class ChaveDeAcesso:
         if path.rstrip("/").endswith("/estado/monitor") and scope.get("method") == "GET":
             await self._resp(send, 200, MONITOR_HTML.encode(), b"text/html; charset=utf-8")
             return
+        if pessoal and scope.get("method") == "GET" and (pag := pessoal.pagina(path)):
+            await self._resp(send, 200, pag, b"text/html; charset=utf-8")
+            return
         if path.rstrip("/").endswith("/estado/aba-ficheiros") and scope.get("method") == "GET":
             await self._resp(send, 200, FICHEIROS_HTML.encode(), b"text/html; charset=utf-8")
             return
@@ -3279,6 +3341,21 @@ class ChaveDeAcesso:
         if token and headers.get("authorization", "") != f"Bearer {token}" and chave_q != token:
             await self._resp(send, 401, b'{"error":"chave invalida"}')
             return
+        ultimo = path.rstrip("/").rsplit("/", 1)[-1]
+        if "/estado/" in path and (ultimo == "conversa-par" or (pessoal and ultimo in pessoal.ROTAS)):
+            body = b""
+            while scope.get("method") == "POST":
+                msg = await receive()
+                body += msg.get("body", b"")
+                if not msg.get("more_body"):
+                    break
+            try:
+                corpo = json.loads(body or b"{}")
+                res = await asyncio.to_thread(_emparelhar, corpo) if ultimo == "conversa-par" else await asyncio.to_thread(pessoal.rota, ultimo, scope.get("method"), query, corpo)
+                await self._resp(send, 200, json.dumps(res, ensure_ascii=False).encode())
+            except Exception as e:
+                await self._resp(send, 400, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
+            return
         if path.rstrip("/").endswith("/estado/projetos-contexto") and scope.get("method") == "GET":
             info = await asyncio.to_thread(projetos_contexto, (query.get("q") or [""])[0][:2000])
             await self._resp(send, 200, json.dumps(info, ensure_ascii=False).encode())
@@ -3317,7 +3394,7 @@ class ChaveDeAcesso:
                 if not chat:
                     raise RuntimeError("falta o id da conversa")
                 n, tam, _f = await asyncio.to_thread(_gravar_ficheiro, str(d.get("nome") or ""), str(d.get("conteudo") or ""),
-                                                     "web-" + _slug(chat), "", "web")
+                                                     _pasta_web(chat), "", "web")
                 await self._resp(send, 200, json.dumps({"nome": n, "bytes": tam, "info": dict(_INFO_FICH)}, ensure_ascii=False).encode())
             except Exception as e:
                 await self._resp(send, 400, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
@@ -3502,6 +3579,10 @@ def _ferramentas_em_threads(limite_s: int = 600) -> None:
             t.is_async = True
         except Exception:
             pass
+
+
+if pessoal:
+    pessoal.iniciar(sys.modules[__name__], READ, ACT)
 
 
 if __name__ == "__main__":

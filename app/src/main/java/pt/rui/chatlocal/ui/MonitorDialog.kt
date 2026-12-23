@@ -20,15 +20,21 @@ import androidx.compose.ui.window.DialogProperties
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MonitorDialog(vm: ChatViewModel, onClose: () -> Unit) {
+fun MonitorDialog(vm: ChatViewModel, onClose: () -> Unit) = LaptopPageDialog(vm, "Monitor IA Local", "monitor", onClose = onClose)
+
+/** Uma pagina do portatil (/estado/[page]) dentro da app: monitor, notas, alteracoes, atividade. */
+@SuppressLint("SetJavaScriptEnabled")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LaptopPageDialog(vm: ChatViewModel, title: String, page: String, query: String = "", onClose: () -> Unit) {
     var url by remember { mutableStateOf<String?>(null) }
     var reload by remember { mutableStateOf(0) }
-    LaunchedEffect(Unit) { url = vm.laptopMonitorUrl() }
+    LaunchedEffect(Unit) { url = vm.laptopPageUrl(page, query) }
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Surface(Modifier.fillMaxSize()) {
             Column(Modifier.fillMaxSize().statusBarsPadding()) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Monitor IA Local", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                    Text(title, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
                     IconButton(onClick = { reload++ }) { Icon(Icons.Filled.Refresh, contentDescription = "Recarregar") }
                     IconButton(onClick = onClose) { Icon(Icons.Filled.Close, contentDescription = "Fechar") }
                 }

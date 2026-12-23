@@ -329,7 +329,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             Section("Memória")
             SwitchRow(
                 title = "Usar memória",
-                subtitle = "O modelo recebe estes factos em todas as conversas. Diz \"lembra-te que…\" no chat para acrescentar.",
+                subtitle = "O modelo recebe estes factos em todas as conversas, aqui e no portátil. Diz \"lembra-te que…\" no chat para acrescentar.",
                 checked = s.memoryEnabled,
                 onChange = { s = s.copy(memoryEnabled = it) },
             )
@@ -464,7 +464,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             SwitchRow("Notificação quando acabar", "Avisa quando uma resposta ou imagem fica pronta com a app em segundo plano.", s.notifications) { s = s.copy(notifications = it) }
             SwitchRow(
                 "Sincronizar com o portátil",
-                "As conversas do telemóvel aparecem no chat web do portátil (na mesma conta do Open WebUI) e as de lá podem ser abertas no menu lateral. As antigas são enviadas quando houver ligação.",
+                "As mesmas conversas e a mesma memória nos dois lados: começas num e continuas no outro. Se escreveres nos dois ao mesmo tempo, ficam as duas partes.",
                 s.syncOpenWebUI,
             ) { s = s.copy(syncOpenWebUI = it) }
 
@@ -528,8 +528,8 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             ) { s = s.copy(cloudFallback = it) }
 
             // ---------------- Conectores ----------------
-            Section("Conectores (MCP)")
-            Hint("Servidores MCP que dão ferramentas ao modelo. O \"Conectores do Rui\" corre no portátil (Tesla, solar, TV, soundbar, GitHub, ficheiros); podes juntar outros pelo URL.")
+            Section("Conectores")
+            Hint("O que a IA pode ver e fazer por ti. Liga só o que usas: com menos conectores as respostas são mais rápidas.")
             SwitchRow("Usar conectores", "Também podes ligar e desligar no botão de opções do chat.", s.connectorsEnabled) { s = s.copy(connectorsEnabled = it) }
             SwitchRow("Pedir confirmação para ações (modo manual)", "Ligado = Manual: cada ação que muda coisas (trancar o carro, ligar a TV, escrever ficheiros…) pede o teu OK. Desligado = Automático: as ações são aceites sem perguntar. Também podes mudar no botão de opções do chat.", s.confirmActions) { s = s.copy(confirmActions = it) }
             SwitchRow(
@@ -537,6 +537,10 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 "Frases simples vão direto ao conector, sem esperar pelo modelo: «tranca o carro», «liga o ar a 21 graus», «estado do carro», «onde está o carro», «liga a TV», «volume da TV a 20», «produção solar», «acorda o portátil», «põe o portátil a dormir».",
                 s.quickCommands,
             ) { s = s.copy(quickCommands = it) }
+            PhoneConnectors(s) { f -> s = f(s); vm.updateSettings(f) }
+            LaptopConnectors(vm)
+            Text("Servidores", style = MaterialTheme.typography.labelLarge)
+            Hint("Os do portátil vêm todos do primeiro. Podes juntar outros servidores MCP pelo endereço.")
             st.connectors.forEach { c ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {

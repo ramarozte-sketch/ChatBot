@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.7
+version: 6.9
 """
 import asyncio
 import difflib
@@ -16,6 +16,7 @@ import tempfile
 import time
 import urllib.parse
 import urllib.request
+import uuid
 import zipfile
 
 import httpx
@@ -785,8 +786,75 @@ def _chat_id(body: dict) -> str:
     return ""
 
 
+PESSOAL = Path.home() / "IA-Local-pessoal"
+_pares: dict = {"t": -1, "m": {}}
+
+
 def _pasta_chat(chat: str) -> str:
-    return "web-" + (re.sub(r"[^A-Za-z0-9._-]+", "-", chat).strip("-._") or "x")[:40]
+    limpo = lambda c: "web-" + (re.sub(r"[^A-Za-z0-9._-]+", "-", c).strip("-._") or "x")[:40]
+    try:   # conversa comecada no telemovel e continuada no PC: os ficheiros sao os dela (igual a _pasta_web dos conectores)
+        f = PESSOAL / "conversas.json"
+        if f.is_file():
+            if f.stat().st_mtime_ns != _pares["t"]:
+                _pares.update(t=f.stat().st_mtime_ns, m=json.loads(f.read_text(encoding="utf-8")))
+            par = _pares["m"].get(chat)
+            if par and not (Path.home() / "IA-Local-ficheiros" / limpo(chat)).is_dir():
+                return limpo("app-" + par)
+    except Exception:
+        pass
+    return limpo(chat)
+
+
+LEMBRA = re.compile(r"^\s*(?:lembra-te|lembra te|memoriza|guarda na mem[oó]ria)\s*(?:de que|que|:)?\s+(.{4,600})", re.IGNORECASE | re.DOTALL)
+
+
+def _memoria() -> str:
+    """O que o utilizador pediu para lembrar (a mesma lista no telemovel e no portatil)."""
+    try:
+        fs = [x["texto"] for x in json.loads((PESSOAL / "memoria.json").read_text(encoding="utf-8")) if not x.get("apagado")]
+    except Exception:
+        return ""
+    return "O que sabes sobre o utilizador (usa so quando vier a proposito):\n" + "\n".join("- " + t for t in fs[-80:]) if fs else ""
+
+
+# ---------------------------------------------------------------- fila: o que esta a ser feito, para se ver e parar em /estado/atividade
+FILA = Path.home() / "IA-Local-registos" / "fila"
+
+
+def _fila_por(d: dict, fase: str) -> None:
+    try:
+        FILA.mkdir(parents=True, exist_ok=True)
+        d["fase"], d["visto"] = fase, time.time()
+        tmp = FILA / (d["id"] + ".tmp")
+        tmp.write_text(json.dumps({k: v for k, v in d.items() if k in ("id", "t", "pid", "pedido", "origem", "conversa", "fase")}, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, FILA / (d["id"] + ".json"))
+        d["dentro"] = True
+    except OSError:
+        pass
+
+
+def _fila_tirar(d: dict) -> None:
+    d["dentro"] = False
+    for ext in (".json", ".parar"):
+        try:
+            (FILA / (d["id"] + ext)).unlink()
+        except OSError:
+            pass
+
+
+def _fila_parar(d: dict) -> bool:
+    return (FILA / (d["id"] + ".parar")).is_file()
+
+
+def _fila_ocupada() -> str:
+    """Pedido que esta a ser respondido agora, ou ''."""
+    try:
+        for f in FILA.glob("*.json"):
+            if time.time() - f.stat().st_mtime < 15:
+                return str(json.loads(f.read_text(encoding="utf-8")).get("pedido") or "outro pedido")
+    except (OSError, ValueError):
+        pass
+    return ""
 
 
 async def _mostrar_ficheiros(emitter, chat: str) -> None:
@@ -2108,6 +2176,92 @@ class Filter:
         self._resposta_curta(body)
 
     async def inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None, __request__=None) -> dict:
+        if "ia_local_media" in str(body.get("model") or "") or _tarefa_da_app(body, __request__):
+            return await self._inlet(body, __user__, __event_emitter__, __request__)
+        u = next((m for m in reversed(body.get("messages") or []) if m.get("role") == "user"), None)
+        cab = str(__request__.headers.get("x-ia-local-conversa") or "") if __request__ is not None else ""
+        chat = str((body.get("metadata") or {}).get("chat_id") or body.get("chat_id") or "")
+        d = {"id": uuid.uuid4().hex[:16], "t": time.time(), "pid": os.getpid(), "pedido": re.sub(r"\s+", " ", _pedido_limpo(_texto(u)))[:90] if u else "",
+             "origem": "telemovel" if cab else "portatil", "conversa": cab or chat}
+        if __event_emitter__:
+            outro = await asyncio.to_thread(_fila_ocupada)
+            if outro:
+                await __event_emitter__({"type": "status", "data": {"description": f"O portatil esta a responder a \u00ab{outro[:60]}\u00bb; este pedido vem a seguir (ver e parar: Monitor > ver e parar)", "done": True}})
+        _fila_por(d, "a ler o pedido")
+        trabalho = asyncio.ensure_future(self._inlet(body, __user__, __event_emitter__, __request__))
+        try:
+            while not (await asyncio.wait({trabalho}, timeout=1))[0]:
+                if _fila_parar(d):
+                    raise RuntimeError("Parado por ti.")
+                if time.time() - d["visto"] > 5:
+                    _fila_por(d, "a ler o pedido")
+            res = trabalho.result()
+        except BaseException:
+            trabalho.cancel()
+            _fila_tirar(d)
+            raise
+        try:
+            __request__.state.ia_fila = d
+            d["_vigia"] = asyncio.ensure_future(self._vigiar(d, chat, __request__, asyncio.current_task()))
+        except Exception:
+            _fila_tirar(d)
+        return res
+
+    async def _vigiar(self, d: dict, chat: str, request, tarefa) -> None:
+        """Enquanto o motor le o pedido (ou corre uma ferramenta) nao chega nada a stream(): da sinal de vida, ve se quem pediu
+        se foi embora e, se carregaste em Parar, corta a ligacao ao motor."""
+        for _ in range(1200):
+            await asyncio.sleep(1)
+            if d.get("fim"):
+                return
+            if d.get("dentro") and _fila_parar(d):
+                _fila_tirar(d)
+                d["fim"] = True
+                if chat:
+                    from open_webui.runs import stop_item_runs
+                    await stop_item_runs(request.app.state.redis, chat)
+                elif tarefa and not tarefa.done():
+                    tarefa.cancel()
+                return
+            if time.time() - d["visto"] < 4:
+                continue
+            try:
+                if chat:
+                    from open_webui.runs import has_active_runs
+                    foi = not await _talvez(has_active_runs(request.app.state.redis, chat))
+                else:
+                    foi = (tarefa is not None and tarefa.done()) or await request.is_disconnected()
+            except Exception:
+                foi = False
+            if foi:
+                _fila_tirar(d)
+                return
+            if d.get("dentro"):
+                _fila_por(d, d["fase"])
+
+    async def _fila_seguir(self, event, metadata, request) -> None:
+        """Chamado a cada bocado da resposta: sinal de vida para a fila e, se pediste para parar, para mesmo."""
+        d = getattr(request.state, "ia_fila", None) if request is not None else None
+        if d is None or not isinstance(event, dict):
+            return
+        e = (event.get("choices") or [{}])[0]
+        fim, delta = e.get("finish_reason"), e.get("delta") or {}
+        if d.get("fim") and not d.get("dentro"):
+            raise RuntimeError("Parado por ti.")
+        if d.get("dentro") and _fila_parar(d):
+            _fila_tirar(d)
+            chat = str((metadata or {}).get("chat_id") or "")
+            if chat:
+                from open_webui.runs import stop_item_runs
+                asyncio.get_running_loop().create_task(stop_item_runs(request.app.state.redis, chat))
+            raise RuntimeError("Parado por ti.")
+        if fim:
+            _fila_por(d, "a usar ferramentas") if fim == "tool_calls" else _fila_tirar(d)
+        elif delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or delta.get("tool_calls"):
+            if not d.get("dentro") or d.get("fase") != "a responder" or time.time() - d["visto"] > 2:
+                _fila_por(d, "a responder")
+
+    async def _inlet(self, body: dict, __user__: dict | None = None, __event_emitter__=None, __request__=None) -> dict:
         modelo_pedido = str(body.get("model") or "")
         if "ia_local_media" in modelo_pedido:
             return body   # gerar/editar imagens e videos: o pedido segue tal como foi escrito
@@ -2122,6 +2276,20 @@ class Filter:
         for m in body.get("messages") or []:
             if m.get("role") == "assistant" and isinstance(m.get("content"), str):
                 m["content"] = re.sub(r"<details type=\"reasoning\".*?</details>|<think>.*?</think>", "", m["content"], flags=re.DOTALL)
+        memoria = ""
+        try:
+            if __request__ is None or not __request__.headers.get("x-ia-local-conversa"):   # (a app ja manda a memoria dela, que e a mesma)
+                ult = next((m for m in reversed(body.get("messages") or []) if m.get("role") == "user"), None)
+                facto = LEMBRA.match(_texto(ult)) if ult else None
+                if facto and _token():
+                    async with httpx.AsyncClient(timeout=10) as c:
+                        r = await c.post(f"{CONECTORES}/estado/memoria", headers={"Authorization": f"Bearer {_token()}"},
+                                         json={"itens": [{"texto": facto.group(1).strip().rstrip("."), "t": int(time.time() * 1000)}]})
+                    if __event_emitter__:
+                        await __event_emitter__({"type": "status", "data": {"description": "Guardado na memoria (tambem no telemovel)" if r.status_code == 200 else "Nao consegui guardar na memoria", "done": True}})
+                memoria = await asyncio.to_thread(_memoria)
+        except Exception as e:
+            _log(f"memoria: {type(e).__name__}: {e}")
         conversa = [dict(m) for m in body.get("messages") or []]   # a conversa inteira, antes de qualquer encurtamento
         real = await asyncio.to_thread(self._modelo_real, modelo_pedido)
         automatico = real != modelo_pedido
@@ -2150,7 +2318,7 @@ class Filter:
         # llama.cpp (qwen4-gsq): o servidor ja limita o raciocinio a 512 tokens; aqui so se pede para pensar de forma curta.
         # Ollama: nao ha limite possivel, por isso o raciocinio fica desligado (respostas diretas).
         if _e_llama(real):
-            body["messages"] = [{"role": "system", "content": LEVE}] + list(body.get("messages") or [])
+            body["messages"] = [{"role": "system", "content": LEVE + ("\n\n" + memoria if memoria else "")}] + list(body.get("messages") or [])
             body.setdefault("reasoning_budget_tokens", RACIOCINIO_MAX)
             # O Qwen4 (llama.cpp) nao le imagens ("image input is not supported"): tira-as do pedido em vez de falhar
             for m in ([] if automatico else body["messages"]):   # (o Automatico manda as imagens para o modelo que as ve)
@@ -2172,6 +2340,8 @@ class Filter:
                 await _dar_ram()
         else:
             # Raciocinio leve: o Qwen4 do Ollama aceita "low" (metade do tempo de "high"); os outros ficam sem raciocinio
+            if memoria:
+                body["messages"] = [{"role": "system", "content": memoria}] + list(body.get("messages") or [])
             body.setdefault("think", "low" if "qwen4" in str(body.get("model") or "").lower() else False)
             # Contexto suficiente nos modelos Ollama (por omissao 4k-8k: "the prompt is longer than the context length" ao analisar projetos)
             op = body.get("options") if isinstance(body.get("options"), dict) else {}
@@ -2536,6 +2706,7 @@ class Filter:
     async def stream(self, event: dict, __metadata__: dict | None = None, __event_emitter__=None, __request__=None) -> dict:
         """Cada bocado da resposta, antes de chegar ao ecra (chat web e telemovel). O codigo nunca passa linha a linha: fica
         retido, e gravado como ficheiro inteiro e no lugar dele aparece so o nome do ficheiro."""
+        await self._fila_seguir(event, __metadata__, __request__)
         try:
             if not self.valves.guardar_codigo_longo or not isinstance(event, dict) or __request__ is None or "ia_local_media" in str(event.get("model") or ""):
                 return event
@@ -2767,12 +2938,14 @@ class Filter:
             chat = _chat_id(body)
             msgs = body.get("messages") or []
             if chat and msgs and msgs[-1].get("role") == "assistant" and "/f/web-" not in _texto(msgs[-1]):
-                pasta = "web-" + (re.sub(r"[^A-Za-z0-9._-]+", "-", chat).strip("-._") or "x")[:40]
+                pasta = _pasta_chat(chat)
                 d = Path.home() / "IA-Local-ficheiros" / pasta
                 if d.is_dir() and any(f.is_file() and not f.name.startswith("_") and time.time() - f.stat().st_mtime < 1800 for f in d.iterdir()):
                     loc = CONECTORES.replace('127.0.0.1', 'localhost')
                     tok = _token()
                     aba = f" \u00b7 [Todos os ficheiros gerados]({loc}/estado/aba-ficheiros?k={tok})" if tok else ""
+                    if tok:
+                        aba += f" \u00b7 [Ver e anular alteracoes]({loc}/estado/alteracoes?c={pasta}&k={tok})"
                     msgs[-1]["content"] = _texto(msgs[-1]) + f"\n\n\U0001F4C1 [Abrir os ficheiros desta conversa]({loc}/f/{pasta}/){aba}"
                     body["messages"] = msgs
         except Exception:

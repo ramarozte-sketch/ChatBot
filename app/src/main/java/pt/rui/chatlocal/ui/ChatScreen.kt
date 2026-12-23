@@ -304,7 +304,7 @@ private fun ChatScreen(
         AlertDialog(
             onDismissRequest = { deleteTarget = null },
             title = { Text("Eliminar conversa?") },
-            text = { Text("\"${c.title}\" vai ser apagada deste telemóvel.") },
+            text = { Text("\"${c.title}\" vai ser apagada deste telemóvel." + if (c.remoteId != null && st.settings.syncOpenWebUI) " No portátil fica arquivada, e podes recuperá-la lá." else "") },
             confirmButton = {
                 TextButton(onClick = { vm.deleteChat(c.id); deleteTarget = null }) {
                     Text("Eliminar", color = MaterialTheme.colorScheme.error)
@@ -851,6 +851,22 @@ private fun MessageList(
                     if (m.images.isNotEmpty()) ChatImages(vm, m.images)
                     if (m.files.isNotEmpty()) PhoneFileCards(vm, conv.id, m.files)
                     else if (m.toolUses.isNotEmpty()) LaptopFileCards(vm, m.toolUses)
+                    if (m.toolUses.any { it.ok && CHANGE_MARK.containsMatchIn(it.result) } || m.files.isNotEmpty()) {
+                        var changes by remember { mutableStateOf(false) }
+                        TextButton(onClick = { changes = true }) { Text("Ver e anular alterações") }
+                        if (changes) LaptopPageDialog(vm, "Alterações", "alteracoes", "c=" + changesFolder(conv)) { changes = false }
+                    }
+                    }
+                }
+            }
+            val busy = st.laptopBusy
+            if (streaming && busy != null) {
+                item(key = "ocupado") {
+                    Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainer, border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                        Column(Modifier.padding(start = 14.dp, end = 6.dp, top = 10.dp)) {
+                            Text("O portátil está a responder a ${busy.second}. A tua pergunta vem a seguir.", style = MaterialTheme.typography.bodyMedium)
+                            TextButton(onClick = { vm.stopLaptopJob(busy.first) }, modifier = Modifier.align(Alignment.End)) { Text("Parar esse pedido") }
+                        }
                     }
                 }
             }
@@ -1171,6 +1187,9 @@ private fun statsText(m: Alt): String {
     }
     return parts.joinToString(" · ")
 }
+
+/** Resultados de ferramentas que mudaram ficheiros: tem "anular" na pagina Alteracoes do portatil. */
+private val CHANGE_MARK = Regex("Commit [0-9a-f]{7} feito|^Guardado: |^Ficheiro criado: ")
 
 private fun domainOf(url: String): String =
     runCatching { Uri.parse(url).host?.removePrefix("www.") }.getOrNull() ?: url.take(30)

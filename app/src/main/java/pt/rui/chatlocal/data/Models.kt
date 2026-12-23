@@ -112,7 +112,16 @@ data class Conversation(
     val fromLaptop: Boolean = false,
     /** Perguntas sugeridas depois da ultima resposta. */
     val followups: List<String> = emptyList(),
+    /** Ultima mensagem, titulo e data no portatil quando os dois lados ficaram iguais pela ultima vez. */
+    val syncedLeaf: String? = null,
+    val syncedTitle: String = "",
+    val syncedAt: Long = 0,
+    /** Ja nao existe no portatil (foi apagada la): fica so no telemovel e nao volta a ser enviada. */
+    val detached: Boolean = false,
 )
+
+/** Um facto da memoria, com a hora da ultima alteracao: serve para juntar a lista do telemovel com a do portatil. */
+data class MemoryItem(val text: String, val t: Long, val deleted: Boolean = false)
 
 data class ProjectFile(val name: String, val text: String)
 
@@ -272,6 +281,10 @@ data class Settings(
     // Ditado pelo portatil (Whisper) e avisos de servicos em baixo
     val whisperDictation: Boolean = false,
     val serviceAlerts: Boolean = false,
+    // Conectores do proprio telemovel
+    val phoneCalendar: Boolean = false,
+    val phoneReminders: Boolean = true,
+    val phoneLocation: Boolean = false,
 ) {
     val isConfigured: Boolean get() = baseUrl.isNotBlank()
     val hasCloud: Boolean get() = cloudUrl.isNotBlank() && cloudModel.isNotBlank()

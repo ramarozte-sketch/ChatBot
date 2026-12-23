@@ -38,6 +38,9 @@ private fun slug(t: String): String = t.replace(Regex("[^A-Za-z0-9._-]+"), "-").
  */
 private fun foldersFor(c: Conversation): Set<String> = phoneFoldersFor(c) + setOfNotNull(c.remoteId?.let { "web-" + slug(it) })
 
+/** Pasta que identifica esta conversa no historico de alteracoes do portatil. */
+internal fun changesFolder(c: Conversation): String = "web-" + slug(if (c.fromLaptop && c.remoteId != null) c.remoteId else "app-" + c.id)
+
 /** So as pastas criadas a partir da app do telemovel. */
 internal fun phoneFoldersFor(c: Conversation): Set<String> {
     val sha = { t: String -> MessageDigest.getInstance("SHA-1").digest(t.toByteArray()).joinToString("") { "%02x".format(it) }.take(12) }

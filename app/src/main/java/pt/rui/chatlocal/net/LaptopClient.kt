@@ -29,6 +29,18 @@ class LaptopClient {
         }
     }
 
+    /** Pedido simples ao servidor de conectores (/estado/...): GET, ou POST se houver corpo. Devolve o JSON em texto. */
+    suspend fun call(base: String, key: String, path: String, body: String? = null): String = withContext(Dispatchers.IO) {
+        val b = Request.Builder().url("$base/estado/$path").header("Authorization", "Bearer $key")
+        if (body != null) b.post(body.toRequestBody("application/json".toMediaType())) else b.get()
+        http.newBuilder().readTimeout(60, TimeUnit.SECONDS).build().newCall(b.build()).execute().use { r ->
+            val t = r.body?.string().orEmpty()
+            if (r.isSuccessful && t.trimStart().firstOrNull() in listOf('{', '[')) return@withContext t
+            val err = runCatching { JSONObject(t).optString("error") }.getOrNull().orEmpty()
+            throw IOException(if (r.code == 401) "Chave dos conectores errada" else err.ifBlank { "Corre o instalador novo no portátil para teres isto" })
+        }
+    }
+
     /** Versao instalada, versao nova no GitHub e progresso de uma atualizacao em curso. */
     suspend fun update(base: String, key: String, force: Boolean): JSONObject = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/estado/atualizacao?f=${if (force) 1 else 0}").header("Authorization", "Bearer $key").get().build()

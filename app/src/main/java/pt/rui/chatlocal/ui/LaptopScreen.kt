@@ -51,6 +51,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var showModels by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var showMonitor by remember { mutableStateOf(false) }
+    var page by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     suspend fun load() {
         loading = true
@@ -189,6 +190,11 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 },
                 modifier = Modifier.fillMaxWidth(),
             ) { Text("Ficheiros gerados pela IA (Excel, Word, páginas…)") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Atividade" to "atividade", "Alterações" to "alteracoes", "Notas e listas" to "notas").forEach { (t, p) ->
+                    OutlinedButton(onClick = { page = t to p }) { Text(t) }
+                }
+            }
             OutlinedButton(onClick = { showFiles = true }, modifier = Modifier.fillMaxWidth()) { Text("Ficheiros por conversa (lista na app)") }
             OutlinedButton(
                 onClick = {
@@ -244,6 +250,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     if (showLogs) LogsDialog(vm, onClose = { showLogs = false })
     if (showFiles) FilesDialog(vm, null) { showFiles = false }
     if (showMonitor) MonitorDialog(vm) { showMonitor = false }
+    page?.let { (t, p) -> LaptopPageDialog(vm, t, p) { page = null } }
     if (showModels) modelsInfo?.let { info ->
         ModelsDialog(
             info,

@@ -37,7 +37,11 @@ class ChatLocalApp : Application() {
                 description = "Resultados das rotinas automáticas (resumo da manhã, alertas do carro…)"
             }
         )
+        nm.createNotificationChannel(
+            NotificationChannel(Reminders.CHANNEL, "Lembretes", NotificationManager.IMPORTANCE_HIGH).apply { description = "Lembretes que pediste à IA" }
+        )
         runCatching { Routines.scheduleAll(this) }
+        runCatching { Reminders.scheduleAll(this) }
         runCatching { ServiceAlertWorker.schedule(this, pt.rui.chatlocal.data.Store(this).loadSettings().serviceAlerts) }
     }
 

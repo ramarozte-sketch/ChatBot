@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.9
+version: 2.0
 """
 import json
 import re
@@ -34,6 +34,7 @@ def _em_fundo(fn, *args):
         loop = asyncio.get_running_loop()
         fila: asyncio.Queue = asyncio.Queue()
         fim = object()
+        parou = threading.Event()
 
         def por(x):
             loop.call_soon_threadsafe(fila.put_nowait, x)
@@ -47,18 +48,25 @@ def _em_fundo(fn, *args):
                     por(res if not isinstance(res, bytes) else res.decode("utf-8", "replace"))
                 else:
                     for x in res:
+                        if parou.is_set():
+                            break   # carregaste em Parar: fecha a ligacao ao motor (antes ele continuava a escrever ate ao fim, ocupado)
                         por(x)
+                    if hasattr(res, "close"):
+                        res.close()
             except Exception as e:
                 por(f"\n\nErro: {type(e).__name__}: {e}")
             finally:
                 por(fim)
 
         threading.Thread(target=trabalho, daemon=True).start()
-        while True:
-            x = await fila.get()
-            if x is fim:
-                break
-            yield x
+        try:
+            while True:
+                x = await fila.get()
+                if x is fim:
+                    break
+                yield x
+        finally:
+            parou.set()
 
     return gerar()
 
