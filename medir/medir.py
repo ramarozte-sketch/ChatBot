@@ -25,9 +25,9 @@ def report(tag):
     for l in o.splitlines():
         c=l.split(',')
         if len(c)>14 and c[0]=='0' and c[1].isdigit():
-            fr.append((int(c[13])-int(c[2]))/1e6 if int(c[13])>int(c[2]) else 0)
+            fr.append((int(c[13])-int(c[6]))/1e6 if int(c[13])>int(c[6]) else 0)
     fr.sort(reverse=True)
-    print('MEDIDA',tag,'| frames',g('Total frames rendered'),'| p50',g('50th percentile'),'p90',g('90th percentile'),'p95',g('95th percentile'),'p99',g('99th percentile'),'| jank',g('Janky frames'),'| piores ms',[round(f) for f in fr[:4]],flush=True)
+    print('MEDIDA',tag,'| frames',g('Total frames rendered'),'| p50',g('50th percentile'),'p90',g('90th percentile'),'p95',g('95th percentile'),'p99',g('99th percentile'),'| jank',g('Janky frames'),'| TRABALHO DA APP ms: mediana',round(fr[len(fr)//2],1) if fr else '?','media',round(sum(fr)/max(1,len(fr)),1),'piores',[round(f) for f in fr[:4]],flush=True)
 def shot(n):
     if os.environ.get('FOTOS')!='1': return
     subprocess.run(f'adb exec-out screencap -p > /tmp/{n}.png; convert /tmp/{n}.png -resize 45% -quality 72 /tmp/{n}.jpg',shell=True)
@@ -63,7 +63,7 @@ if tag=='nova':
         if not find(t): sh('input swipe 500 1500 500 600 250'); time.sleep(1)
         p=find(t); reset(); sh('input tap %d %d'%p); time.sleep(2.5); report('nova pagina '+t); shot('pag_'+re.sub(r'\W','',t.split()[0].encode('ascii','ignore').decode())+str(len(t)))
         if t=='Conectores':
-            reset(); swipes(3); report('nova deslizar Conectores'); tap('Servidores MCP',1.5); tap('GitHub',1.5); shot('con_aberto')
+            reset(); swipes(3); report('nova deslizar Conectores'); [sh('input swipe 500 1700 500 300 200') for _ in range(5)]; time.sleep(1); tap('Servidores MCP',1.5); sh('input swipe 500 1500 500 600 250'); time.sleep(1); tap('GitHub',1.5); sh('input swipe 500 1500 500 600 250'); time.sleep(1); shot('con_aberto')
         if t=='Portátil': tap('Endereços e chave',1.5); sh('input swipe 500 1500 500 700 250'); time.sleep(1); shot('port_aberto')
         if t=='Aspeto e notificações': tap('Escuro',1.5); shot('escuro')
         sh('input keyevent 4'); time.sleep(1.5)
@@ -85,4 +85,4 @@ else:
         sh('input swipe 500 1500 500 900 300'); time.sleep(.7)
     if x: sh('input tap %d %d'%x); time.sleep(1.5); reset(); sh('input text ola_teste_guardar'); time.sleep(1.5); report('antiga escrever')
 l=sh('logcat -d')
-print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|AndroidRuntime: |ClassNotFound|NoSuchMethod|VerifyError).*',l)[:40]) or 'nenhum')
+print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|E AndroidRuntime: |ClassNotFound|NoSuchMethod|VerifyError).*',l)[:40]) or 'nenhum')
