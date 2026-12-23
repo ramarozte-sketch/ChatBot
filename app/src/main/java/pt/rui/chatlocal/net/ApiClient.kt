@@ -20,6 +20,8 @@ data class Delta(
     val reasoning: String = "",
     val completionTokens: Int = 0,
     val toolCalls: List<ToolCallDelta> = emptyList(),
+    /** Porque acabou: stop, tool_calls, length. */
+    val finish: String = "",
 )
 
 /** Pedaco de um pedido de ferramenta feito pelo modelo (chega aos bocados no streaming). */
@@ -178,6 +180,7 @@ class ApiClient {
                 }
                 val choices = obj.optJSONArray("choices") ?: continue
                 if (choices.length() == 0) continue
+                choices.getJSONObject(0).str("finish_reason").takeIf { it.isNotBlank() }?.let { onDelta(Delta(finish = it)) }
                 val delta = choices.getJSONObject(0).optJSONObject("delta") ?: continue
                 val content = delta.str("content")
                 val reasoning = delta.str("reasoning_content").ifEmpty { delta.str("reasoning") }

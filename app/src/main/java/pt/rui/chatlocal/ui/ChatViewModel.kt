@@ -1909,6 +1909,13 @@ class ChatViewModel(private val app: Application) {
         return msg.content
     }
 
+    private fun emptyAnswer(stopped: Boolean, uses: List<ToolUse>): String {
+        val done = if (uses.isEmpty()) "" else "\n\nO que já foi feito:\n" + uses.groupBy { it.name }.entries.joinToString("\n") { (n, l) ->
+            "- $n" + (if (l.size > 1) " (${l.size} vezes)" else "") + (l.count { !it.ok }.takeIf { it > 0 }?.let { ", $it com erro" } ?: "")
+        }
+        return (if (stopped) "*Resposta parada.*" else "O modelo acabou sem escrever a resposta.") + done + (if (stopped) "" else "\n\nEscreve «continua» para seguir a partir daqui.")
+    }
+
     /** O portatil tem outro pedido a meio? Na duvida (nao se consegue saber), considera-se que sim. */
     private suspend fun laptopIsBusy(): Boolean = runCatching {
         val (base, key) = laptopTarget() ?: return true
@@ -1928,6 +1935,8 @@ class ChatViewModel(private val app: Application) {
             val text = StringBuilder()
             val think = StringBuilder()
             var qwenPaused = false
+            var stopped = false
+            val toolUses = mutableListOf<ToolUse>()
             var lastUi = 0L
             var firstAt = 0L
             var usage = 0
@@ -2033,12 +2042,14 @@ class ChatViewModel(private val app: Application) {
                 val imageTool = aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
                 val payload = if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
-                val toolUses = mutableListOf<ToolUse>()
                 var leuEmail = history.any { m -> m.toolUses.any { it.name.startsWith("E-mail") } }
                 var viaProxy = true
                 var attempt = 0
                 var round = 0
-                var emptyRetry = false
+                var emptyTries = 0
+                var noTools = false          // ja so falta a resposta em texto
+                var lastCalls = ""
+                var sameCalls = 0
                 var modelFallback = false
                 var modelRetry = false
                 var gpuTry = 0
@@ -2046,12 +2057,15 @@ class ChatViewModel(private val app: Application) {
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
-                    val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS
-                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && !emptyRetry, if (offerTools) toolsJson else null, viaProxy, if (conv.fromLaptop && conv.remoteId != null) conv.remoteId else "app-${conv.id}")
+                    val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS && !noTools
+                    var finish = ""
+                    val roundAt = android.os.SystemClock.elapsedRealtime()
+                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && emptyTries == 0, if (offerTools) toolsJson else null, viaProxy, if (conv.fromLaptop && conv.remoteId != null) conv.remoteId else "app-${conv.id}")
                     call = c
                     try {
                         api.stream(c) { d ->
                             if (d.completionTokens > 0) usage = d.completionTokens
+                            if (d.finish.isNotBlank()) finish = d.finish
                             if (d.toolCalls.isNotEmpty()) synchronized(text) {
                                 d.toolCalls.forEach { tc ->
                                     val pc = calls.getOrPut(tc.index) { PendingCall(tc.id, tc.name) }
@@ -2143,9 +2157,13 @@ class ChatViewModel(private val app: Application) {
                     }
                     // O modelo acabou sem escrever resposta (so raciocinou, ou parou depois de uma ferramenta):
                     // repete uma vez sem raciocinio e com um empurrao, em vez de obrigar a perguntar de novo
-                    if (calls.isEmpty() && roundText.isBlank() && !emptyRetry && !c.isCanceled()) {
-                        emptyRetry = true
-                        payload.put(JSONObject().put("role", "user").put("content", "Responde agora, de forma direta, ao que te pedi."))
+                    if (round > 0 || calls.isNotEmpty() || roundText.isBlank()) AppLog.i("volta ${round + 1}: ${android.os.SystemClock.elapsedRealtime() - roundAt} ms, ${roundText.length} caracteres, " +
+                        "ferramentas ${calls.values.joinToString { it.name }.ifBlank { "nenhuma" }}, fim «$finish», pedido com ${payload.length()} mensagens")
+                    if (calls.isEmpty() && roundText.isBlank() && emptyTries < 2 && !c.isCanceled()) {
+                        emptyTries++
+                        // A segunda vez vai sem ferramentas: so pode mesmo escrever
+                        if (emptyTries == 2) noTools = true
+                        payload.put(JSONObject().put("role", "user").put("content", if (toolUses.isEmpty()) "Responde agora, de forma direta, ao que te pedi." else "Responde agora em texto: diz o que já fizeste, o resultado, e o que falta para acabar o que te pedi."))
                         setStatus("A pedir a resposta…")
                         continue
                     }
@@ -2153,7 +2171,13 @@ class ChatViewModel(private val app: Application) {
 
                     // O modelo pediu ferramentas: executa-as e volta a perguntar
                     round++
+                    emptyTries = 0
                     val pending = calls.values.toList()
+                    // A repetir exatamente o mesmo pedido (chegou a faze-lo centenas de vezes): corta-se, e responde com o que ja tem
+                    val sig = pending.joinToString("|") { it.name + it.args }
+                    sameCalls = if (sig == lastCalls) sameCalls + 1 else 1
+                    lastCalls = sig
+                    if (sameCalls >= 3) { noTools = true; AppLog.i("ferramentas cortadas: a mesma chamada $sameCalls vezes (${pending.first().name})") }
                     val tcArr = JSONArray()
                     pending.forEachIndexed { k, pc ->
                         if (pc.id.isBlank()) pc.id = "call_${round}_$k"
@@ -2216,10 +2240,11 @@ class ChatViewModel(private val app: Application) {
                         synchronized(text) { if (text.isBlank()) text.append("Aqui está a imagem.") }
                         break
                     }
+                    if (noTools || round >= MAX_TOOL_ROUNDS) payload.put(JSONObject().put("role", "user").put("content", "Já não podes usar mais ferramentas nesta resposta. Responde em texto: o que fizeste, o resultado, e o que falta."))
                     synchronized(text) { if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n") }
                 }
             } catch (e: CancellationException) {
-                // parado pelo utilizador
+                stopped = true   // parado pelo utilizador
             } catch (e: Exception) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
@@ -2233,6 +2258,8 @@ class ChatViewModel(private val app: Application) {
                     .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
                     // As imagens vao para ficheiros: na memoria, 2 a 3 MB cada uma, acabavam por fechar a app
                     .let { t -> if (Media.has(t)) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { Media.store(t) } else t }
+                    // Nunca uma resposta vazia: diz-se o que aconteceu e o que chegou a ser feito
+                    .ifBlank { if (err != null || _ui.value.let { st -> (st.current?.messages.orEmpty() + st.bg?.messages.orEmpty()).any { it.id == assistant.id && it.images.isNotEmpty() } }) "" else emptyAnswer(stopped, toolUses) }
                 val finalThink = synchronized(text) { think.toString() }
                 val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L
                 val tokens = if (usage > 0) usage else (finalText.length + finalThink.length) / 4
@@ -2247,7 +2274,7 @@ class ChatViewModel(private val app: Application) {
                         tokensEstimated = usage == 0,
                     )
                 }
-                AppLog.i("resposta: ${finalText.length} caracteres em $genMs ms, modelo $realModel" + (err?.let { ", erro: $it" } ?: ""))
+                AppLog.i("resposta: ${finalText.length} caracteres em $genMs ms, modelo $realModel" + (if (stopped) ", parada por ti" else "") + (if (toolUses.isEmpty()) "" else ", ${toolUses.size} ferramentas") + (err?.let { ", erro: $it" } ?: ""))
                 if (err != null && !failed) toast("Resposta interrompida: $err")
                 val done = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
                 _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null) }
@@ -2263,7 +2290,7 @@ class ChatViewModel(private val app: Application) {
                 if (_ui.value.voice == VoiceState.THINKING) {
                     speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)
                 }
-                if (!failed && finalText.isNotBlank() && done != null) {
+                if (!failed && finalText.isNotBlank() && !finalText.startsWith("*Resposta parada.*") && done != null) {
                     syncFiles(done.id, assistant.id)
                     pushRemote(_ui.value.current?.takeIf { it.id == done.id } ?: done)
                     postProcess(done.id, model)

@@ -42,6 +42,9 @@ class SyncTest {
     private var busy = "[]"
     private var answer = "resposta"
     private var ramFails = 0
+    /** Responde sempre com a mesma ferramenta enquanto lha oferecerem. */
+    private var toolLoop = false
+    private var toolRounds = 0
 
     private fun res(o: Any, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(o.toString())
 
@@ -58,7 +61,11 @@ class SyncTest {
                     p.startsWith("/estado/fila") -> MockResponse().setHeader("Content-Type", "application/json").setBody(busy)
                     p == "/api/chat/completions" && gpuFails > 0 -> { gpuFails--; res(JSONObject("""{"error":{"message":"llama-server process has terminated: exit status 0xc0000409: CUDA error: shared object initialization failed"}}"""), 500) }
                     p == "/api/chat/completions" -> {
-                        if (JSONObject(request.body.readUtf8()).optBoolean("stream"))
+                        val q = JSONObject(request.body.readUtf8())
+                        if (toolLoop && q.optBoolean("stream") && q.has("tools")) {
+                            toolRounds++
+                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"lembrete_listar\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+                        } else if (q.optBoolean("stream"))
                             MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: " + JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("content", answer)))) + "\n\n" + (if (ramFails > 0) { ramFails--; "data: {\"error\":{\"message\":\"RAM low (956 MiB free < 1024 MiB guard): request stopped\"}}\n\n" } else "data: [DONE]\n\n"))
                         else res(JSONObject("""{"choices":[{"message":{"content":"{}"}}]}"""))
                     }
@@ -346,5 +353,27 @@ class SyncTest {
         ramFails = 1; vm.say("um")
         assertEquals("resposta", vm.ui.value.current!!.messages.last().content)
         assertTrue(synchronized(chats) { log.any { "/estado/acao?a=gpu" in it } })
+    }
+
+    @Test
+    fun nuncaRespostaVazia() {
+        val vm = ChatViewModel(app)
+        answer = ""
+        vm.say("um")
+        assertTrue(vm.ui.value.current!!.messages.last().content.startsWith("O modelo acabou sem escrever"))
+        // Sempre a mesma ferramenta: a terceira corta-se, e ele responde com o que tem
+        vm.updateSettings { it.copy(connectorsEnabled = true, phoneReminders = true) }
+        toolLoop = true; answer = "fiz isto"
+        vm.newChat(); vm.say("dois")
+        val m = vm.ui.value.current!!.messages.last()
+        assertEquals(3, toolRounds)
+        assertEquals("fiz isto", m.content)
+        // E se nem assim escrever, diz o que foi feito
+        answer = ""; toolRounds = 0
+        vm.newChat(); vm.say("tres")
+        val c = vm.ui.value.current!!.messages.last().content
+        assertTrue(c, "(3 vezes)" in c && "continua" in c)
+        // Parar: fica escrito que foi parada
+        ramFails = 0; toolLoop = false
     }
 }
