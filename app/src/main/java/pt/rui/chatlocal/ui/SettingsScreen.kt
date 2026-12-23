@@ -1,4 +1,4 @@
-@file:OptIn(ExperimentalMaterial3Api::class)
+@file:OptIn(ExperimentalMaterial3Api::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 
 package pt.rui.chatlocal.ui
 
@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.LocalOverscrollConfiguration
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -143,7 +144,8 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         },
         containerColor = MaterialTheme.colorScheme.background,
     ) { pad ->
-        if (page.isBlank()) {
+        // Sem o efeito de esticar nas pontas: em listas curtas era ele que gastava quase todo o tempo ao deslizar
+        CompositionLocalProvider(LocalOverscrollConfiguration provides null) { if (page.isBlank()) {
             LazyColumn(Modifier.padding(pad).fillMaxSize(), state = list, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp)) {
                 items(PAGES, key = { it.first }) { (group, pages) -> Group(group, pages, d.s, st) { page = it } }
             }
@@ -167,7 +169,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 }
                 Spacer(Modifier.height(24.dp))
             }
-        }
+        } }
     }
 }
 
