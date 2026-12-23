@@ -12,7 +12,7 @@ jobs:
       - run: |
           git clone -q https://github.com/ramarozte-sketch/arma3d a; cp -r a b
           sed -i 's/id("com.android.application") version "8.5.2"/&\n    id("org.jetbrains.kotlin.android") version "1.9.24"/' b/app/build.gradle.kts
-          printf 'kotlin { jvmToolchain(17) }\n' >> b/app/build.gradle.kts
+          printf '\nkotlin { jvmToolchain(17) }\n' >> b/app/build.gradle.kts
           (cd a; gradle assembleDebug --console=plain -q); (cd b; gradle assembleDebug --console=plain)
           for x in a b; do cp $x/app/build/outputs/apk/debug/*.apk $x.apk; ls -l $x.apk; unzip -o -q $x.apk 'classes*.dex' -d d$x; echo "$x MainActivity: $(grep -c 'Lcom/rui/arma3d/MainActivity;' -r -a dx 2>/dev/null; grep -la 'com/rui/arma3d/MainActivity;' d$x/*.dex)"; done
       - run: |
