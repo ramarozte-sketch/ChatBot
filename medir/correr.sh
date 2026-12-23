@@ -6,6 +6,6 @@ sleep 12
 curl -sL -o antiga.apk https://github.com/ramarozte-sketch/ChatBot/releases/download/v444/ChatLocal.apk
 adb install -r antiga.apk && FOTOS=1 python3 medir/medir.py antiga
 sleep 15
-adb uninstall pt.rui.chatlocal
-adb install ChatLocal.apk && FOTOS=1 python3 medir/medir.py nova
+adb install -r ChatLocal.apk && FOTOS=1 python3 medir/medir.py nova
+adb install -r -d antiga.apk && python3 medir/medir.py antiga2
 kill %1; true

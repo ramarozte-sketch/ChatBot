@@ -42,12 +42,13 @@ prefs='''<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
 <map><string name="baseUrl">http://10.0.2.2:8080</string><string name="apiKey">x</string><string name="defaultModel">qwen4-q4</string><boolean name="syncPadrao2" value="true" /><boolean name="syncOpenWebUI" value="true" /></map>'''
 open('/tmp/p.xml','w').write(prefs)
 subprocess.run('adb root; sleep 3; adb wait-for-device',shell=True)
-sh(f'am force-stop {P}'); sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS')
+sh(f'pm clear {P}'); sh(f'am start -W -n {P}/.MainActivity'); time.sleep(6); sh(f'am force-stop {P}'); time.sleep(2); sh(f'pm grant {P} android.permission.POST_NOTIFICATIONS')
 d=f'/data/data/{P}/shared_prefs'; sh(f'mkdir -p {d}')
 subprocess.run(['adb','push','/tmp/p.xml',d+'/definicoes.xml'],capture_output=True)
 sh(f'chown -R $(stat -c %u:%g /data/data/{P}) {d}; restorecon -R {d}')
 sh(f'cmd package compile -m speed-profile -f {P}')
 
+print('CONFIGURADA','10.0.2.2' in sh(f'cat {d}/definicoes.xml'), sh(f'ls -laZ {d}'))
 sh('setprop debug.choreographer.skipwarning 6')
 def bloqueios(nome):
     l=sh('logcat -d -s Choreographer:I')
@@ -62,12 +63,12 @@ sh('input keyevent 3'); time.sleep(8); sh(f'am start -W -n {P}/.MainActivity'); 
 menu=(70,210)
 def volta(n):
     for k in range(n):
-        sh(f'cmd statusbar collapse; am start -n {P}/.MainActivity'); time.sleep(.6)
+        sh(f'cmd statusbar collapse'); time.sleep(.2)
         toque(menu,1.0); toque((400,rec+110+145*(k%4)),1.6)      # abrir uma conversa da lista
         for _ in range(3): sh('input swipe 500 700 500 1700 200'); time.sleep(.4)
-        toque(menu,1.0); toque(defs,1.2); toque((400,700),.8); sh('input keyevent 4'); time.sleep(.6); sh('input keyevent 4'); time.sleep(.8)
-        toque(menu,1.0); toque(imgs,1.2); sh('input keyevent 4'); time.sleep(.8)
-sh('cmd statusbar collapse'); toque(menu,1.5); defs=find('Definições'); imgs=find('Imagens'); rec=(find('Recentes') or (0,1230))[1]; print('pontos',defs,imgs,rec); shot('menu'); sh('input keyevent 4'); time.sleep(1)
+        toque(menu,1.0); toque(defs,1.2); toque((400,700),.8); toque(menu,.7); toque(menu,.9)
+        toque(menu,1.0); toque(imgs,1.2); toque(menu,.9)
+sh('cmd statusbar collapse'); toque(menu,1.5); defs=find('Definições'); imgs=find('Imagens'); rec=(find('Recentes') or (0,1230))[1]; print('pontos',defs,imgs,rec); shot('menu'); toque((1000,1200),1); time.sleep(1)
 volta(4); bloqueios(tag+' a importar 30 conversas e a navegar')
 for _ in range(10):
     n=int(sh(f'ls /data/data/{P}/files/chats | wc -l') or 0)
@@ -76,8 +77,8 @@ for _ in range(10):
 print('CONVERSAS',n)
 sh(f'am force-stop {P}'); time.sleep(1); sh('logcat -c')
 print('ARRANQUE',tag,re.findall(r'TotalTime: \d+',sh(f'am start -W -n {P}/.MainActivity'))); time.sleep(4); bloqueios(tag+' abrir a app com as conversas')
-shot('chat'); volta(8); bloqueios(tag+' navegar com sincronizacao')
+shot('chat'); volta(8); print('ABERTA',P in sh('dumpsys activity activities | grep -m1 ResumedActivity')); bloqueios(tag+' navegar com sincronizacao')
 toque(menu,1.5); shot('lista'); toque((400,rec+110),2.5); shot('conversa')
 sh('input swipe 500 700 500 1700 200'); time.sleep(2); shot('conversa2')
-l=sh('logcat -d'); print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|E AndroidRuntime: |ANR in|E ChatLocal|W ChatLocal).*',l)[:30]) or 'nenhum')
+l=sh('logcat -d'); shot('fim_'+tag); print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|E AndroidRuntime: |ANR in|E ChatLocal|W ChatLocal).*',l)[:30]) or 'nenhum')
 print('CONVERSAS',sh(f'ls /data/data/{P}/files/chats | grep -c json').strip())
