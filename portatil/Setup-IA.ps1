@@ -1600,11 +1600,20 @@ if ($SemConectores) {
   elseif (Test-Path $pesLocal) { Remove-Item "$pesDest.novo" -ErrorAction SilentlyContinue; Copy-Item $pesLocal $pesDest -Force; Ok "pessoal.py copiado" }
   elseif (-not (Test-Path $pesDest)) { Aviso "Nao encontrei o pessoal.py: ficam a faltar as notas, a memoria e os conectores novos." }
 
+  # Testes automaticos no Chrome
+  $navDest = Join-Path $conDir 'navegador.py'; $navLocal = Join-Path $aqui 'conectores\navegador.py'
+  if (Descarregar "$repoRaw/conectores/navegador.py" "$navDest.novo") { Move-Item "$navDest.novo" $navDest -Force; Ok "navegador.py atualizado do GitHub" }
+  elseif (Test-Path $navLocal) { Remove-Item "$navDest.novo" -ErrorAction SilentlyContinue; Copy-Item $navLocal $navDest -Force; Ok "navegador.py copiado" }
+  elseif (-not (Test-Path $navDest)) { Aviso "Nao encontrei o navegador.py: ficam a faltar os testes no Chrome." }
+
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
   & $pyCon -m pip install --upgrade "mcp>=1.12,<2" httpx uvicorn "growattServer<2" piper-tts psutil numpy faster-whisper openpyxl python-docx python-pptx fpdf2 | Out-Host
   if ($LASTEXITCODE -ne 0) { Aviso "Falhou a instalacao das dependencias dos conectores." }
+  # A parte, para uma falha aqui nao impedir os outros conectores. Usa o Chrome ou o Edge que ja estao no portatil (nao descarrega nenhum)
+  & $pyCon -m pip install --upgrade playwright | Out-Host
+  if ($LASTEXITCODE -eq 0) { Ok "Testes no Chrome prontos" } else { Aviso "Falhou a instalacao do Playwright: os testes no Chrome ficam por instalar." }
 
   # Voz natural em portugues de Portugal (Piper)
   $vozDir = Join-Path $conDir 'voz'
@@ -3183,6 +3192,8 @@ try {
     if (Test-Path $srvOrig) { Copy-Item $srvOrig (Join-Path $repDir 'conectores\server.py') -Force }
     $pesOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\pessoal.py'
     if (Test-Path $pesOrig) { Copy-Item $pesOrig (Join-Path $repDir 'conectores\pessoal.py') -Force }
+    $navOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\navegador.py'
+    if (Test-Path $navOrig) { Copy-Item $navOrig (Join-Path $repDir 'conectores\navegador.py') -Force }
   }
   $rep = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pastaAtalhos 'Reparar IA Local.lnk'))
   $rep.TargetPath = 'powershell.exe'

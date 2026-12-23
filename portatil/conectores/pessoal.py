@@ -21,6 +21,12 @@ from typing import Any, Optional
 
 import httpx
 
+try:
+    import navegador   # testes no Chrome
+except Exception as _e_nav:   # o resto dos conectores continua a funcionar
+    navegador = None
+    print("navegador.py nao carregado:", _e_nav)
+
 PASTA = Path.home() / "IA-Local-pessoal"
 S: Any = None          # o modulo server (cfg, save_cfg, _gh, ...)
 _tranca = threading.RLock()
@@ -70,6 +76,9 @@ GRUPOS = [
      "campos": [_c("github_token", "Token", "Contents, Actions e Workflows: Read and write", True)]},
     {"id": "pc", "nome": "Portátil", "descricao": "Ficheiros, comandos e estado do portátil", "prefixos": ["pc_"], "precisa": [], "campos": []},
     {"id": "projetos", "nome": "Projetos", "descricao": "Procurar no código das tuas apps", "prefixos": ["projetos_"], "precisa": [], "campos": []},
+    {"id": "chrome", "nome": "Testes no Chrome", "descricao": "Abre as tuas páginas, carrega nos botões e diz o que falha", "prefixos": ["chrome_"], "precisa": [],
+     "campos": [_c("chrome_sites", "Sites que pode abrir", "ex.: github.io, cockpit.exemplo.pt. O portátil, a rede de casa e os ficheiros das conversas já podem"),
+                _c("chrome_visivel", "Ver o Chrome a trabalhar", "Em «não» corre escondido", False, ["não", "sim"])]},
     {"id": "media", "nome": "Imagens e vídeos", "descricao": "Criar imagens e vídeos a meio de uma conversa", "prefixos": ["gerar_"], "precisa": [], "campos": []},
     {"id": "notas", "nome": "Notas e listas", "descricao": "Compras, tarefas e ideias, iguais no telemóvel e no portátil", "prefixos": ["notas_"], "precisa": [], "campos": []},
     {"id": "energia", "nome": "Luz e meteorologia", "descricao": "Previsão do tempo, tarifa e melhor hora para gastar energia", "prefixos": ["energia_", "tempo_"], "precisa": ["local"],
@@ -152,6 +161,10 @@ def testar_conector(ident: str) -> str:
         return "Ligado. " + email_recentes(1).split("\n", 1)[0]
     if ident == "casa":
         return f"Ligado: {len(_ha('GET', '/api/states'))} dispositivos e sensores."
+    if ident == "chrome":
+        if navegador is None:
+            raise RuntimeError("Falta o navegador.py: volta a correr o instalador.")
+        return navegador.experimentar()
     if ident == "energia":
         return tempo_previsao("", 1)
     f = {"tesla": "tesla_estado", "solar": "solar_producao", "tv": "tv_estado", "soundbar": "soundbar_estado", "github": "github_repositorios"}.get(ident)
@@ -954,6 +967,9 @@ def iniciar(servidor: Any, READ: Any, ACT: Any) -> None:
         ("Casa: estados", READ, casa_estados), ("Casa: controlar", ACT, casa_controlar),
     ):
         mcp.tool(title=titulo, annotations=nota)(fn)
+    if navegador is not None:
+        import sys
+        navegador.iniciar(S, sys.modules[__name__], READ, ACT)
     # So se oferecem ao modelo as ferramentas dos conectores ligados (menos ferramentas = respostas mais rapidas)
     tm = mcp._tool_manager
     listar, chamar = tm.list_tools, tm.call_tool

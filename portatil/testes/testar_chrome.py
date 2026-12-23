@@ -1,0 +1,50 @@
+# -*- coding: utf-8 -*-
+"""Testa o conector "Testes no Chrome" com um Chrome ou Edge verdadeiro (corre no GitHub, em Windows)."""
+import sys,os,json,tempfile,time,asyncio,threading,http.server
+casa=tempfile.mkdtemp(); os.environ['HOME']=os.environ['USERPROFILE']=casa
+sys.path.insert(0,os.path.join(os.path.dirname(os.path.abspath(__file__)),'..','conectores'))
+sys.stdout.reconfigure(encoding='utf-8')
+import server as S, pessoal as P, navegador as N
+from pathlib import Path
+S.CONFIG_PATH=Path(os.environ['HOME'])/'config.json'; S.CONFIG_PATH.write_text('{"token":"t","aceitar_acoes_web":"auto"}')
+S._ferramentas_em_threads()
+bad=0
+def ok(n,c,e=''):
+    global bad; bad+=not c; print('OK ' if c else 'MAU',n,str(e)[:900] if not c else '')
+def tool(n,**a):
+    try: return str(asyncio.run(S.mcp._tool_manager.call_tool(n,a)))
+    except Exception as e: return 'EXC '+str(e)
+D=S.FICHEIROS_DIR/S._contexto_conversa()[0]; D.mkdir(parents=True,exist_ok=True)
+(D/'app.html').write_text('''<!doctype html><meta charset=utf-8><title>Cockpit de teste</title><h1>Início</h1>
+<label>Nome <input id=nome></label><input type=password placeholder="Palavra-passe"><select aria-label="Tema"><option>Claro</option><option value=e>Escuro</option></select>
+<label><input type=checkbox id=ac>Aceito</label><button onclick="document.getElementById('r').textContent='Olá '+nome.value+(ac.checked?' (aceite)':'')">Entrar</button>
+<button onclick="naoExiste()">Definições</button><button onclick="if(confirm('Tens a certeza?'))r.textContent='apagado'">Apagar tudo</button><button id=t onclick="setTimeout(()=>r.textContent='Chegou tarde',900)">Lento</button>
+<a href="https://example.com/fora">Fora</a><a href="http://127.0.0.1:11434/api/tags">Ollama</a><p id=r>vazio</p><div style="height:3000px"></div><p>Rodapé</p>''',encoding='utf-8')
+r=tool('chrome_testar',url='app.html',passos='1. escrever: Nome = Rui\n- marcar: Aceito\nescolher: Tema = Escuro\nclicar: Entrar\nver: olá rui (aceite)\nescrever: Palavra-passe = segredo99\nvalor: Nome = Rui\ntítulo: Cockpit\nnão ver: apagado\nclicar: Lento\nesperar: Chegou tarde\ndeslizar: fim\ncaptura: fundo\nsem erros',nome='Entrada')
+ok('teste completo',r.startswith('PASSOU: 15 de 15'),r); ok('senha tapada','segredo99' not in r,r); ok('nao guarda teste com senha','Nao guardei' in r,r); ok('capturas',len(list(D.glob('*.jpg')))==2 and 'fundo' in r,r)
+r=tool('chrome_testar',url='app.html',passos='ver: Isto não existe\nclicar: Definições\nsem erros\nclicar: Botão fantasma\nver: Início',nome='Com falhas')
+ok('apanha falhas','FALHOU: 2 de 6' in r and 'naoExiste is not defined' in r and 'nao encontrei «Botão fantasma»' in r and '[1] campo: Nome' in r and 'ficaram 1 passos' in r,r)
+r=tool('chrome_testar',url='app.html'); ok('explorar','«Definições»' in r and 'Apagar tudo' not in r.split('O que se pode')[0].replace('nao toquei',''),r)
+r=tool('chrome_testar',url='app.html',passos='clicar: Apagar tudo\nnao ver: apagado\naceitar janelas\nclicar: Apagar tudo\nver: apagado'); ok('confirmacoes recusadas ate se pedir',r.startswith('PASSOU') and 'Recusei-a' in r,r)
+for a,t in (('Fora','example.com nao esta na lista'),('Ollama','servico interno')):
+    r=tool('chrome_testar',url='app.html',passos=f'clicar: {a}\nesperar: 1'); ok('bloqueia '+a,t in r,r)
+for u,t in (('https://example.com','nao esta na lista'),('http://127.0.0.1:8765/estado','servico interno'),('file:///etc/passwd','ficheiros criados nas conversas'),('javascript:alert(1)','invalido'),('http://169.254.169.254/x','nao esta na lista'),('http://localhost:11434.evil.com/','invalido'),('nada.html','Nao ha nenhum ficheiro')):
+    r=tool('chrome_testar',url=u,passos='ver: x'); ok('recusa '+u,t in r,r)
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(s):
+        if s.path=='/sai': s.send_response(302); s.send_header('Location','http://127.0.0.1:18188/' if 0 else 'http://foo.invalid.test/x'); s.end_headers(); return
+        c=404 if s.path=='/falta.js' else 200; b=b'<title>Local</title><p>Servidor vivo</p><script src=/falta.js></script><a href=/sai>Sai</a>'; s.send_response(c); s.send_header('Content-Type','text/html'); s.send_header('Content-Length',str(len(b))); s.end_headers(); s.wfile.write(b)
+    def log_message(s,*a): pass
+threading.Thread(target=http.server.ThreadingHTTPServer(('127.0.0.1',18123),H).serve_forever,daemon=True).start()
+r=tool('chrome_abrir',url='localhost:18123',tamanho='telemovel'); ok('abrir local','Servidor vivo' in r and '404 em' in r and '[1] ligacao: Sai' in r,r)
+r=tool('chrome_fazer',passos='clicar: 1\nesperar: 1'); ok('reencaminhar para fora','foo.invalid.test' in r and 'nao esta na lista' in r or 'about:blank' in r or 'chrome-error' in r,r)
+r=tool('chrome_testes_guardados'); ok('lista',r.count('\n- ')+r.startswith('- ')==1 and 'Com falhas' in r,r)
+tool('chrome_testar',url='app.html',passos='ver: Início',nome='Simples')
+r=tool('chrome_testes_guardados',nome='todos'); ok('repetir todos',r.startswith('1 de 2 testes'),r)
+r=tool('chrome_testes_guardados',nome='com falhas',apagar=True); ok('apagar','Apaguei' in r and 'Com falhas' not in tool('chrome_testes_guardados'),r)
+r=tool('chrome_testar',url='app.html',passos='dançar: muito'); ok('passo desconhecido','Nao percebi o passo' in r,r)
+P.conectores_guardar({'id':'chrome','campos':{'chrome_sites':'https://ramarozte-sketch.github.io/x, *.exemplo.pt','chrome_visivel':'não'}})
+ok('sites',N._sites()==['ramarozte-sketch.github.io','exemplo.pt'] and not N.permitido('https://a.exemplo.pt/') and N.permitido('https://maexemplo.pt') and N.permitido('https://exemplo.pt.mau.com'),N._sites())
+ok('experimentar','pronto' in P.testar_conector('chrome'),'')
+P.conectores_guardar({'id':'chrome','ligado':False}); ok('desligado','desligado' in tool('chrome_abrir',url='app.html'))
+N._fio.submit(N._fechar).result(); print('Falhas:',bad,flush=True); os._exit(1 if bad else 0)
