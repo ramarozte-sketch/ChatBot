@@ -48,4 +48,24 @@ P.conectores_guardar({'id':'chrome','campos':{'chrome_sites':'https://ramarozte-
 ok('sites',N._sites()==['ramarozte-sketch.github.io','exemplo.pt'] and not N.permitido('https://a.exemplo.pt/') and N.permitido('https://maexemplo.pt') and N.permitido('https://exemplo.pt.mau.com'),N._sites())
 ok('experimentar','pronto' in P.testar_conector('chrome'),'')
 P.conectores_guardar({'id':'chrome','ligado':False}); ok('desligado','desligado' in tool('chrome_abrir',url='app.html'))
+# comandos no portatil: programas deixados em segundo plano, perguntas e tempo esgotado
+win=os.name=='nt'
+def cmd(c,s): 
+    t=time.time(); return S.pc_executar(c,casa if False else '',s),time.time()-t
+S.save_cfg({**S.cfg(),'pastas':[casa]})
+x,d=cmd("Write-Output 'Olá'; Start-Process -NoNewWindow ping -ArgumentList '-n','40','127.0.0.1'" if win else 'echo Olá; sleep 40 &',60); ok('programa em segundo plano nao prende',d<25 and 'de saida: 0' in x,(d,x))
+x,d=cmd("Write-Output comecei; ping -n 60 127.0.0.1" if win else 'echo comecei; sleep 60',6); ok('para no tempo certo',d<20 and 'Parei o comando' in x and 'comecei' in x,(d,x))
+x,d=cmd("git clone https://github.com/ramarozte-sketch/nao-existe-xyz.git",60); ok('git nao fica a perguntar',d<50 and 'Parei' not in x,(d,x))
+x,d=cmd("Read-Host 'Nome'" if win else 'read -p Nome x; echo fim',30); ok('perguntas nao prendem',d<20,(d,x))
+# repositorio acabado de criar
+class R:
+    def __init__(s,c,j): s.status_code,s._j,s.text=c,j,json.dumps(j)
+    def json(s): return s._j
+feitos=[]
+def http(m,u,**k):
+    if '/git/trees/' in u: return R(409,{'message':'Git Repository is empty.'})
+    if m=='PUT': feitos.append(u); return R(201,{'commit':{'sha':'abcdef1234'}})
+    return R(200,{'default_branch':'main','full_name':'x/arma3d'})
+S.httpx.request=http; S.save_cfg({**S.cfg(),'github_token':'t'})
+ok('repositorio vazio','esta vazio' in S.github_listar('x/arma3d')); x=S.github_escrever('x/arma3d','README.md','ola','inicio'); ok('primeiro ficheiro','Commit abcdef1' in x and feitos[0].endswith('/contents/README.md'),x)
 N._fio.submit(N._fechar).result(); print('Falhas:',bad,flush=True); os._exit(1 if bad else 0)

@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.0
+version: 7.1
 """
 import asyncio
 import difflib
@@ -65,19 +65,26 @@ JA_ESTA = re.compile(r"^\W*(ent[aã]o\W+)?(e\s+)?(j[aá] (est[aá]|acabaste|term
 PROMETEU = re.compile(r"\b(vou|irei|come[cç]o|passo a)\s+(j[aá] |agora |ent[aã]o )?(a )?(criar|gerar|fazer|escrever|entregar|preparar|montar|desenvolver|colocar|separar|dividir)\b|\b(crio|gero|entrego|fa[cç]o|escrevo)\b|\bvou\b[^.]{0,40}$", re.IGNORECASE)
 # Trabalho num projeto do GitHub (alterar codigo no repositorio, compilar, APK): faz-se com os conectores, nao gerando um ficheiro solto
 REPO = re.compile(r"\bapk\b|\b(re)?compil(a|ar|es|e|ado|a[cç][aã]o)\b.{0,60}\b(app|projeto|reposit[oó]rio|repo|github)\b|\b(app|projeto|reposit[oó]rio|repo|github)\b.{0,200}\b(re)?compil(a|ar|es|e|a[cç][aã]o)\b"
-                  r"|\b(no|do|ao|num|meu)\s+(reposit[oó]rio|repo|github)\b|\bcommit\b", re.IGNORECASE)
+                  r"|\b(no|do|o|ao|num|meu|este|esse|neste|nesse)\s+(meu\s+)?(reposit[oó]rio|repo|github)\b|\bcommit\b", re.IGNORECASE)
 PEDE_ZIP = re.compile(r"\b(d[aá]|manda|envia|quero|preciso|faz|cria|gera|p[oõ]e|coloca|entrega|descarreg|transfer|compact|comprim)\w*\b.{0,60}\b(zip|ficheiros? todos|todos os ficheiros|a pasta (toda|inteira|completa))\b|\bem zip\b", re.IGNORECASE)
 DICA_ZIP = ("[Para entregar ficheiros que ja existem no portatil usa a ferramenta ficheiros_entregar: com o caminho de uma pasta faz um .zip com tudo, com o caminho de um ficheiro entrega esse "
             "ficheiro, e com o caminho vazio junta os ficheiros desta conversa. O caminho e o da pasta onde os criaste ou de que se tem falado. Nao escrevas os ficheiros no chat nem digas que nao consegues enviar um zip.]")
 DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Passos: 1) github_listar para ver os ficheiros "
-             "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; 4) no fim, github_compilar, que "
-             "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez. So dizes que esta feito o que as ferramentas confirmaram.]")
+             "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que "
+             "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
+
+
+SO_CONTINUA = re.compile(r"^\W*(ent[aã]o\W+|ok\W+|sim\W+)?(continua|continuar|prossegue|avan[cç]a|segue)(\s+(o trabalho|com isso|por favor|a[ií]))?\W*$", re.IGNORECASE)
 
 
 def _e_repo(texto: str, anteriores: list, tem_ficheiro: bool) -> bool:
     """O pedido e sobre um projeto do GitHub? "Agora muda a cor para azul" tambem, se a conversa vinha disso."""
     if PERGUNTA.search(texto):
         return False
+    if SO_CONTINUA.match(texto):
+        # "continua": vale o ultimo pedido a serio, mesmo que a conversa ja tenha ficheiros
+        antes = [t for t in anteriores if t.strip() and not SO_CONTINUA.match(t)]
+        return bool(antes) and _e_repo(antes[-1], antes[:-1], False)
     if REPO.search(texto):
         return not CRIAR.search(texto) or bool(re.search(r"\b(reposit[oó]rio|repo|github|commit|(re)?compil\w+|projeto)\b", texto, re.IGNORECASE))
     if tem_ficheiro or not any(REPO.search(t) for t in anteriores[-6:]) or CRIAR.search(texto):

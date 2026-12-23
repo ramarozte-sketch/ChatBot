@@ -529,7 +529,12 @@ def _gh_bytes(repo: str, caminho: str, ref: str = "") -> bytes:
 def _arvore(repo: str, ref: str = "") -> list:
     """Ficheiros do repositorio: [(caminho, sha, tamanho)]."""
     ref = ref or _gh("GET", f"/repos/{repo}").json().get("default_branch") or "main"
-    t = _gh("GET", f"/repos/{repo}/git/trees/{ref}", params={"recursive": "1"}).json().get("tree") or []
+    try:
+        t = _gh("GET", f"/repos/{repo}/git/trees/{ref}", params={"recursive": "1"}).json().get("tree") or []
+    except RuntimeError as e:
+        if "GitHub 409" in str(e):   # "Git Repository is empty": acabado de criar
+            return []
+        raise
     return [(i["path"], i["sha"], i.get("size") or 0) for i in t if i["type"] == "blob"]
 
 
@@ -630,6 +635,8 @@ def github_listar(repositorio: str, pasta: str = "") -> str:
                 linhas.append(f"{p} (zip que nao consegui abrir: {type(e).__name__})")
         elif not _LIXO_REPO.search(p) and (not pasta or (not dentro and (p == git or p.startswith(git + "/")))):
             linhas.append(f"{p} ({tam})")
+    if not linhas and not pasta:
+        return f"O repositorio {repo} existe mas esta vazio. Cria os ficheiros um a um com github_escrever (comeca pelo README.md) e no fim usa github_compilar."
     if not linhas:
         return f"Nada em '{pasta}' no repositorio {repo}."
     if len(linhas) > 400:
@@ -1732,27 +1739,60 @@ def ficheiro_caminho(pasta: str, nome: str) -> Path:
 # ======================================================================
 # Executar codigo no portatil (com confirmacao na app)
 # ======================================================================
+def _matar_arvore(p: subprocess.Popen) -> None:
+    """O comando e tudo o que ele abriu."""
+    try:
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(p.pid)], capture_output=True, timeout=20, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        else:
+            import signal
+            os.killpg(p.pid, signal.SIGKILL)
+    except Exception:
+        p.kill()
+    try:
+        p.wait(10)
+    except subprocess.TimeoutExpired:
+        pass
+
+
 def _run(cmd: list, cwd: Path, timeout: int) -> str:
     if not cfg().get("permitir_executar", True):
         return "Executar codigo esta desligado (\"permitir_executar\": false no config.json)."
-    try:
-        p = subprocess.run(cmd, cwd=str(cwd), capture_output=True, text=True, encoding="utf-8",
-                           errors="replace", timeout=max(5, min(900, int(timeout))))
-    except subprocess.TimeoutExpired as e:
-        out = (e.stdout or "") if isinstance(e.stdout, str) else ""
-        return f"Excedeu o tempo maximo ({timeout} s). Saida parcial:\n{out[-8000:]}"
+    limite = max(5, min(900, int(timeout)))
+    # Ninguem ve as perguntas de um comando que corre escondido: git, npm, gradle, etc. falham logo em vez de ficarem a espera
+    amb = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never", "GIT_EDITOR": "true", "CI": "true", "PYTHONIOENCODING": "utf-8"}
+    # A saida vai para ficheiros: com canos, um programa deixado em segundo plano (ex.: o do Gradle) prendia tudo mesmo depois de o comando acabar
+    with tempfile.TemporaryFile() as fo, tempfile.TemporaryFile() as fe:
+        extra: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {"start_new_session": True}
+        p = subprocess.Popen(cmd, cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=fo, stderr=fe, env=amb, **extra)
+        passou = False
+        try:
+            p.wait(limite)
+        except subprocess.TimeoutExpired:
+            passou = True
+            _matar_arvore(p)
+
+        def ler(f, n: int) -> str:
+            f.seek(0, 2)
+            f.seek(max(0, f.tell() - n * 4))
+            return f.read().decode("utf-8", errors="replace").replace("\r\n", "\n")[-n:]
+        saida, erros = ler(fo, 15000), ler(fe, 6000)
+    if passou:
+        return (f"Parei o comando: passou dos {limite} s. Nao o repitas igual. Se precisa mesmo de mais tempo, usa tempo_max_s (ate 900); se estava a espera de uma resposta, usa uma opcao que nao pergunte."
+                f"\nSaida ate ai:\n{saida[-8000:]}" + (f"\nERROS:\n{erros[-3000:]}" if erros.strip() else ""))
     partes = [f"Codigo de saida: {p.returncode}"]
-    if p.stdout:
-        partes.append(p.stdout[-15000:])
-    if p.stderr:
-        partes.append("ERROS:\n" + p.stderr[-6000:])
+    if saida:
+        partes.append(saida)
+    if erros:
+        partes.append("ERROS:\n" + erros)
     return "\n".join(partes)
 
 
 @mcp.tool(title="PC: executar comando", annotations=ACT)
 def pc_executar(comando: str, pasta: str = "", tempo_max_s: int = 120) -> str:
     """Executa um comando no portatil (PowerShell no Windows) numa pasta autorizada e devolve a saida.
-    Util para compilar, testar, correr scripts, git, etc."""
+    Util para testar e correr scripts no portatil. Para um projeto do GitHub usa github_listar, github_ler, github_escrever, github_editar e
+    github_compilar (que compila e entrega o APK), e nao git nem gradle aqui. Os comandos correm escondidos: nao podem fazer perguntas."""
     cwd = _safe(pasta) if pasta else _roots()[0]
     if os.name == "nt":
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", comando]

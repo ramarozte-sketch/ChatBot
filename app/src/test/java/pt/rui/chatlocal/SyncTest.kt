@@ -45,6 +45,7 @@ class SyncTest {
     /** Responde sempre com a mesma ferramenta enquanto lha oferecerem. */
     private var toolLoop = false
     private var toolRounds = 0
+    private var toolName = "lembrete_listar"
 
     private fun res(o: Any, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(o.toString())
 
@@ -56,6 +57,16 @@ class SyncTest {
                 log += "${request.method} $p"
                 val id = p.removePrefix("/api/v1/chats/").substringBefore('/').substringBefore('?')
                 when {
+                    p.startsWith("/mcp") -> {
+                        val q = JSONObject(request.body.readUtf8())
+                        val res = when (q.optString("method")) {
+                            "tools/list" -> JSONObject("""{"tools":[{"name":"lembrete_listar_pc","title":"PC","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}""")
+                            "tools/call" -> null
+                            else -> JSONObject()
+                        }
+                        if (res == null) MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+                        else MockResponse().setHeader("Content-Type", "application/json").setBody(JSONObject().put("jsonrpc", "2.0").put("id", q.optInt("id")).put("result", res).toString())
+                    }
                     p == "/api/models" -> res(JSONObject("""{"data":[{"id":"qwen4-q4"}]}"""))
                     p.startsWith("/estado/acao") -> res(JSONObject().put("resultado", "ok"))
                     p.startsWith("/estado/fila") -> MockResponse().setHeader("Content-Type", "application/json").setBody(busy)
@@ -64,7 +75,7 @@ class SyncTest {
                         val q = JSONObject(request.body.readUtf8())
                         if (toolLoop && q.optBoolean("stream") && q.has("tools")) {
                             toolRounds++
-                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"lembrete_listar\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"$toolName\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
                         } else if (q.optBoolean("stream"))
                             MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: " + JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("content", answer)))) + "\n\n" + (if (ramFails > 0) { ramFails--; "data: {\"error\":{\"message\":\"RAM low (956 MiB free < 1024 MiB guard): request stopped\"}}\n\n" } else "data: [DONE]\n\n"))
                         else res(JSONObject("""{"choices":[{"message":{"content":"{}"}}]}"""))
@@ -375,5 +386,21 @@ class SyncTest {
         assertTrue(c, "(3 vezes)" in c && "continua" in c)
         // Parar: fica escrito que foi parada
         ramFails = 0; toolLoop = false
+    }
+
+    @Test
+    fun pararDuranteUmaFerramenta() {
+        val url = server.url("/").toString().trimEnd('/')
+        Store(app).saveConnectors(listOf(pt.rui.chatlocal.data.Connector(name = "PC", url = "$url/mcp", auth = "k", builtIn = true)))
+        val vm = ChatViewModel(app)
+        vm.updateSettings { it.copy(connectorsEnabled = true) }
+        toolLoop = true; toolName = "lembrete_listar_pc"
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("corre isto"))
+        until("ferramenta a correr") { vm.ui.value.status?.startsWith("A usar") == true }
+        val t0 = System.currentTimeMillis()
+        vm.stop()
+        until("parou") { !vm.ui.value.streaming }
+        assertTrue(System.currentTimeMillis() - t0 < 5000)
+        assertEquals("*Resposta parada.*", vm.ui.value.current!!.messages.last().content.lines().first())
     }
 }

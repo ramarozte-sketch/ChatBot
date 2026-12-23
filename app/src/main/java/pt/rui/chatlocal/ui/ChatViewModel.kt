@@ -2221,11 +2221,16 @@ class ChatViewModel(private val app: Application) {
                             else -> {
                                 setStatus("A usar: ${tool.title}…")
                                 if (tool.callName.startsWith("email_")) leuEmail = true
+                                val toolAt = android.os.SystemClock.elapsedRealtime()
                                 try {
-                                    callConnectorTool(tool, args)
+                                    callConnectorTool(tool, args).also { (r, good) ->
+                                        AppLog.i("ferramenta ${tool.callName}: ${android.os.SystemClock.elapsedRealtime() - toolAt} ms, ${if (good) "ok" else "ERRO"}, ${r.length} caracteres" +
+                                            (if (tool.callName == "pc_executar") ", comando: ${args.optString("comando").replace('\n', ' ').take(160)}" else "") + (if (good) "" else ", ${r.take(200)}"))
+                                    }
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (e: Exception) {
+                                    AppLog.e("ferramenta ${tool.callName} ao fim de ${android.os.SystemClock.elapsedRealtime() - toolAt} ms: ${e.message}")
                                     ("Erro ao usar o conector: ${e.message}") to false
                                 }
                             }

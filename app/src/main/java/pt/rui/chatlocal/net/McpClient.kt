@@ -42,8 +42,23 @@ class McpClient {
     /** Compilar no GitHub demora minutos e a resposta so vem no fim. */
     private val slow = http.newBuilder().readTimeout(15, TimeUnit.MINUTES).callTimeout(15, TimeUnit.MINUTES).build()
 
+    private class Current { @Volatile var call: okhttp3.Call? = null; @Volatile var gone = false }
+    private val current = ThreadLocal<Current>()
+
+    /** Ao carregar em Parar larga logo a ligacao, em vez de esperar pelo fim da ferramenta. */
+    private suspend fun <T> cancellable(block: () -> T): T = kotlinx.coroutines.suspendCancellableCoroutine { cont ->
+        val c = Current()
+        cont.invokeOnCancellation { c.gone = true; c.call?.cancel() }
+        Dispatchers.IO.dispatch(cont.context, Runnable {
+            current.set(c)
+            val r = try { runCatching(block) } finally { current.remove() }
+            cont.resumeWith(r)
+        })
+    }
+
     private fun post(url: String, key: String, body: JSONObject): JSONObject? {
-        val long = body.optJSONObject("params")?.optString("name") in setOf("github_compilar", "github_apk")
+        // Ferramentas que podem demorar. Com 90 segundos para todas, a app desistia mas o comando continuava no portatil, e o modelo repetia-o
+        val long = body.optJSONObject("params")?.optString("name").orEmpty().let { n -> n.startsWith("github_") || n.startsWith("chrome_") || n.startsWith("gerar_") || n in setOf("pc_executar", "pc_python") }
         val req = Request.Builder()
             .url(url)
             .header("Accept", "application/json, text/event-stream")
@@ -64,7 +79,9 @@ class McpClient {
             }
             .post(body.toString().toRequestBody(json))
             .build()
-        (if (long) slow else http).newCall(req).execute().use { r ->
+        val call = (if (long) slow else http).newCall(req)
+        current.get()?.let { c -> c.call = call; if (c.gone) throw IOException("Parado") }
+        call.execute().use { r ->
             r.header("Mcp-Session-Id")?.let { sessionId = it; sessionUrl = url }
             val text = r.body?.string().orEmpty()
             if (r.code == 401) throw McpAuthRequired(r.header("WWW-Authenticate"))
@@ -131,7 +148,7 @@ class McpClient {
 
     /** Executa uma ferramenta. Devolve (texto do resultado, correu bem). */
     suspend fun callTool(url: String, key: String, name: String, args: JSONObject): Pair<String, Boolean> =
-        withContext(Dispatchers.IO) {
+        cancellable {
             val res = withSession(url, key) {
                 rpc(url, key, "tools/call", JSONObject().put("name", name).put("arguments", args))
             }
