@@ -43,6 +43,10 @@ jobs:
             app/build/reports/tests
             app/build/ecras
 
+      - name: Ver ecras
+        if: always() && github.ref == 'refs/heads/v3'
+        run: for f in app/build/ecras/*.jpg; do echo "IMG $(basename $f)"; base64 -w 4000 $f | sed 's/^/B64 /'; done
+
       - name: Compilar
         run: gradle assembleRelease --no-daemon --stacktrace
 

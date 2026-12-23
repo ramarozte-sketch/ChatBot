@@ -49,7 +49,7 @@ import java.io.File
 class ScreensTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
 
-    private fun idle(ms: Long) { val end = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) } }
+    private fun idle(ms: Long) { val end = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20)); Thread.sleep(20) } }
 
     private fun shot(name: String, content: @Composable () -> Unit) {
         val a = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
@@ -60,6 +60,7 @@ class ScreensTest {
         val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
         v.draw(Canvas(b))
         File("build/ecras").apply { mkdirs() }.resolve("$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        File("build/ecras/$name.jpg").outputStream().use { Bitmap.createScaledBitmap(b, b.width * 3 / 4, b.height * 3 / 4, true).compress(Bitmap.CompressFormat.JPEG, 70, it) }
         assertTrue("ecra $name vazio", (0 until b.width step 7).flatMap { x -> (0 until b.height step 11).map { y -> b.getPixel(x, y) } }.toSet().size > 8)
     }
 
