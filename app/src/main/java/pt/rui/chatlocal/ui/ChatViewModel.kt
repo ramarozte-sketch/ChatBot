@@ -191,7 +191,15 @@ class ChatViewModel(private val app: Application) {
     private var job: Job? = null
     private var call: Call? = null
     private var silentCount = 0
-    private var activeBase: String = ""
+    @Volatile private var activeBase: String = ""
+
+    /** As conversas leem-se em segundo plano ao abrir; a sincronizacao espera por elas (senao importava tudo outra vez). */
+    private val loaded: Job
+    /** Chats vazios do portatil (id, data): nao vale a pena pedi-los de 30 em 30 segundos. */
+    private val emptyRemote = HashMap<String, Long>()
+
+    /** Troca (ou junta) uma conversa na lista em memoria. Antes liam-se todas do disco outra vez, com as imagens, e o ecra parava. */
+    private fun List<Conversation>.with(c: Conversation): List<Conversation> = (filterNot { it.id == c.id } + c).sortedWith(Store.ORDER)
 
     init {
         val s = store.loadSettings()
@@ -199,7 +207,6 @@ class ChatViewModel(private val app: Application) {
         viewModelScope.launch { delay(10_000); syncAllFiles() }
         _ui.value = UiState(
             settings = s,
-            conversations = store.loadConversations(),
             projects = store.loadProjects(),
             memory = store.loadMemory().filterNot { it.deleted }.map { it.text },
             prompts = store.loadPrompts(),
@@ -208,6 +215,11 @@ class ChatViewModel(private val app: Application) {
             routines = store.loadRoutines(),
             selectedModel = s.defaultModel,
         )
+        loaded = viewModelScope.launch {
+            val saved = withContext(Store.disk) { store.loadConversations() }
+            // O que ja se fez entretanto nesta sessao vale mais do que o que estava no disco
+            _ui.update { st -> val now = st.conversations.map { it.id }.toSet(); st.copy(conversations = (saved.filterNot { it.id in now } + st.conversations).sortedWith(Store.ORDER)) }
+        }
         if (s.isConfigured || s.hasCloud) refreshModels()
     }
 
@@ -691,7 +703,7 @@ class ChatViewModel(private val app: Application) {
     fun deleteChat(id: String) {
         if (_ui.value.streaming && _ui.value.genConvId == id) stop()
         conversationNow(id)?.remoteId?.takeIf { _ui.value.settings.syncOpenWebUI }?.let { store.setPendingArchive(store.pendingArchive() + it) }
-        store.deleteConversation(id)
+        store.deleteLater(id)
         viewModelScope.launch { syncJob?.join(); syncNow() }
         _ui.update { st ->
             st.copy(
@@ -710,10 +722,10 @@ class ChatViewModel(private val app: Application) {
         val cur = _ui.value.current
         val c = _ui.value.conversations.firstOrNull { it.id == id } ?: cur?.takeIf { it.id == id } ?: return
         val n = f(c)
-        store.saveConversation(n)
+        store.saveLater(n)
         _ui.update { st ->
             st.copy(
-                conversations = store.loadConversations(),
+                conversations = st.conversations.with(n),
                 current = if (st.current?.id == id) n else st.current,
             )
         }
@@ -781,6 +793,7 @@ class ChatViewModel(private val app: Application) {
     fun openRemoteChat(remote: RemoteChat) {
         viewModelScope.launch {
             try {
+                loaded.join()
                 val id = _ui.value.conversations.firstOrNull { it.remoteId == remote.id }?.id ?: importRemote(remote)
                 if (id == null) { toast("Esta conversa está vazia"); return@launch }
                 openChat(id)
@@ -850,7 +863,7 @@ class ChatViewModel(private val app: Application) {
             if (role == "user") attachments += Attachment("imagem.jpg", if (b.size > 4 && b[0] == 0x89.toByte()) "image/png" else "image/jpeg", base64 = Base64.encodeToString(b, Base64.NO_WRAP))
             else {
                 val (w, h) = imageSize(b)
-                images += saveGenerated(b, "Imagem do portátil", "Portátil", w, h, 0).file
+                images += withContext(Dispatchers.Main) { saveGenerated(b, "Imagem do portátil", "Portátil", w, h, 0) }.file
                 text = text.replace(Regex("!\\[[^\\]]*\\]\\(" + Regex.escape(u) + "\\)"), "").trim()
             }
         }
@@ -888,6 +901,10 @@ class ChatViewModel(private val app: Application) {
 
     /** Poe esta conversa igual nos dois lados. Devolve false se nao deu (sem rede, ou mudou a meio: fica para a proxima). */
     private suspend fun syncOne(convId: String, importing: Boolean = false): Boolean = syncMutex.withLock {
+        withContext(Dispatchers.Default) { mergeOne(convId, importing) }   // comparar conversas com imagens e pesado: fora do ecra
+    }
+
+    private suspend fun mergeOne(convId: String, importing: Boolean): Boolean {
         val c = conversationNow(convId) ?: return true
         if (c.temporary || c.detached || (c.messages.isEmpty() && !importing)) return true
         if (_ui.value.streaming && _ui.value.genConvId == convId) return false
@@ -946,7 +963,7 @@ class ChatViewModel(private val app: Application) {
             if (remote == null && !c.fromLaptop) runCatching { laptopPost("conversa-par", JSONObject().put(rid, c.id)) }
         }
         val pulled = merged.size > c.messages.size || merged.lastOrNull()?.id != c.messages.lastOrNull()?.id
-        applySync(
+        return applySync(
             c,
             c.copy(
                 messages = merged, title = title, titled = c.titled || remote != null, remoteId = rid,
@@ -959,7 +976,9 @@ class ChatViewModel(private val app: Application) {
     }
 
     /** Grava o resultado, a menos que a conversa tenha mudado entretanto (nesse caso junta-se da proxima vez). */
-    private fun applySync(before: Conversation, after: Conversation): Boolean {
+    private suspend fun applySync(before: Conversation, after: Conversation): Boolean = withContext(Dispatchers.Main) { applyNow(before, after) }
+
+    private fun applyNow(before: Conversation, after: Conversation): Boolean {
         val now = conversationNow(before.id) ?: return false
         if (_ui.value.streaming && _ui.value.genConvId == before.id || now.messages.map { it.id } != before.messages.map { it.id }) {
             // So o que nao mexe nas mensagens
@@ -975,8 +994,8 @@ class ChatViewModel(private val app: Application) {
         val n = after.copy(messages = after.messages.map { m -> if (old[m.id] == m) mine[m.id] ?: m else m }, pinned = now.pinned, followups = if (after.followups.isEmpty()) after.followups else now.followups,
             title = if (now.title != before.title) now.title else after.title)
         if (n == now) return true
-        store.saveConversation(n)
-        _ui.update { st -> st.copy(conversations = store.loadConversations(), current = if (st.current?.id == n.id) n else st.current) }
+        store.saveLater(n)
+        _ui.update { st -> st.copy(conversations = st.conversations.with(n), current = if (st.current?.id == n.id) n else st.current) }
         return true
     }
 
@@ -985,7 +1004,8 @@ class ChatViewModel(private val app: Application) {
         val shell = Conversation(title = r.title, remoteId = r.id, fromLaptop = true, titled = true, updatedAt = r.updatedAt * 1000)
         _ui.update { it.copy(conversations = it.conversations + shell) }
         try {
-            syncOne(shell.id, importing = true)
+            val done = syncOne(shell.id, importing = true)
+            if (done && conversationNow(shell.id)?.messages.isNullOrEmpty()) emptyRemote[r.id] = r.updatedAt
         } finally {
             _ui.update { st -> st.copy(conversations = st.conversations.filterNot { it.id == shell.id && it.messages.isEmpty() }) }
         }
@@ -1000,6 +1020,7 @@ class ChatViewModel(private val app: Application) {
         val s = _ui.value.settings
         if (!s.syncOpenWebUI || !canSync() || syncJob?.isActive == true || System.currentTimeMillis() < syncPausedUntil) return
         syncJob = viewModelScope.launch {
+            loaded.join()
             try {
                 if (activeBase.isBlank()) resolveLocal() ?: run { syncPausedUntil = System.currentTimeMillis() + 300_000; return@launch }
                 store.pendingArchive().forEach { id ->
@@ -1015,7 +1036,7 @@ class ChatViewModel(private val app: Application) {
                     if (c.remoteId == null || (r != null && r.updatedAt != c.syncedAt) || c.syncedLeaf != c.messages.last().id || (c.titled && c.title != c.syncedTitle)) syncSafe { syncOne(c.id) }
                 }
                 val have = mine.mapNotNull { it.remoteId }.toSet()
-                list.filter { it.id !in have }.sortedByDescending { it.updatedAt }.take(30).forEach { r -> syncSafe { importRemote(r) } }
+                list.filter { it.id !in have && emptyRemote[it.id] != it.updatedAt }.sortedByDescending { it.updatedAt }.take(30).forEach { r -> syncSafe { importRemote(r) } }
                 _ui.update { it.copy(remoteChats = list) }
             } catch (e: CancellationException) {
                 throw e
@@ -1503,7 +1524,7 @@ class ChatViewModel(private val app: Application) {
                     )
                 }
                 val latest = _ui.value.let { st -> st.current?.takeIf { it.id == convId } ?: st.bg?.takeIf { it.id == convId } ?: st.conversations.firstOrNull { it.id == convId } }
-                if (latest != null && !latest.temporary && _ui.value.genConvId != convId) store.saveConversation(latest)
+                if (latest != null && !latest.temporary && _ui.value.genConvId != convId) store.saveLater(latest)
                 toast(if (names.size == 1) "${names[0]} guardado no telemóvel" else "${names.size} ficheiros guardados no telemóvel")
             }.onFailure { toast("O ficheiro ficou no portátil; passa para o telemóvel quando houver ligação") }
         }
@@ -1513,6 +1534,7 @@ class ChatViewModel(private val app: Application) {
     private fun syncAllFiles() {
         if (_ui.value.connectors.none { it.builtIn && it.enabled }) return
         viewModelScope.launch {
+            loaded.join()
             val all = runCatching { listLaptop() }.getOrNull() ?: return@launch
             _ui.value.conversations.filter { !it.fromLaptop && !it.temporary }.forEach { pullFiles(it.id, all) }
         }
@@ -2333,10 +2355,10 @@ class ChatViewModel(private val app: Application) {
             _ui.update { st -> st.copy(current = if (st.current?.id == c.id) c else st.current) }
             return
         }
-        store.saveConversation(c)
+        store.saveLater(c)
         _ui.update { st ->
             st.copy(
-                conversations = store.loadConversations(),
+                conversations = st.conversations.with(c),
                 current = if (st.current?.id == c.id) c else st.current,
             )
         }

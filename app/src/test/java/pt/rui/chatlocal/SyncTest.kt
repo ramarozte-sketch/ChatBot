@@ -215,4 +215,20 @@ class SyncTest {
         until("reenviada") { vm.syncNow(); chats.values.any { it.getString("title") == "Antiga 2" } }
         assertNotNull(vm.ui.value.conversations.single())
     }
+
+    @Test
+    fun gravacaoEmSegundoPlano() {
+        val s = Store(app)
+        val c = Conversation(title = "v0", messages = listOf(Message(role = "user", content = "x")))
+        (1..20).forEach { s.saveLater(c.copy(title = "v$it")) }
+        s.saveLater(c.copy(id = "apagar")); s.deleteLater("apagar")
+        Store.flush()
+        assertEquals("v20", s.loadConversations().single().title)
+        // Uma mensagem enviada logo ao abrir junta-se as conversas antigas; uma apagada nao volta
+        val vm = ChatViewModel(app)
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("logo ao abrir"))
+        until("as duas") { !vm.ui.value.streaming && vm.ui.value.conversations.size == 2 }
+        vm.deleteChat(c.id); Store.flush()
+        until("so uma") { vm.ui.value.conversations.size == 1 && Store(app).loadConversations().none { it.id == c.id } }
+    }
 }

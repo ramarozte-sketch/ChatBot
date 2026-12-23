@@ -1,6 +1,7 @@
 package pt.rui.chatlocal.data
 
 import android.content.Context
+import kotlinx.coroutines.asCoroutineDispatcher
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -168,7 +169,35 @@ class Store(context: Context) {
     fun loadConversations(): List<Conversation> =
         (chatsDir.listFiles { f -> f.extension == "json" } ?: emptyArray())
             .mapNotNull { f -> runCatching { convFromJson(JSONObject(f.readText())) }.getOrNull() }
-            .sortedWith(compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAt })
+            .sortedWith(ORDER)
+
+    companion object {
+        /** Fixadas primeiro, depois as mais recentes. */
+        val ORDER: Comparator<Conversation> = compareByDescending<Conversation> { it.pinned }.thenByDescending { it.updatedAt }
+
+        /** Uma so fila para o disco: as gravacoes ficam por ordem e nunca param o ecra. */
+        private val queue = java.util.concurrent.Executors.newSingleThreadExecutor { r -> Thread(r, "disco") }
+        val disk = queue.asCoroutineDispatcher()
+
+        /** Espera que fique tudo gravado (nao chamar no fio do ecra). */
+        fun flush() { queue.submit {}.get() }
+    }
+
+    private val waiting = java.util.concurrent.ConcurrentHashMap<String, Conversation>()
+
+    /** Grava em segundo plano; se houver varias versoes a espera, so grava a ultima. */
+    fun saveLater(c: Conversation) {
+        if (c.temporary) return
+        waiting[c.id] = c
+        queue.execute {
+            waiting.remove(c.id)?.let { runCatching { saveConversation(it) }.onFailure { e -> android.util.Log.e("ChatLocal", "gravar conversa", e) } }
+        }
+    }
+
+    fun deleteLater(id: String) {
+        waiting.remove(id)
+        queue.execute { runCatching { deleteConversation(id) } }
+    }
 
     fun saveConversation(c: Conversation) {
         if (c.temporary) return

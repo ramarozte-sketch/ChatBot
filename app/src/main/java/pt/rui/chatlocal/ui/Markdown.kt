@@ -99,7 +99,14 @@ sealed class MdBlock {
 
 private val MEDIA_RE = Regex("^!\\[([^\\]]*)]\\(data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\\r\\n]*)(\\)?)$")
 
-fun parseBlocks(md: String): List<MdBlock> {
+/** Textos grandes ja separados (ate ~8 MB): voltar ao chat ou deslizar para tras nao repete o trabalho. */
+private val parsed = object : android.util.LruCache<String, List<MdBlock>>(8_000_000) { override fun sizeOf(key: String, value: List<MdBlock>) = key.length }
+private val split = object : android.util.LruCache<String, Pair<String, String>>(8_000_000) { override fun sizeOf(key: String, value: Pair<String, String>) = key.length }
+
+fun parseBlocks(md: String): List<MdBlock> =
+    if (md.length < 2000) parseNow(md) else parsed.get(md) ?: parseNow(md).also { parsed.put(md, it) }
+
+private fun parseNow(md: String): List<MdBlock> {
     val out = mutableListOf<MdBlock>()
     val buf = StringBuilder()
     var inCode = false
@@ -151,7 +158,10 @@ private val DETAILS_RE = Regex("<details[^>]*type=\"reasoning\"[^>]*>([\\s\\S]*?
 private val SUMMARY_RE = Regex("<summary>[\\s\\S]*?</summary>")
 
 /** Separa o raciocinio (<think>...</think> ou <details type="reasoning">) do texto da resposta. */
-fun splitThinking(content: String): Pair<String, String> {
+fun splitThinking(content: String): Pair<String, String> =
+    if (content.length < 2000) splitNow(content) else split.get(content) ?: splitNow(content).also { split.put(content, it) }
+
+private fun splitNow(content: String): Pair<String, String> {
     var text = content
     val think = StringBuilder()
     DETAILS_RE.find(text)?.let { m ->
@@ -345,31 +355,29 @@ private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean
         )
         return
     }
-    val bytes by produceState<ByteArray?>(null, b64) {
-        value = withContext(Dispatchers.Default) { runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrNull() }
-    }
-    val data = bytes ?: return
     val shape = RoundedCornerShape(12.dp)
     if (mime.contains("webp") && Build.VERSION.SDK_INT >= 28) {
+        val video by produceState<android.graphics.drawable.Drawable?>(null, b64) {
+            value = withContext(Dispatchers.Default) { runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(Base64.decode(b64, Base64.DEFAULT)))) }.getOrNull() }
+        }
+        val d = video ?: return
         AndroidView(
             factory = { ctx ->
                 ImageView(ctx).apply {
                     adjustViewBounds = true
                     scaleType = ImageView.ScaleType.FIT_CENTER
-                    runCatching {
-                        val d = ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(data)))
-                        setImageDrawable(d)
-                        (d as? AnimatedImageDrawable)?.apply { repeatCount = AnimatedImageDrawable.REPEAT_INFINITE; start() }
-                    }
+                    setImageDrawable(d)
+                    (d as? AnimatedImageDrawable)?.apply { repeatCount = AnimatedImageDrawable.REPEAT_INFINITE; start() }
                 }
             },
             modifier = Modifier.fillMaxWidth().clip(shape),
         )
     } else {
-        val bmp = remember(data) { BitmapFactory.decodeByteArray(data, 0, data.size) }
+        val picture = remember(b64) { ChatPicture(alt.ifBlank { "Imagem" }, mime, b64 = b64) }
+        val bmp = pictureBitmap(picture, 1280)
         var aberta by remember { mutableStateOf(false) }
-        if (bmp != null) Image(bmp.asImageBitmap(), alt, Modifier.fillMaxWidth().clip(shape).clickable { aberta = true }, contentScale = ContentScale.FillWidth)
-        if (aberta) PictureViewer(remember(b64) { ChatPicture(alt.ifBlank { "Imagem" }, mime, b64 = b64) }) { aberta = false }
+        if (bmp != null) Image(bmp, alt, Modifier.fillMaxWidth().clip(shape).clickable { aberta = true }, contentScale = ContentScale.FillWidth)
+        if (aberta) PictureViewer(picture) { aberta = false }
     }
 }
 

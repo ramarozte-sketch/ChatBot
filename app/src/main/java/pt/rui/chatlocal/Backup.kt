@@ -16,6 +16,7 @@ object Backup {
     private const val PREFS = "definicoes.xml"
 
     fun export(ctx: Context, uri: Uri, includeImages: Boolean): Int {
+        pt.rui.chatlocal.data.Store.flush()
         var count = 0
         val files = ctx.filesDir
         val prefs = File(ctx.applicationInfo.dataDir, "shared_prefs/$PREFS")
@@ -45,6 +46,7 @@ object Backup {
 
     /** Repoe a copia (junta as conversas as que ja existem; substitui definicoes, memoria, etc.). */
     fun import(ctx: Context, uri: Uri): Int {
+        pt.rui.chatlocal.data.Store.flush()   // uma gravacao atrasada nao pode ficar por cima da copia
         val files = ctx.filesDir.canonicalFile
         val prefsDir = File(ctx.applicationInfo.dataDir, "shared_prefs").canonicalFile
         var ok = false

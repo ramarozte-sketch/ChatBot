@@ -7,10 +7,8 @@ import android.content.ActivityNotFoundException
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.speech.RecognizerIntent
-import android.util.Base64
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -41,7 +39,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -199,8 +196,10 @@ private fun ChatScreen(
             drawerState = drawer,
             gesturesEnabled = drawer.isOpen,
             drawerContent = {
+                // O menu so se refaz quando muda algo que ele mostra (e nao a cada palavra de uma resposta)
+                val side = remember(st.conversations, st.projects, st.current?.id, st.current?.remoteId, st.activeProject, st.remoteChats, st.remoteLoading, st.settings) { st }
                 DrawerContent(
-                    st = st,
+                    st = side,
                     onNew = { vm.newChat(); scope.launch { drawer.close() } },
                     onOpen = { vm.openChat(it); scope.launch { drawer.close() } },
                     onProject = { vm.newChat(it.id); scope.launch { drawer.close() } },
@@ -1206,14 +1205,8 @@ private fun openUrl(ctx: Context, url: String) {
 
 @Composable
 private fun AttachmentPreview(a: Attachment, onRemove: (() -> Unit)?) {
-    val bmp = remember(a.base64) {
-        a.base64?.let {
-            runCatching {
-                val bytes = Base64.decode(it, Base64.DEFAULT)
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-            }.getOrNull()
-        }
-    }
+    // Miniatura lida fora do ecra: abrir uma foto inteira aqui parava a app ao entrar na conversa
+    val bmp = a.base64?.let { b -> pictureBitmap(remember(b) { ChatPicture(a.name, a.mime, b64 = b) }, 192) }
     Box {
         if (bmp != null) {
             Image(
