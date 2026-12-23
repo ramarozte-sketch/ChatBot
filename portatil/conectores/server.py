@@ -993,10 +993,32 @@ async def github_compilar(projeto: str) -> str:
     return await asyncio.to_thread(_compilar, projeto, 240 if origem == "web" else 720)
 
 
+def _falta_kotlin(repo: str, ramo: str) -> str:
+    """Um projeto com ficheiros .kt mas sem o plugin de Kotlin compila sem erros, so que o codigo nao entra no APK e a app fecha-se ao abrir."""
+    try:
+        cam = [p for p, _, _ in _arvore(repo, ramo)]
+        gradle = [p for p in cam if p.endswith((".gradle", ".gradle.kts", ".versions.toml"))]
+        if not gradle or len(gradle) > 12 or not any(p.endswith(".kt") and "/src/main/" in "/" + p for p in cam):
+            return ""
+        txt = "\n".join(_gh_bytes(repo, p, ramo).decode("utf-8", "replace") for p in gradle)
+    except (RuntimeError, httpx.HTTPError):
+        return ""
+    if "com.android.application" not in txt or re.search(r"kotlin[.-]android|kotlin\(\s*[\"']android|kotlin[.-]multiplatform|kotlin\(\s*[\"']multiplatform", txt):
+        return ""
+    v = re.search(r"com\.android\.application[\"']?\)?\s*version\s*[\"'(]*\s*(\d+)\.|com\.android\.tools\.build:gradle:(\d+)\.|\bagp\s*=\s*[\"'](\d+)\.", txt)
+    if not v or int(next(g for g in v.groups() if g)) >= 9:   # a partir do 9 o Android ja traz o Kotlin
+        return ""
+    return ("NAO COMPILEI: o projeto tem codigo Kotlin (.kt) mas falta o plugin de Kotlin. Assim compilava sem erros, mas a app fechava-se logo ao abrir, porque o codigo nao entrava no APK. "
+            "Em app/build.gradle.kts, dentro de plugins { }, junta a linha: id(\"org.jetbrains.kotlin.android\") version \"1.9.24\" . No fim do mesmo ficheiro, numa linha nova, junta: kotlin { jvmToolchain(17) } . "
+            "Depois chama github_compilar outra vez.")
+
+
 def _compilar(projeto: str, espera: float, passo: float = 6) -> str:
     fim = time.time() + espera
     repo = _achar_repo(projeto)
     nome, ramo = repo["full_name"], repo.get("default_branch") or "main"
+    if falta := _falta_kotlin(nome, ramo):
+        return falta
     sha = _gh("GET", f"/repos/{nome}/commits/{ramo}").json()["sha"]
     eh_apk = re.compile(r"apk|android|build|compil", re.I)
 
