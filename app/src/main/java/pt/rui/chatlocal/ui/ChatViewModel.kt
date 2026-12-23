@@ -1163,6 +1163,9 @@ class ChatViewModel(private val app: Application) {
             ?: local.minByOrNull { Regex("(\\d+)b").find(it)?.groupValues?.get(1)?.toIntOrNull() ?: 999 }
     }
 
+    /** Titulos, rotinas e perguntas simples: o Qwen4 ja esta carregado; chamar tambem o modelo pequeno enchia a RAM e parava tudo. */
+    private fun helperModelName(): String? = localModels().firstOrNull { it.startsWith("qwen4") && ':' !in it } ?: fastModelName()
+
     /** Modelo grande (codigo e analise). */
     fun bigModelName(): String? {
         val s = _ui.value.settings
@@ -1189,7 +1192,7 @@ class ChatViewModel(private val app: Application) {
             attachments.any { !it.isImage } -> big
             attachments.any { it.isImage } -> fast ?: big // o qwen3.5 ve imagens e e mais rapido
             text.length > 350 || CODE_HINT.containsMatchIn(text) -> big
-            else -> fast ?: big
+            else -> helperModelName() ?: big
         }
         return pick
     }
@@ -1572,7 +1575,7 @@ class ChatViewModel(private val app: Application) {
             val avail = resolveLocal()?.second.orEmpty().filterNot { it.contains("embed", true) }
             if (avail.isNotEmpty()) _ui.update { it.copy(models = avail) }
         }
-        val model = (fastModelName() ?: s.defaultModel.ifBlank { _ui.value.selectedModel }).removePrefix(CLOUD_PREFIX)
+        val model = (helperModelName() ?: s.defaultModel.ifBlank { _ui.value.selectedModel }).removePrefix(CLOUD_PREFIX)
         if (model.isBlank() || model == AUTO_MODEL) throw IOException("Escolhe o modelo rápido nas Definições")
         val ep = localEndpoint()
         val tools = if (_ui.value.connectors.any { it.enabled }) runCatching { loadTools().first }.getOrDefault(emptyList()).filter { it.readOnly } else emptyList()
@@ -1981,7 +1984,7 @@ class ChatViewModel(private val app: Application) {
             val isCloud = model.startsWith(CLOUD_PREFIX)
             val ep = if (isCloud) Endpoint.cloud(s) else localEndpoint()
             // Titulos e sugestoes com o modelo rapido (nao obriga a carregar o grande)
-            val useModel = if (isCloud) model.removePrefix(CLOUD_PREFIX) else fastModelName() ?: model
+            val useModel = if (isCloud) model.removePrefix(CLOUD_PREFIX) else helperModelName() ?: model
             val txt = try {
                 api.complete(ep, useModel, "Respondes apenas com JSON válido, sem mais texto.", prompt, 250)
             } catch (e: Exception) {
@@ -2535,7 +2538,7 @@ class ChatViewModel(private val app: Application) {
     suspend fun enhanceImagePrompt(idea: String): Result<String> = safely {
         val s = _ui.value.settings
         val sel = _ui.value.selectedModel.ifBlank { s.defaultModel }
-        val model = if (sel.startsWith(CLOUD_PREFIX)) sel else fastModelName() ?: sel
+        val model = if (sel.startsWith(CLOUD_PREFIX)) sel else helperModelName() ?: sel
         val isCloud = model.startsWith(CLOUD_PREFIX)
         if (!isCloud && activeBase.isBlank()) resolveLocal()
         val ep = if (isCloud) Endpoint.cloud(s) else localEndpoint()

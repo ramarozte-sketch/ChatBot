@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.6
+version: 6.7
 """
 import asyncio
 import difflib
@@ -65,6 +65,9 @@ PROMETEU = re.compile(r"\b(vou|irei|come[cç]o|passo a)\s+(j[aá] |agora |ent[a�
 # Trabalho num projeto do GitHub (alterar codigo no repositorio, compilar, APK): faz-se com os conectores, nao gerando um ficheiro solto
 REPO = re.compile(r"\bapk\b|\b(re)?compil(a|ar|es|e|ado|a[cç][aã]o)\b.{0,60}\b(app|projeto|reposit[oó]rio|repo|github)\b|\b(app|projeto|reposit[oó]rio|repo|github)\b.{0,200}\b(re)?compil(a|ar|es|e|a[cç][aã]o)\b"
                   r"|\b(no|do|ao|num|meu)\s+(reposit[oó]rio|repo|github)\b|\bcommit\b", re.IGNORECASE)
+PEDE_ZIP = re.compile(r"\b(d[aá]|manda|envia|quero|preciso|faz|cria|gera|p[oõ]e|coloca|entrega|descarreg|transfer|compact|comprim)\w*\b.{0,60}\b(zip|ficheiros? todos|todos os ficheiros|a pasta (toda|inteira|completa))\b|\bem zip\b", re.IGNORECASE)
+DICA_ZIP = ("[Para entregar ficheiros que ja existem no portatil usa a ferramenta ficheiros_entregar: com o caminho de uma pasta faz um .zip com tudo, com o caminho de um ficheiro entrega esse "
+            "ficheiro, e com o caminho vazio junta os ficheiros desta conversa. O caminho e o da pasta onde os criaste ou de que se tem falado. Nao escrevas os ficheiros no chat nem digas que nao consegues enviar um zip.]")
 DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Passos: 1) github_listar para ver os ficheiros "
              "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; 4) no fim, github_compilar, que "
              "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez. So dizes que esta feito o que as ferramentas confirmaram.]")
@@ -735,6 +738,17 @@ def _guardar_versao(chat: str, nome: str, texto: str) -> None:
         _log(f"nao guardei a versao anterior: {e}")
 
 
+def _tarefa_da_app(body: dict, request) -> bool:
+    try:
+        if request is not None and request.headers.get("x-ia-local-tarefa"):
+            return True
+    except Exception:
+        pass
+    ms = body.get("messages") or []
+    sis = _texto(ms[0]) if ms and ms[0].get("role") == "system" else ""
+    return len(ms) == 2 and sis.startswith(("Respondes apenas com JSON v", "You write prompts for the Stable Diffusion"))   # app ate a 5.5
+
+
 def _marcar_conversa(body: dict, request) -> None:
     """A app do telemovel diz de que conversa e o pedido (cabecalho X-IA-Local-Conversa): os ficheiros ficam na pasta dessa conversa
     e aparecem na app. Antes a pasta saia da primeira mensagem, com um nome que a app nao conhecia (e igual em conversas parecidas)."""
@@ -828,7 +842,7 @@ def _sintaxe_js(codigo: str, modulo: bool, desvio: int = 0) -> list:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(codigo)
-        r = subprocess.run([node, "--check", tmp], capture_output=True, text=True, timeout=30,
+        r = subprocess.run([node, "--check", tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if r.returncode == 0:
             return []
@@ -857,7 +871,7 @@ def _teste_execucao(codigo: str) -> list:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(codigo)
-        r = subprocess.run([node, str(corredor), tmp], capture_output=True, text=True, timeout=60, cwd=str(corredor.parent),
+        r = subprocess.run([node, str(corredor), tmp], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60, cwd=str(corredor.parent),
                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         out = json.loads((r.stdout or "").strip().splitlines()[-1]) if (r.stdout or "").strip() else {}
         return [str(e) for e in out.get("erros", [])][:6]
@@ -2097,6 +2111,12 @@ class Filter:
         modelo_pedido = str(body.get("model") or "")
         if "ia_local_media" in modelo_pedido:
             return body   # gerar/editar imagens e videos: o pedido segue tal como foi escrito
+        if _tarefa_da_app(body, __request__):
+            # Titulo da conversa e afins, pedidos pela app: nao sao mensagens do utilizador. Tratados como tal, criavam ficheiros sem sentido
+            # ("conversa-utilizador-....html"), liam pastas do portatil e mandavam o texto da conversa para os motores de pesquisa
+            body["reasoning_effort"] = "none"
+            body["chat_template_kwargs"] = {"enable_thinking": False}
+            return body
         _marcar_conversa(body, __request__)
         # Historico sem raciocinios antigos (ocupavam o contexto e faziam cortar as respostas)
         for m in body.get("messages") or []:
@@ -2207,6 +2227,13 @@ class Filter:
                 _juntar_instrucao(u0, DICA_REPO)
                 body["messages"] = msgs0
                 _log("pedido: projeto do GitHub (conectores)")
+                return body
+            if u0 and not tem_anexos and PEDE_ZIP.search(txt0) and not REPO.search(txt0):
+                if not body.get("tools"):
+                    body["tool_ids"] = list(dict.fromkeys(list(body.get("tool_ids") or []) + [self.valves.ferramenta_id]))
+                _juntar_instrucao(u0, DICA_ZIP + (f" Pasta de que se fala nesta conversa: {p_alvo}." if p_alvo else ""))
+                body["messages"] = msgs0
+                _log("pedido: entregar ficheiros (zip)")
                 return body
             if msgs0 and msgs0[-1].get("role") == "tool":
                 body["messages"] = msgs0   # a app acabou de correr uma ferramenta: o modelo so tem de continuar

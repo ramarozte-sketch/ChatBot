@@ -1478,7 +1478,7 @@ def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: 
     return n, len(b), f
 
 
-_EXT_ESPELHO = r"xlsx|xlsm|docx|pptx|csv|pdf|html?|txt|md|json|py|zip|png|jpe?g"
+_EXT_ESPELHO = r"xlsx|xlsm|docx|pptx|csv|pdf|html?|txt|md|json|py|zip|png|jpe?g|webp|svg|js|mjs|ts|css|kt|kts|java|xml|gradle|mp3|wav|mp4|apk"
 
 
 def _espelhar(texto: str, cwd: Path | None = None) -> str:
@@ -1533,6 +1533,76 @@ def ficheiros_criar(nome: str, conteudo: str) -> str:
     pasta, titulo, origem = _contexto_conversa()
     n, tam, f = _gravar_ficheiro(nome, conteudo, pasta, titulo, origem)
     return f"Ficheiro criado: {n} ({tam} bytes). Abre-se na aba \"Ficheiros\" desta conversa (app) ou no painel do portatil; fica em {f}." + ("" if origem == "web" else f" [ficheiro:{pasta}/{n}]")
+
+
+@mcp.tool(title="Ficheiros: entregar", annotations=READ)   # so copia para a pasta desta conversa; o original nao muda
+def ficheiros_entregar(caminho: str = "", nome: str = "") -> str:
+    """Entrega nesta conversa (no telemovel ou no PC) ficheiros que ja existem no portatil. caminho de uma PASTA = faz um .zip com tudo o que la esta;
+    caminho de um ficheiro = entrega esse ficheiro; vazio = .zip com todos os ficheiros desta conversa. Usa-a quando pedirem "da-me o zip",
+    "envia-me os ficheiros" ou "quero a pasta toda". nome = nome do ficheiro a entregar (opcional)."""
+    import zipfile
+    pasta, titulo, origem = _contexto_conversa()
+    d = FICHEIROS_DIR / pasta
+    p = _safe(caminho) if caminho.strip() else d
+    if not p.exists():
+        raise RuntimeError(f"Nao encontrei {p}")
+    d.mkdir(parents=True, exist_ok=True)
+    limite = 300_000_000
+    if p.is_file():
+        if p.stat().st_size > limite:
+            raise RuntimeError("Ficheiro demasiado grande para entregar (mais de 300 MB)")
+        n = _slug(nome or p.name, 120)
+        n += p.suffix if Path(n).suffix.lower() != p.suffix.lower() else ""
+        if (d / n).resolve() != p.resolve():
+            shutil.copyfile(p, d / n)
+        q = 1
+    else:
+        fora = {"node_modules", ".git", ".gradle", ".idea", "__pycache__", "venv", ".venv", "build"}
+        fs, tam = [], 0
+        for raiz, subs, nomes in os.walk(p):
+            subs[:] = [s for s in subs if s.lower() not in fora and not (p == d and s.startswith("_"))]
+            for x in nomes:
+                f = Path(raiz) / x
+                if x.endswith((".anterior", ".bak")) or f.is_symlink() or (p == d and (x.startswith("_") or x.endswith(".zip"))):
+                    continue
+                tam += f.stat().st_size
+                fs.append(f)
+                if tam > limite or len(fs) > 20000:
+                    raise RuntimeError("A pasta e demasiado grande para um zip (mais de 300 MB ou 20000 ficheiros); indica uma subpasta")
+        if not fs:
+            return f"A pasta {p} esta vazia: nao ha nada para entregar."
+        n = _slug(Path(nome).stem if nome else ("ficheiros-" + (titulo or "conversa") if p == d else p.name), 80) + ".zip"
+        tmp = d / ("_" + n + ".tmp")
+        try:
+            with zipfile.ZipFile(tmp, "w", zipfile.ZIP_DEFLATED, strict_timestamps=False) as z:
+                for f in fs:
+                    z.write(f, (Path(p.name) if p != d else Path()) / f.relative_to(p))
+            tmp.replace(d / n)
+        finally:
+            tmp.unlink(missing_ok=True)
+        q = len(fs)
+    if not (d / "_conversa.json").exists():
+        (d / "_conversa.json").write_text(json.dumps({"titulo": titulo, "origem": origem}, ensure_ascii=False), encoding="utf-8")
+    res = f"Entregue nesta conversa: {n} ({q} ficheiro{'s' if q != 1 else ''}, {(d / n).stat().st_size / 1024:.0f} KB)."
+    if origem == "web":
+        from urllib.parse import quote
+        return res + f" Descarregar: http://localhost:{cfg().get('porta') or 8765}/f/{pasta}/{quote(n)}?dl=1"
+    return res + f" [ficheiro:{pasta}/{n}]"
+
+
+def _arrumar_lixo() -> int:
+    """Tira das listas os ficheiros sem sentido criados a partir do pedido de titulo da app (um .html minusculo que so tem o JSON do titulo).
+    Nada e apagado: passam para a subpasta _lixo da mesma conversa."""
+    n = 0
+    for f in FICHEIROS_DIR.glob("web-tel-*/*.html") if FICHEIROS_DIR.is_dir() else []:
+        try:
+            if f.stat().st_size < 3000 and re.search(r'"title"\s*:', t := f.read_text(encoding="utf-8", errors="replace")) and ('"followups"' in t or t.lstrip().startswith("{")) and "<body" not in t.lower():
+                (f.parent / "_lixo").mkdir(exist_ok=True)
+                f.replace(f.parent / "_lixo" / f.name)
+                n += 1
+        except OSError:
+            continue
+    return n
 
 
 @mcp.tool(title="Ficheiros: listar", annotations=READ)
@@ -3439,6 +3509,10 @@ if __name__ == "__main__":
     porta = int(cfg().get("porta") or 8765)
     novo_codigo()
     _ferramentas_em_threads()
+    try:
+        _arrumar_lixo()
+    except Exception as e:
+        print("arrumar ficheiros:", e)
     app = ChaveDeAcesso(mcp.streamable_http_app())
     print(f"Conectores do Rui a correr em http://0.0.0.0:{porta}/mcp")
     uvicorn.run(app, host="0.0.0.0", port=porta, log_level="warning")

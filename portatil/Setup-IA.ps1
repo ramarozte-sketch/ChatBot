@@ -109,6 +109,15 @@ function Instalar-Winget($id, $nome) {
   return $true
 }
 
+# O powercfg lista primeiro os modos disponiveis e depois os que NAO estao: so conta a primeira parte (antes dizia sempre que sim)
+function Usa-EsperaModerna {
+  foreach ($l in @(powercfg /a 2>$null)) {
+    if ($l -match '(?i)not available|n.o est.o dispon') { return $false }
+    if ($l -match 'S0') { return $true }
+  }
+  return $false
+}
+
 function Escrever-Utf8($caminho, $texto) {
   [IO.File]::WriteAllText($caminho, $texto, (New-Object Text.UTF8Encoding $false))
 }
@@ -534,11 +543,14 @@ $env:OLLAMA_CONTEXT_LENGTH = "$($escolha.contexto)"
 Ok "Contexto definido para $($escolha.contexto) tokens"
 # Mais rapido e com mais contexto na placa de 8 GB: flash attention e cache da conversa comprimida (q8_0);
 # o modelo fica carregado 30 min depois de cada uso (a app liberta-o sozinha antes de gerar imagens)
-foreach ($par in @(@('OLLAMA_FLASH_ATTENTION', '1'), @('OLLAMA_KV_CACHE_TYPE', 'q8_0'), @('OLLAMA_KEEP_ALIVE', '10m'), @('OLLAMA_MAX_LOADED_MODELS', '1'))) {
+# Com menos de 40 GB de RAM o modelo rapido e o Qwen4 juntos enchem a memoria (o Ollama fechava-se com 0xc0000409): sai ao fim de 1 minuto
+$ramOl = try { [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB) } catch { 32 }
+$manter = if ($ramOl -lt 40) { '1m' } else { '10m' }
+foreach ($par in @(@('OLLAMA_FLASH_ATTENTION', '1'), @('OLLAMA_KV_CACHE_TYPE', 'q8_0'), @('OLLAMA_KEEP_ALIVE', $manter), @('OLLAMA_MAX_LOADED_MODELS', '1'))) {
   [Environment]::SetEnvironmentVariable($par[0], $par[1], 'User')
   Set-Item -Path "env:$($par[0])" -Value $par[1]
 }
-Ok "Ollama otimizado para a RTX 5070 (flash attention, cache q8_0, so um modelo carregado de cada vez, 10 min)"
+Ok "Ollama otimizado para a RTX 5070 (flash attention, cache q8_0, so um modelo carregado de cada vez, $manter)"
 
 $ollama = Join-Path $env:LOCALAPPDATA 'Programs\Ollama\ollama.exe'
 if (-not (Test-Path $ollama)) {
@@ -551,8 +563,7 @@ $ollamaApp = Join-Path (Split-Path $ollama) 'ollama app.exe'
 function Parar-Ollama {
   Get-Process 'ollama app', 'ollama' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue | ForEach-Object { Stop-Process -Id $_.OwningProcess -Force -ErrorAction SilentlyContinue }
-  & taskkill /F /T /IM ollama.exe 2>$null | Out-Null
-  & taskkill /F /T /IM "ollama app.exe" 2>$null | Out-Null
+  cmd /c 'taskkill /F /T /IM ollama.exe >nul 2>&1 & taskkill /F /T /IM "ollama app.exe" >nul 2>&1'
   for ($i = 0; $i -lt 20 -and (Get-NetTCPConnection -LocalPort 11434 -State Listen -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Milliseconds 500 }
 }
 function Esperar-Ollama($segundos) {
@@ -1615,7 +1626,9 @@ Titulo "7/9  Tailscale (acesso fora de casa)"
 if ($SemTailscale) { Aviso "Ignorado (-SemTailscale)" }
 else {
   if (Instalar-Winget 'Tailscale.Tailscale' 'Tailscale') {
-    Aviso "Abre o Tailscale (junto ao relogio) e entra com a tua conta. Instala tambem a app Tailscale no telemovel com a mesma conta."
+    $tsIpJa = try { (& "$env:ProgramFiles\Tailscale\tailscale.exe" ip -4 2>$null | Select-Object -First 1) } catch { '' }
+    if ($tsIpJa -match '^100\.') { Ok "Tailscale ja esta com a conta iniciada ($tsIpJa)" }
+    else { Aviso "Abre o Tailscale (junto ao relogio) e entra com a tua conta. Instala tambem a app Tailscale no telemovel com a mesma conta." }
   }
 }
 
@@ -1632,7 +1645,7 @@ try {
   } elseif ($ativa) {
     Aviso "A placa '$($ativa.InterfaceDescription)' nao ficou armada para acordar o portatil pela rede. Gestor de dispositivos > placa de rede > Gestao de energia: marca 'Permitir que este dispositivo acorde o computador' e 'Apenas pacote magico'. Em Wi-Fi isto depende da placa; com cabo funciona quase sempre."
   }
-  if ((powercfg /a 2>$null) -join "`n" -match 'S0 Low Power Idle') {
+  if (Usa-EsperaModerna) {
     Aviso "Este portatil usa 'espera moderna' (S0). O Wake-on-LAN por Wi-Fi pode nao funcionar; se acontecer, liga o cabo de rede ou muda 'Sleep Mode' para 'Linux' na BIOS (Lenovo)."
   }
 } catch { }
@@ -1994,11 +2007,11 @@ if (Test-Path $cfg) {
   (Get-Content $cfg -Raw) -replace '("(token|[a-z_]*token|[a-z_]*password|[a-z_]*secret|[a-z_]*psk)"\s*:\s*")[^"]*"', '$1***"' | Set-Content -Encoding UTF8 (Join-Path $tmp 'config-conectores.json')
 }
 Guardar 'servicos.txt' {
-  foreach ($u in 'http://127.0.0.1:11434/api/version','http://127.0.0.1:8080/health','http://127.0.0.1:8188/system_stats','http://127.0.0.1:8765/estado') {
+  foreach ($u in 'http://127.0.0.1:11434/api/version','http://127.0.0.1:8080/health','http://127.0.0.1:8188/system_stats','http://127.0.0.1:8765/estado','http://127.0.0.1:8081/health') {
     try { $r = Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 8; "OK   $u ($($r.StatusCode))" } catch { "FALHA $u : $($_.Exception.Message)" }
   }
   ''; 'Portas a escutar:'
-  Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 8080,8188,8765,11434 } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess).ProcessName)" }
+  Get-NetTCPConnection -State Listen | Where-Object { $_.LocalPort -in 8080,8188,8765,8081,11434 } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort) pid $($_.OwningProcess) $((Get-Process -Id $_.OwningProcess).ProcessName)" }
 }
 Guardar 'ligacao.txt' {
   'IPs deste portatil:'
@@ -2019,6 +2032,11 @@ Guardar 'firewall.txt' { Get-NetFirewallRule -DisplayName 'IA Local*' | ForEach-
 Guardar 'gpu.txt' { nvidia-smi; & "$HOME\ComfyUI\venv\Scripts\python.exe" -c "import torch;print('torch',torch.__version__,'cuda',torch.version.cuda,'gpu',torch.cuda.is_available())" }
 Guardar 'versoes.txt' { [Environment]::OSVersion; & ollama --version; & ollama list; & "$HOME\open-webui\Scripts\python.exe" -m pip show open-webui; & "$HOME\conectores\venv\Scripts\python.exe" -m pip show mcp; Get-PSDrive C }
 Guardar 'tailscale.txt' { & "$env:ProgramFiles\Tailscale\tailscale.exe" status; & "$env:ProgramFiles\Tailscale\tailscale.exe" funnel status }
+Guardar 'memoria.txt' {
+  Get-CimInstance Win32_OperatingSystem | Format-List TotalVisibleMemorySize,FreePhysicalMemory,TotalVirtualMemorySize,FreeVirtualMemory
+  'Ficheiro de paginacao:'; Get-CimInstance Win32_ComputerSystem | Format-List AutomaticManagedPagefile; Get-CimInstance Win32_PageFileUsage | Format-List Name,AllocatedBaseSize,CurrentUsage,PeakUsage
+  'Programas com mais memoria (MB):'; Get-Process | Sort-Object PagedMemorySize64 -Descending | Select-Object -First 20 ProcessName,Id,@{n='RAM';e={[int]($_.WorkingSet64/1MB)}},@{n='Reservada';e={[int]($_.PagedMemorySize64/1MB)}} | Format-Table -AutoSize
+}
 Guardar 'energia.txt' { powercfg /a; powercfg /query SCHEME_CURRENT SUB_SLEEP; 'wake_armed:'; powercfg /devicequery wake_armed; 'wake_programmable:'; powercfg /devicequery wake_programmable; Get-NetAdapterPowerManagement | Format-List Name,WakeOnMagicPacket,WakeOnPattern }
 $zip = Join-Path $pastaAtalhos "IA-Local-diagnostico-$agora.zip"
 Compress-Archive -Path (Join-Path $tmp '*') -DestinationPath $zip -Force
@@ -2228,7 +2246,7 @@ try {
   powercfg /setacvalueindex SCHEME_CURRENT $subNone $conStby 1 2>$null | Out-Null
   powercfg /setdcvalueindex SCHEME_CURRENT $subNone $conStby 1 2>$null | Out-Null
   powercfg /setactive SCHEME_CURRENT 2>$null | Out-Null
-  if ((powercfg /a 2>$null) -join "`n" -match 'S0 Low Power Idle') { Ok "Rede ligada durante o sono (espera moderna): o telemovel consegue acordar o portatil na rede de casa" }
+  if (Usa-EsperaModerna) { Ok "Rede ligada durante o sono (espera moderna): o telemovel consegue acordar o portatil na rede de casa" }
 } catch { }
 # A IA arranca ao ligar o Windows, mesmo sem ninguem entrar na conta (ex.: reinicio de uma atualizacao durante a noite).
 # Antes so arrancava ao entrar na conta: o portatil ficava ligado mas o telemovel recebia "ligacao recusada".
@@ -2946,22 +2964,29 @@ if ($querFunnel -and $tsIp) {
     if ($out -match 'login\.tailscale\.com') { Aviso "O Funnel ainda nao foi ativado no browser. Podes ativa-lo depois com o link acima." }
   }
   if ($okConectores -and $out -notmatch 'login\.tailscale\.com') {
-    # os 4 caminhos configuram-se ao mesmo tempo (antes eram um a um, ate 20 s cada)
-    $jobsF = foreach ($c in 'mcp', 'tts', 'estado', 'stt') {
-      Start-Job -ScriptBlock { param($exe, $c) & $exe funnel --bg --set-path "/$c" "http://127.0.0.1:8765/$c" 2>&1 | Out-Null } -ArgumentList $ts, $c
-    }
-    Wait-Job $jobsF -Timeout 20 | Out-Null
-    $jobsF | Stop-Job -ErrorAction SilentlyContinue
-    $jobsF | Remove-Job -Force -ErrorAction SilentlyContinue
+    # um de cada vez: ao mesmo tempo, cada um gravava a configuracao por cima da dos outros
+    foreach ($c in 'mcp', 'tts', 'estado', 'stt') { TsRapido @('funnel', '--bg', "--set-path=/$c", "http://127.0.0.1:8765/$c") 15 | Out-Null }
   }
+  # Confirma no proprio Tailscale: antes dizia-se "OK" mesmo sem nada publicado
+  $fs = TsRapido @('funnel', 'status') 10
+  if ($fs -notmatch '127\.0\.0\.1:8080|localhost:8080') {
+    Start-Sleep -Seconds 3
+    $out = TsRapido @('funnel', '--bg', '8080') 40
+    $fs = TsRapido @('funnel', 'status') 10
+  }
+  $funnelOk = $fs -match '127\.0\.0\.1:8080|localhost:8080'
   try {
     $dns = ((TsRapido @('status', '--json') 10) | ConvertFrom-Json).Self.DNSName
-    if ($dns) { $publico = "https://" + $dns.TrimEnd('.') }
+    if ($dns -and $funnelOk) { $publico = "https://" + $dns.TrimEnd('.') }
   } catch { }
   if ($publico) {
     try { Invoke-WebRequest "$publico/health" -UseBasicParsing -TimeoutSec 8 | Out-Null; Ok "Endereco publico ativo: $publico" }
     catch { Ok "Endereco publico: $publico (pode demorar 1-2 minutos a ficar ativo)" }
-  } else { Aviso "Nao consegui ativar o Funnel. Podes usar o Tailscale no telemovel em vez dele." }
+  } else {
+    Aviso "O endereco publico (Funnel) nao ficou ativo. Fora de casa a app usa o Tailscale do telemovel, que tem de estar ligado."
+    $motivo = (([string]$out).Trim() -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 4) -join ' | '
+    Write-Host "  Resposta do Tailscale: $(if ($motivo) { $motivo } else { 'nenhuma (demorou demasiado)' })"
+  }
 }
 
 # ---------------------------------------------------------------

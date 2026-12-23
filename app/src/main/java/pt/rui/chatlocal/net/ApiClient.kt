@@ -218,6 +218,8 @@ class ApiClient {
             val req = Request.Builder()
                 .url(ep.base + ep.chatPath)
                 .auth(ep)
+                // Titulos e afins: o filtro do portatil nao pode trata-los como mensagens do utilizador
+                .apply { if (ep.local) header("X-IA-Local-Tarefa", "1") }
                 .post(body.toString().toRequestBody(json))
                 .build()
             medium.newCall(req).execute().use { r ->
