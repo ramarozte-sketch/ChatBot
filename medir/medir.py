@@ -69,16 +69,9 @@ def volta(n):
         toque(menu,1.0); toque(defs,1.2); toque((400,700),.8); toque(menu,.7); toque(menu,.9)
         toque(menu,1.0); toque(imgs,1.2); toque(menu,.9)
 sh('cmd statusbar collapse'); toque(menu,1.5); defs=find('Definições'); imgs=find('Imagens'); rec=(find('Recentes') or (0,1230))[1]; print('pontos',defs,imgs,rec); shot('menu'); toque((1000,1200),1); time.sleep(1)
-volta(4); bloqueios(tag+' a importar 30 conversas e a navegar')
-for _ in range(10):
-    n=int(sh(f'ls /data/data/{P}/files/chats | wc -l') or 0)
-    if n>=30: break
-    time.sleep(5)
-print('CONVERSAS',n)
-sh(f'am force-stop {P}'); time.sleep(1); sh('logcat -c')
-print('ARRANQUE',tag,re.findall(r'TotalTime: \d+',sh(f'am start -W -n {P}/.MainActivity'))); time.sleep(4); bloqueios(tag+' abrir a app com as conversas')
-shot('chat'); volta(8); print('ABERTA',P in sh('dumpsys activity activities | grep -m1 ResumedActivity')); bloqueios(tag+' navegar com sincronizacao')
-toque(menu,1.5); shot('lista'); toque((400,rec+110),2.5); shot('conversa')
-sh('input swipe 500 700 500 1700 200'); time.sleep(2); shot('conversa2')
-l=sh('logcat -d'); shot('fim_'+tag); print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|E AndroidRuntime: |ANR in|E ChatLocal|W ChatLocal).*',l)[:30]) or 'nenhum')
-print('CONVERSAS',sh(f'ls /data/data/{P}/files/chats | grep -c json').strip())
+
+time.sleep(25); toque(menu,1.5)
+x=[m for m in re.findall(r'text="Conversa (\d+)"[^>]*?bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"',nodes()) if int(m[0])%3==0]
+print('COM FOTO',x[:2]); m=x[0]; toque(((int(m[1])+int(m[3]))//2,(int(m[2])+int(m[4]))//2),4); shot('foto'); 
+toque((540,1300),3); shot('foto_aberta'); sh('input keyevent 4'); time.sleep(1)
+l=sh('logcat -d'); print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|E AndroidRuntime: ).*',l)[:30]) or 'nenhum')
