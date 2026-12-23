@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.5
+version: 6.6
 """
 import asyncio
 import difflib
@@ -60,6 +60,8 @@ VALIDA = re.compile(r"\b(valid(a|ar|es)|verific(a|ar|ues)|confirm(a|ar|es)|test(
 # Mensagens que nao sao sobre o ficheiro, mesmo numa conversa que ja tem um
 CONVERSA = re.compile(r"^\W*(obrigad\w*|ok|okay|certo|sim|n[aã]o|boa|perfeito|fixe|[oó]timo|excelente|ol[aá]|bom dia|boa (tarde|noite)|est[aá]s? a[ií]|ent[aã]o)\W*$|\b(investiga|explica|diz-?me|onde (est[aá]|fica))\b"
                       r"|\b(github|p[uú]blic\w*|apk|play store|commit|push|email|e-mail)\b", re.IGNORECASE)
+JA_ESTA = re.compile(r"^\W*(ent[aã]o\W+)?(e\s+)?(j[aá] (est[aá]|acabaste|terminaste|fizeste|criaste|tens)( (pronto|feito|isso|o ficheiro|o jogo))?|est[aá] (pronto|feito)|continua|avan[cç]a|faz( isso)?|onde est[aá] o (ficheiro|jogo))\W*$", re.IGNORECASE)
+PROMETEU = re.compile(r"\b(vou|irei|come[cç]o|passo a)\s+(j[aá] |agora |ent[aã]o )?(a )?(criar|gerar|fazer|escrever|entregar|preparar|montar|desenvolver|colocar|separar|dividir)\b|\b(crio|gero|entrego|fa[cç]o|escrevo)\b|\bvou\b[^.]{0,40}$", re.IGNORECASE)
 # Trabalho num projeto do GitHub (alterar codigo no repositorio, compilar, APK): faz-se com os conectores, nao gerando um ficheiro solto
 REPO = re.compile(r"\bapk\b|\b(re)?compil(a|ar|es|e|ado|a[cç][aã]o)\b.{0,60}\b(app|projeto|reposit[oó]rio|repo|github)\b|\b(app|projeto|reposit[oó]rio|repo|github)\b.{0,200}\b(re)?compil(a|ar|es|e|a[cç][aã]o)\b"
                   r"|\b(no|do|ao|num|meu)\s+(reposit[oó]rio|repo|github)\b|\bcommit\b", re.IGNORECASE)
@@ -583,6 +585,13 @@ def _caber(msgs: list, limite: int, contar=None, chat: str = "") -> tuple:
     if not resto:
         return [com(m, cortar(_texto(m), limite * 3 // max(1, len(sist)))) for m in sist], True
     antigos, ultimo = resto[:-1], resto[-1]
+    max_corte = len(antigos)
+    if ultimo.get("role") == "tool":
+        # A meio de um pedido com ferramentas: o pedido e o que ja se fez nele ficam inteiros; so os resultados antigos encolhem
+        max_corte = next((i for i in range(len(antigos) - 1, -1, -1) if antigos[i].get("role") == "user"), len(antigos))
+        if total(resto[max_corte:]) > limite // 2:
+            fica = max(1500, limite * 3 // 2 // max(1, len(resto) - max_corte))
+            antigos = antigos[:max_corte] + [com(m, cortar(_texto(m), fica)) if m.get("role") == "tool" else m for m in antigos[max_corte:]]
     lim_mem, lim_rec = limite // 5, limite // 10
     custo = [contar(_texto(m)) + 8 for m in antigos]
     fixo = total(sist) + contar(_texto(ultimo)) + 8 + lim_rec
@@ -591,16 +600,16 @@ def _caber(msgs: list, limite: int, contar=None, chat: str = "") -> tuple:
     try:
         g = json.loads(fich.read_text(encoding="utf-8")) if fich else {}
         k = int(g.get("corte") or 0)
-        if 0 < k <= len(antigos) and g.get("marca") == _marca_msg(antigos[k - 1]):
+        if 0 < k <= max_corte and g.get("marca") == _marca_msg(antigos[k - 1]):
             corte = k
     except Exception:
         pass
     if not corte or fixo + lim_mem + sum(custo[corte:]) > limite:
         # corta com folga (65%), para as proximas mensagens caberem sem voltar a mexer no inicio
-        corte = max(corte, 1) if antigos else 0
-        while corte < len(antigos) and fixo + lim_mem + sum(custo[corte:]) > limite * 65 // 100:
+        corte = min(max(corte, 1), max_corte) if antigos else 0
+        while corte < max_corte and fixo + lim_mem + sum(custo[corte:]) > limite * 65 // 100:
             corte += 1
-        while corte < len(antigos) and antigos[corte].get("role") == "tool":   # um resultado nunca fica sem o pedido da ferramenta
+        while corte < max_corte and antigos[corte].get("role") == "tool":   # um resultado nunca fica sem o pedido da ferramenta
             corte += 1
         if fich and corte:
             try:
@@ -683,7 +692,7 @@ async def _dar_ram() -> None:
 def _orcamento(body: dict, ctx: int) -> int:
     """Tokens que a conversa pode ocupar: o resto fica para o que o Open WebUI junta depois (ferramentas, pesquisas, anexos) e para a resposta."""
     n = ctx - min(29536, ctx * 45 // 100)
-    n -= (12000 if body.get("tool_ids") else 0) + (6000 if (body.get("features") or {}).get("web_search") else 0) + (10000 if body.get("files") else 0)
+    n -= (12000 if body.get("tool_ids") or body.get("tools") else 0) + (6000 if (body.get("features") or {}).get("web_search") else 0) + (10000 if body.get("files") else 0)
     return max(ctx // 5, n)
 
 
@@ -733,9 +742,9 @@ def _marcar_conversa(body: dict, request) -> None:
         cid = str(request.headers.get("x-ia-local-conversa") or "") if request is not None else ""
     except Exception:
         cid = ""
-    if not re.fullmatch(r"app-[A-Za-z0-9-]{8,60}", cid):
+    if not re.fullmatch(r"(app-)?[A-Za-z0-9-]{8,60}", cid):
         return
-    antiga = _pasta_chat(_chat_id(body)) if not (body.get("metadata") or {}).get("chat_id") else ""
+    antiga = _pasta_chat(_chat_id(body)) if cid.startswith("app-") and not (body.get("metadata") or {}).get("chat_id") else ""
     if not isinstance(body.get("metadata"), dict):
         body["metadata"] = {}
     body["metadata"]["ia_local_conversa"] = cid
@@ -1618,7 +1627,7 @@ class Filter:
         """Versao atual do ficheiro desta conversa (do disco ou do ultimo bloco de codigo, mesmo cortado): (nome, texto)."""
         try:
             d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat)
-            fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")] if d.is_dir() else []
+            fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".apk", ".zip"))] if d.is_dir() else []
             if fs:
                 f = max(fs, key=lambda x: x.stat().st_mtime)
                 if f.suffix.lower() in (".xlsx", ".docx", ".pptx", ".pdf"):
@@ -2182,7 +2191,7 @@ class Filter:
                 self._responder_so(body, f"Nao encontrei {alvo['falta']} neste portatil." + (f" Em {pai} ha nomes parecidos: {', '.join(perto)}." if perto else "")
                                    + " Confirma o caminho (no Explorador: botao direito na pasta > Copiar como caminho) e cola-o aqui.")
                 return body
-            tem_meu = bool(chat0 and [1 for f in (Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat0)).glob("*") if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")])
+            tem_meu = bool(chat0 and [1 for f in (Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat0)).glob("*") if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".apk"))])
             ja_tem = bool(p_alvo and tem_meu and not (alvo["agora"] and (analisa or not muda)))   # a conversa ja tem o ficheiro: trabalha-se nele
             base_disco = ("", "")
             if u0 and p_alvo and muda and not acao_disco and not tem_meu:
@@ -2199,6 +2208,18 @@ class Filter:
                 body["messages"] = msgs0
                 _log("pedido: projeto do GitHub (conectores)")
                 return body
+            if msgs0 and msgs0[-1].get("role") == "tool":
+                body["messages"] = msgs0   # a app acabou de correr uma ferramenta: o modelo so tem de continuar
+                return body
+            if u0 and not tem_anexos and not tem_meu and JA_ESTA.search(txt0):
+                # "Ja esta?" depois de um "vou criar..." que ficou por fazer: faz-se agora o que foi pedido
+                ant = [m for m in msgs0 if m is not u0]
+                prom = next((_texto(m) for m in reversed(ant) if m.get("role") == "assistant"), "")
+                ped = next((_pedido_limpo(_texto(m)) for m in reversed(ant) if m.get("role") == "user" and len(_pedido_limpo(_texto(m))) > 12), "")
+                if PROMETEU.search(prom[-900:]) and _intencao(ped, False) == "criar":
+                    _log("pedido: 'ja esta?' sem ficheiro feito -> cria-se o que foi prometido")
+                    txt0 = sem_cam = ped
+                    u0["content"] = ped
             conversa_curta = len(sem_cam.strip()) < 25 and CONVERSA.search(sem_cam) and not analisa and not alvo.get("agora")
             if u0 and (p_alvo or alvo.get("falta")) and not base_disco[1] and not ja_tem and not conversa_curta:
                 lido = await self._ler_alvo(p_alvo, sem_cam, modelo0, msgs0, __event_emitter__) if p_alvo else ""

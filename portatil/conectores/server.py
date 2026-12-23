@@ -1300,7 +1300,12 @@ def _contexto_conversa() -> tuple[str, str, str]:
         q, h = {}, {}
     cid = q.get("conversa") or ""
     if cid:
-        return "telemovel-" + _slug(cid), (q.get("titulo") or "")[:80], "telemovel"
+        titulo = (q.get("titulo") or "")[:80]
+        if q.get("pc"):   # conversa comecada no chat do PC e continuada no telemovel: os ficheiros ficam com os dela
+            return "web-" + _slug(cid), titulo, "telemovel"
+        # A mesma pasta onde o filtro do chat guarda os ficheiros desta conversa (as conversas antigas continuam na sua)
+        velha, nova = "telemovel-" + _slug(cid), "web-" + _slug("app-" + cid)
+        return (velha if (FICHEIROS_DIR / velha).is_dir() and not (FICHEIROS_DIR / nova).is_dir() else nova), titulo, "telemovel"
     web = h.get("x-openwebui-chat-id") or ""
     if web:
         return "web-" + _slug(web), "", "web"
@@ -1539,7 +1544,20 @@ def ficheiros_listar() -> str:
     return "\n".join(f"{f.name} ({f.stat().st_size} bytes)" for f in fs) or "Ainda nao ha ficheiros nesta conversa."
 
 
-def ficheiros_agrupados() -> list:
+def ficheiro_recebido(pasta: str, nome: str, t: int) -> None:
+    """O telemovel ja guardou este ficheiro. A copia de trabalho fica, para a IA o poder alterar, mas sai do painel do portatil."""
+    f = ficheiro_caminho(pasta, nome)
+    reg = f.parent / "_telemovel.json"
+    try:
+        d = json.loads(reg.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        d = {}
+    d[f.name] = int(t)
+    reg.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+
+def ficheiros_agrupados(todos: bool = False) -> list:
+    """todos=False (painel do portatil): sem os que ja estao guardados no telemovel."""
     grupos = []
     if not FICHEIROS_DIR.is_dir():
         return grupos
@@ -1553,6 +1571,12 @@ def ficheiros_agrupados() -> list:
         fs = [{"nome": f.name, "tamanho": f.stat().st_size, "mtime": int(f.stat().st_mtime)}
               for f in sorted(d.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
               if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")]
+        if not todos and (d / "_telemovel.json").is_file():
+            try:
+                tel = json.loads((d / "_telemovel.json").read_text(encoding="utf-8"))
+                fs = [x for x in fs if tel.get(x["nome"]) != x["mtime"]]
+            except (OSError, ValueError):
+                pass
         if fs:
             grupos.append({"pasta": d.name, "titulo": meta.get("titulo") or d.name, "origem": meta.get("origem", ""), "ficheiros": fs})
     return grupos
@@ -3232,7 +3256,14 @@ class ChaveDeAcesso:
                 await self._resp(send, 500, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
             return
         if path.rstrip("/").endswith("/estado/ficheiros") and scope.get("method") == "GET":
-            await self._resp(send, 200, json.dumps(await asyncio.to_thread(ficheiros_agrupados), ensure_ascii=False).encode())
+            await self._resp(send, 200, json.dumps(await asyncio.to_thread(ficheiros_agrupados, (query.get("todos") or [""])[0] == "1"), ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/ficheiro-recebido") and scope.get("method") == "POST":
+            try:
+                await asyncio.to_thread(ficheiro_recebido, (query.get("c") or [""])[0], (query.get("n") or [""])[0], int((query.get("t") or ["0"])[0]))
+                await self._resp(send, 200, b"{}")
+            except Exception:
+                await self._resp(send, 404, b'{"error":"nao encontrado"}')
             return
         if path.rstrip("/").endswith("/estado/ficheiro") and scope.get("method") == "GET":
             try:

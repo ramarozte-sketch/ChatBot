@@ -144,13 +144,14 @@ class ApiClient {
         // e tem de passar pelo Open WebUI, nao pelo atalho direto ao Ollama.
         val isPipe = model.startsWith("ia_local_media.")
         if (!isPipe && tools != null && tools.length() > 0) body.put("tools", tools)
-        // Com ferramentas, no Open WebUI fala diretamente com o Ollama (o pedido passa sem alteracoes)
-        val path = if (!isPipe && viaProxy && tools != null && tools.length() > 0 && ep.openWebUI) "/ollama/v1/chat/completions" else ep.chatPath
+        // Com ferramentas, os modelos do Ollama ("nome:etiqueta") usam o atalho direto. O Automatico e o Qwen4 nao existem no Ollama:
+        // pelo atalho davam "model was not found" e a app respondia com o modelo pequeno, sem os filtros do portatil
+        val path = if (!isPipe && ':' in model && viaProxy && tools != null && tools.length() > 0 && ep.openWebUI) "/ollama/v1/chat/completions" else ep.chatPath
         val req = Request.Builder()
             .url(ep.base + path)
             .auth(ep)
             .header("Accept", "text/event-stream")
-            .apply { if (convId.isNotBlank() && ep.local) header("X-IA-Local-Conversa", "app-$convId") }
+            .apply { if (convId.isNotBlank() && ep.local) header("X-IA-Local-Conversa", convId) }
             .post(body.toString().toRequestBody(json))
             .build()
         return http.newCall(req)

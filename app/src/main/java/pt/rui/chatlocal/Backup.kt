@@ -26,7 +26,7 @@ object Backup {
                 zip.closeEntry()
                 files.walkTopDown().filter { it.isFile }.forEach { f ->
                     val rel = f.relativeTo(files).invariantSeparatorsPath
-                    if (!includeImages && rel.startsWith("imagens/")) return@forEach
+                    if (!includeImages && (rel.startsWith("imagens/") || rel.startsWith("ficheiros/"))) return@forEach
                     if (rel.endsWith(".tmp")) return@forEach
                     zip.putNextEntry(ZipEntry("files/$rel"))
                     f.inputStream().use { it.copyTo(zip) }

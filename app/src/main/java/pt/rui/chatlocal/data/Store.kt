@@ -9,6 +9,8 @@ import java.io.File
 class Store(context: Context) {
     private val chatsDir = File(context.filesDir, "chats").apply { mkdirs() }
     val imagesDir = File(context.filesDir, "imagens").apply { mkdirs() }
+    /** Ficheiros criados nas conversas do telemovel: uma pasta por conversa. */
+    val filesDir = File(context.filesDir, "ficheiros").apply { mkdirs() }
     private val imagesFile = File(context.filesDir, "imagens.json")
     private val projectsFile = File(context.filesDir, "projects.json")
     private val memoryFile = File(context.filesDir, "memory.json")
@@ -171,6 +173,7 @@ class Store(context: Context) {
 
     fun deleteConversation(id: String) {
         File(chatsDir, "$id.json").delete()
+        File(filesDir, id).deleteRecursively()
     }
 
     // ---------- Projetos ----------
@@ -326,6 +329,7 @@ class Store(context: Context) {
         .put("updatedAt", c.updatedAt)
         .put("titled", c.titled)
         .put("remoteId", c.remoteId ?: JSONObject.NULL)
+        .put("fromLaptop", c.fromLaptop)
         .put("followups", JSONArray().apply { c.followups.forEach { put(it) } })
         .put("messages", JSONArray().apply { c.messages.forEach { put(msgToJson(it)) } })
 
@@ -341,6 +345,7 @@ class Store(context: Context) {
             updatedAt = o.optLong("updatedAt", 0L),
             titled = o.optBoolean("titled", false),
             remoteId = if (o.isNull("remoteId")) null else o.optString("remoteId").ifBlank { null },
+            fromLaptop = o.optBoolean("fromLaptop", false),
             followups = (0 until fu.length()).map { fu.getString(it) },
             messages = (0 until arr.length()).map { msgFromJson(arr.getJSONObject(it)) },
         )
@@ -380,6 +385,7 @@ class Store(context: Context) {
         .put("shown", m.shown)
         .put("versions", JSONArray().apply { m.versions.forEach { put(altToJson(it)) } })
         .put("images", JSONArray().apply { m.images.forEach { put(it) } })
+        .put("files", JSONArray().apply { m.files.forEach { put(it) } })
         .put("toolUses", JSONArray().apply {
             m.toolUses.forEach {
                 put(JSONObject().put("name", it.name).put("args", it.args).put("result", it.result).put("ok", it.ok))
@@ -408,6 +414,7 @@ class Store(context: Context) {
         val im = o.optJSONArray("images") ?: JSONArray()
         return Message(
             images = (0 until im.length()).map { im.getString(it) },
+            files = o.optJSONArray("files")?.let { f -> (0 until f.length()).map { f.getString(it) } }.orEmpty(),
             toolUses = (0 until tu.length()).map {
                 val t = tu.getJSONObject(it)
                 ToolUse(t.optString("name"), t.optString("args"), t.optString("result"), t.optBoolean("ok", true))

@@ -82,6 +82,8 @@ data class Message(
     val toolUses: List<ToolUse> = emptyList(),
     /** Imagens geradas nesta resposta (ficheiros da galeria da app). */
     val images: List<String> = emptyList(),
+    /** Ficheiros criados nesta resposta e guardados no telemovel. */
+    val files: List<String> = emptyList(),
 ) {
     fun current(): Alt = Alt(content, thinking, model, durationMs, tokens, tokensEstimated, error)
 
@@ -106,6 +108,8 @@ data class Conversation(
     val titled: Boolean = false,
     /** Id da conversa no Open WebUI do portatil (sincronizacao). */
     val remoteId: String? = null,
+    /** Comecada no chat do PC: os ficheiros ficam no portatil. As outras guardam-nos no telemovel. */
+    val fromLaptop: Boolean = false,
     /** Perguntas sugeridas depois da ultima resposta. */
     val followups: List<String> = emptyList(),
 )

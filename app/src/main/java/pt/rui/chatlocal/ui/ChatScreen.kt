@@ -849,7 +849,8 @@ private fun MessageList(
                         onSpeak = { vm.speakMessage(m.id, m.displayed().content) },
                     )
                     if (m.images.isNotEmpty()) ChatImages(vm, m.images)
-                    if (m.toolUses.isNotEmpty()) LaptopFileCards(vm, m.toolUses)
+                    if (m.files.isNotEmpty()) PhoneFileCards(vm, conv.id, m.files)
+                    else if (m.toolUses.isNotEmpty()) LaptopFileCards(vm, m.toolUses)
                     }
                 }
             }

@@ -62,7 +62,7 @@ class LaptopClient {
 
     /** Ficheiros que a IA criou no portatil, agrupados por conversa. */
     suspend fun files(base: String, key: String): org.json.JSONArray = withContext(Dispatchers.IO) {
-        val req = Request.Builder().url("$base/estado/ficheiros").header("Authorization", "Bearer $key").get().build()
+        val req = Request.Builder().url("$base/estado/ficheiros?todos=1").header("Authorization", "Bearer $key").get().build()
         http.newCall(req).execute().use { r ->
             if (r.code == 404) throw IOException("O servidor de conectores ainda não tem os ficheiros: corre o instalador novo uma vez no portátil")
             if (!r.isSuccessful) throw IOException("O portátil respondeu ${r.code}")
@@ -104,6 +104,12 @@ class LaptopClient {
             if (total > 0 && done != total) { part.delete(); throw IOException("O download ficou a meio; tenta outra vez") }
             dest.delete(); part.renameTo(dest)
         }
+    }
+
+    /** Diz ao portatil que o ficheiro ja esta guardado no telemovel (deixa de aparecer no painel do PC). */
+    suspend fun received(base: String, key: String, folder: String, name: String, mtime: Long) = withContext(Dispatchers.IO) {
+        val u = "$base/estado/ficheiro-recebido".toHttpUrl().newBuilder().addQueryParameter("c", folder).addQueryParameter("n", name).addQueryParameter("t", mtime.toString()).build()
+        http.newCall(Request.Builder().url(u).header("Authorization", "Bearer $key").post("{}".toRequestBody("application/json".toMediaType())).build()).execute().close()
     }
 
     suspend fun logs(base: String, key: String, name: String, lines: Int = 300): JSONObject = withContext(Dispatchers.IO) {

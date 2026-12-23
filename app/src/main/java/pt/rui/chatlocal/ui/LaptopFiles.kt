@@ -36,12 +36,12 @@ val FILE_MARK = Regex("\\s*\\[ficheiro:([^/\\]\\s]+)/([^\\]]+)\\]")
 private val BINARY = setOf("apk", "zip", "xlsx", "docx", "pptx", "pdf", "png", "jpg", "jpeg", "webp", "mp4", "mp3")
 fun isBinary(name: String): Boolean = name.substringAfterLast('.', "").lowercase() in BINARY
 
-private fun mimeOf(name: String): String = when (val e = name.substringAfterLast('.', "").lowercase()) {
+internal fun mimeOf(name: String): String = when (val e = name.substringAfterLast('.', "").lowercase()) {
     "apk" -> "application/vnd.android.package-archive"
     else -> MimeTypeMap.getSingleton().getMimeTypeFromExtension(e) ?: "application/octet-stream"
 }
 
-private fun openFile(ctx: Context, f: File, share: Boolean): String? {
+internal fun openFile(ctx: Context, f: File, share: Boolean): String? {
     val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fotos", f)
     val i = if (share) Intent.createChooser(
         Intent(Intent.ACTION_SEND).setType(mimeOf(f.name)).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "Guardar ou partilhar")
@@ -56,6 +56,31 @@ fun LaptopFileCards(vm: ChatViewModel, uses: List<ToolUse>) {
     if (files.isEmpty()) return
     Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         files.forEach { (folder, name) -> LaptopFileCard(vm, folder, name) }
+    }
+}
+
+/** Ficheiros desta resposta ja guardados no telemovel: abrem sem o portatil. */
+@Composable
+fun PhoneFileCards(vm: ChatViewModel, convId: String, names: List<String>) {
+    Column(Modifier.padding(vertical = 6.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        names.forEach { PhoneFileCard(vm.phoneFile(convId, it)) }
+    }
+}
+
+@Composable
+fun PhoneFileCard(f: File) {
+    val ctx = LocalContext.current
+    var error by remember(f.path) { mutableStateOf<String?>(null) }
+    Surface(shape = RoundedCornerShape(14.dp), color = MaterialTheme.colorScheme.surfaceVariant) {
+        Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(f.name, style = MaterialTheme.typography.titleSmall)
+            Text(if (f.isFile) "Guardado no telemóvel · %.1f KB".format(f.length() / 1024.0) else "Já não está no telemóvel", style = MaterialTheme.typography.bodySmall)
+            if (f.isFile) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { error = openFile(ctx, f, false) }) { Text(if (f.name.endsWith(".apk", true)) "Instalar" else "Abrir") }
+                OutlinedButton(onClick = { error = openFile(ctx, f, true) }) { Text("Partilhar") }
+            }
+            error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+        }
     }
 }
 

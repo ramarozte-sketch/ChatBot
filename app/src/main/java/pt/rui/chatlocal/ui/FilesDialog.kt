@@ -36,10 +36,13 @@ private fun slug(t: String): String = t.replace(Regex("[^A-Za-z0-9._-]+"), "-").
  * Pastas do portatil onde podem estar os ficheiros desta conversa: criados por um conector ("telemovel-"), pelo filtro do chat
  * ("web-app-"; antes da versao 5.2 "web-tel-" + hash da primeira mensagem) ou no chat do PC, se a conversa estiver sincronizada.
  */
-private fun foldersFor(c: Conversation): Set<String> {
+private fun foldersFor(c: Conversation): Set<String> = phoneFoldersFor(c) + setOfNotNull(c.remoteId?.let { "web-" + slug(it) })
+
+/** So as pastas criadas a partir da app do telemovel. */
+internal fun phoneFoldersFor(c: Conversation): Set<String> {
     val sha = { t: String -> MessageDigest.getInstance("SHA-1").digest(t.toByteArray()).joinToString("") { "%02x".format(it) }.take(12) }
     val first = c.messages.firstOrNull { it.role == "user" }?.content.orEmpty()
-    return setOfNotNull("telemovel-" + slug(c.id), "web-" + slug("app-" + c.id), c.remoteId?.let { "web-" + slug(it) },
+    return setOfNotNull("telemovel-" + slug(c.id), "web-" + slug("app-" + c.id),
         first.takeIf { it.isNotBlank() }?.let { "web-tel-" + sha(it.trim()) })
 }
 
@@ -47,6 +50,9 @@ private fun foldersFor(c: Conversation): Set<String> {
 @Composable
 fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
     val convId = conv?.id
+    val onPhone = conv != null && !conv.fromLaptop && !conv.temporary
+    var phone by remember { mutableStateOf(if (onPhone) vm.phoneFiles(conv!!.id) else emptyList()) }
+    var openPhone by remember { mutableStateOf<java.io.File?>(null) }
     val pics by produceState(emptyList<ChatPicture>(), conv) { value = conv?.let { c -> withContext(Dispatchers.Default) { picturesOf(c, vm.imagesDir) } }.orEmpty() }
     var viewing by remember { mutableStateOf<ChatPicture?>(null) }
     val scope = rememberCoroutineScope()
@@ -58,10 +64,23 @@ fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
     var text by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
+        if (onPhone) {
+            // Conversa do telemovel: mostra ja o que esta guardado e traz o que faltar
+            if (phone.isNotEmpty()) groups = emptyList()
+            vm.pullFiles(conv!!.id).onFailure { if (phone.isEmpty()) error = it.message }
+            phone = vm.phoneFiles(conv.id)
+            groups = emptyList()
+            return@LaunchedEffect
+        }
         vm.laptopFiles().onSuccess { arr ->
             val all = (0 until arr.length()).map { arr.getJSONObject(it) }
             groups = if (convId == null) all else foldersFor(conv!!).let { ps -> all.filter { it.optString("pasta") in ps } }
         }.onFailure { error = it.message }
+    }
+    LaunchedEffect(openPhone) {
+        val f = openPhone ?: return@LaunchedEffect
+        text = null
+        if (!isBinary(f.name)) text = withContext(Dispatchers.IO) { runCatching { if (f.length() > 400_000) "(ficheiro grande: usa o botão Abrir)" else f.readText() }.getOrElse { "Não consegui abrir: ${it.message}" } }
     }
     LaunchedEffect(open) {
         text = null
@@ -70,11 +89,22 @@ fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
 
     viewing?.let { p -> PictureViewer(p) { viewing = null } }
     AlertDialog(
-        onDismissRequest = { if (open != null) open = null else onClose() },
-        title = { Text(open?.second ?: if (convId == null) "Ficheiros no portátil" else "Ficheiros desta conversa") },
+        onDismissRequest = { if (openPhone != null) openPhone = null else if (open != null) open = null else onClose() },
+        title = { Text(openPhone?.name ?: open?.second ?: if (convId == null) "Ficheiros no portátil" else "Ficheiros desta conversa") },
         text = {
             val o = open
-            if (o != null) {
+            val p = openPhone
+            if (p != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PhoneFileCard(p)
+                    if (!isBinary(p.name)) {
+                        OutlinedButton(onClick = { text?.let { clip.setText(AnnotatedString(it)) } }) { Text("Copiar") }
+                        Box(Modifier.heightIn(max = 340.dp).verticalScroll(rememberScrollState())) {
+                            SelectionContainer { Text(text ?: "A abrir…", fontFamily = FontFamily.Monospace, fontSize = 12.sp) }
+                        }
+                    }
+                }
+            } else if (o != null) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (isBinary(o.second)) LaptopFileCard(vm, o.first, o.second)
                     else Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
@@ -109,7 +139,17 @@ fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
                         }
                         if (error != null || !groups.isNullOrEmpty()) Text("Ficheiros", style = MaterialTheme.typography.titleSmall)
                     }
+                    if (phone.isNotEmpty()) {
+                        Text("Guardados no telemóvel (${phone.size})", style = MaterialTheme.typography.titleSmall)
+                        phone.forEach { f ->
+                            TextButton(onClick = { openPhone = f }, modifier = Modifier.fillMaxWidth()) {
+                                Text(f.name + "  ·  %.1f KB".format(f.length() / 1024.0), modifier = Modifier.weight(1f))
+                            }
+                        }
+                        Text("Também em Transferências › Chat Local.", style = MaterialTheme.typography.bodySmall)
+                    }
                     when {
+                        phone.isNotEmpty() -> {}
                         error != null -> Text(error!!, color = MaterialTheme.colorScheme.error)
                         groups == null -> Text("A procurar no portátil…")
                         groups!!.isEmpty() -> if (pics.isEmpty()) Text("Ainda não há ficheiros" + if (convId != null) " nesta conversa. Pede à IA para criar um (ex.: \"cria o ficheiro snake.html\")." else ".")
@@ -127,6 +167,6 @@ fun FilesDialog(vm: ChatViewModel, conv: Conversation?, onClose: () -> Unit) {
                 }
             }
         },
-        confirmButton = { TextButton(onClick = { if (open != null) open = null else onClose() }) { Text(if (open != null) "Voltar" else "Fechar") } },
+        confirmButton = { TextButton(onClick = { if (openPhone != null) openPhone = null else if (open != null) open = null else onClose() }) { Text(if (open != null || openPhone != null) "Voltar" else "Fechar") } },
     )
 }

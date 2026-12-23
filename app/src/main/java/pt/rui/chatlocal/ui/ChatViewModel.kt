@@ -26,6 +26,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import okhttp3.Call
 import org.json.JSONArray
@@ -188,7 +190,7 @@ class ChatViewModel(private val app: Application) {
     init {
         val s = store.loadSettings()
         speaker.rate = s.speechRate
-        viewModelScope.launch { delay(4000); syncPending() }
+        viewModelScope.launch { delay(4000); syncPending(); delay(6000); syncAllFiles() }
         _ui.value = UiState(
             settings = s,
             conversations = store.loadConversations(),
@@ -476,7 +478,7 @@ class ChatViewModel(private val app: Application) {
             val st = _ui.value
             val conv = st.current?.takeIf { it.id == st.genConvId } ?: st.bg
             if (conv != null) {
-                url += (if ('?' in url) "&" else "?") + "conversa=${conv.id}&titulo=" + java.net.URLEncoder.encode(conv.title.take(60), "UTF-8")
+                url += (if ('?' in url) "&" else "?") + (if (conv.fromLaptop && conv.remoteId != null) "conversa=${conv.remoteId}&pc=1" else "conversa=${conv.id}") + "&titulo=" + java.net.URLEncoder.encode(conv.title.take(60), "UTF-8")
             }
         }
         return mcpFor(url).callTool(url, authFor(c), tool.callName, args)
@@ -773,7 +775,7 @@ class ChatViewModel(private val app: Application) {
                 if (msgs.isEmpty()) { toast("Esta conversa está vazia"); return@launch }
                 val model = chat.optJSONArray("models")?.optString(0).orEmpty()
                 val existing = _ui.value.conversations.firstOrNull { it.remoteId == remote.id }
-                val conv = (existing ?: Conversation(title = obj.optString("title", remote.title), remoteId = remote.id))
+                val conv = (existing ?: Conversation(title = obj.optString("title", remote.title), remoteId = remote.id, fromLaptop = true))
                     .copy(
                         title = obj.optString("title", remote.title),
                         messages = msgs,
@@ -1273,6 +1275,7 @@ class ChatViewModel(private val app: Application) {
             val quickDone = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
             _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null) }
             quickDone?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
+            if (uses.any { FILE_MARK.containsMatchIn(it.result) }) syncFiles(conv.id, assistant.id)
             if (_ui.value.voice == VoiceState.THINKING) speakForVoice(text)
         }
     }
@@ -1312,6 +1315,97 @@ class ChatViewModel(private val app: Application) {
     suspend fun laptopFileText(folder: String, name: String): Result<String> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.fileText(base, key, folder, name)
+    }
+
+    // ---------------- Ficheiros das conversas do telemovel ----------------
+    private val filesMutex = Mutex()
+    private val filePrefs by lazy { app.getSharedPreferences("ficheiros", android.content.Context.MODE_PRIVATE) }
+
+    fun phoneFile(convId: String, name: String): File = File(File(store.filesDir, convId), name)
+
+    fun phoneFiles(convId: String): List<File> =
+        File(store.filesDir, convId).listFiles()?.filter { it.isFile && !it.name.endsWith(".parte") }?.sortedByDescending { it.lastModified() }.orEmpty()
+
+    /** Depois de uma resposta: traz para o telemovel os ficheiros novos e mostra-os nessa mensagem. */
+    private fun syncFiles(convId: String, messageId: String) {
+        viewModelScope.launch {
+            pullFiles(convId).onSuccess { names ->
+                if (names.isEmpty()) return@onSuccess
+                _ui.update { st ->
+                    val f = { c: Conversation -> c.copy(messages = c.messages.map { m -> if (m.id == messageId) m.copy(files = (m.files + names).distinct()) else m }) }
+                    st.copy(
+                        current = st.current?.let { if (it.id == convId) f(it) else it },
+                        bg = st.bg?.let { if (it.id == convId) f(it) else it },
+                        conversations = st.conversations.map { if (it.id == convId) f(it) else it },
+                    )
+                }
+                val latest = _ui.value.let { st -> st.current?.takeIf { it.id == convId } ?: st.bg?.takeIf { it.id == convId } ?: st.conversations.firstOrNull { it.id == convId } }
+                if (latest != null && !latest.temporary && _ui.value.genConvId != convId) store.saveConversation(latest)
+                toast(if (names.size == 1) "${names[0]} guardado no telemóvel" else "${names.size} ficheiros guardados no telemóvel")
+            }.onFailure { toast("O ficheiro ficou no portátil; passa para o telemóvel quando houver ligação") }
+        }
+    }
+
+    /** Ao abrir a app: traz o que tenha ficado por trazer (rede em baixo, app fechada a meio). */
+    private fun syncAllFiles() {
+        if (_ui.value.connectors.none { it.builtIn && it.enabled }) return
+        viewModelScope.launch {
+            val all = runCatching { listLaptop() }.getOrNull() ?: return@launch
+            _ui.value.conversations.filter { !it.fromLaptop && !it.temporary }.forEach { pullFiles(it.id, all) }
+        }
+    }
+
+    private suspend fun listLaptop(): List<JSONObject> = laptopFiles().getOrThrow().let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+
+    /** Guarda na app (e em Transferências › Chat Local) os ficheiros desta conversa que mudaram. Devolve os nomes. */
+    suspend fun pullFiles(convId: String, listing: List<JSONObject>? = null): Result<List<String>> = safely {
+        val st = _ui.value
+        val conv = st.current?.takeIf { it.id == convId } ?: st.bg?.takeIf { it.id == convId } ?: st.conversations.firstOrNull { it.id == convId }
+        if (conv == null || conv.temporary || conv.fromLaptop) return@safely emptyList()
+        val (base, key) = laptopTarget() ?: return@safely emptyList()
+        filesMutex.withLock {
+            val folders = phoneFoldersFor(conv)
+            val newest = LinkedHashMap<String, Pair<String, Long>>()
+            (listing ?: listLaptop()).filter { it.optString("pasta") in folders }.forEach { g ->
+                val fs = g.optJSONArray("ficheiros") ?: return@forEach
+                for (i in 0 until fs.length()) {
+                    val f = fs.getJSONObject(i)
+                    val n = f.optString("nome")
+                    val t = f.optLong("mtime")
+                    if (n.isNotBlank() && '/' !in n && '\\' !in n && !n.startsWith("..") && t > (newest[n]?.second ?: 0L)) newest[n] = g.optString("pasta") to t
+                }
+            }
+            val saved = mutableListOf<String>()
+            for ((name, src) in newest) {
+                val dest = phoneFile(convId, name)
+                if (dest.isFile && dest.lastModified() / 1000 == src.second) continue
+                dest.parentFile?.mkdirs()
+                laptop.download(base, key, src.first, name, dest) { }
+                dest.setLastModified(src.second * 1000)
+                withContext(Dispatchers.IO) { publish(convId, dest) }
+                runCatching { laptop.received(base, key, src.first, name, src.second) }
+                saved += name
+            }
+            saved
+        }
+    }
+
+    /** Copia visivel fora da app, em Transferências › Chat Local. Uma versao nova substitui a anterior. */
+    private fun publish(convId: String, f: File) {
+        if (Build.VERSION.SDK_INT < 29) return
+        val k = "$convId/${f.name}"
+        val write = { u: Uri -> app.contentResolver.openOutputStream(u, "wt")?.use { o -> f.inputStream().use { it.copyTo(o) } } != null }
+        val old = filePrefs.getString(k, null)
+        if (old != null && runCatching { write(Uri.parse(old)) }.getOrDefault(false)) return
+        runCatching {
+            val v = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                put(MediaStore.Downloads.MIME_TYPE, mimeOf(f.name))
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Chat Local")
+            }
+            val u = app.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, v) ?: return
+            if (write(u)) filePrefs.edit().putString(k, u.toString()).apply()
+        }
     }
 
     /** Traz um ficheiro do portatil para a app (pasta temporaria partilhavel). */
@@ -1672,11 +1766,12 @@ class ChatViewModel(private val app: Application) {
                 var round = 0
                 var emptyRetry = false
                 var modelFallback = false
+                var modelRetry = false
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
                     val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS
-                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && !emptyRetry, if (offerTools) toolsJson else null, viaProxy, conv.id)
+                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && !emptyRetry, if (offerTools) toolsJson else null, viaProxy, if (conv.fromLaptop && conv.remoteId != null) conv.remoteId else "app-${conv.id}")
                     call = c
                     try {
                         api.stream(c) { d ->
@@ -1715,7 +1810,16 @@ class ChatViewModel(private val app: Application) {
                         // O modelo escolhido nao esta disponivel agora (ex.: Qwen4 rapido do llama.cpp parado ou em pausa
                         // durante uma edicao de imagem): responde com o Automatico ou outro modelo local, em vez de dar erro
                         if (!isCloud && firstAt == 0L && !modelFallback && Regex("(?i)model .*(not found|was not found)|modelo .*n[aã]o encontrado").containsMatchIn(msg)) {
+                            if (!modelRetry) {
+                                // O chat do portatil pode ter acabado de arrancar: da-lhe uns segundos antes de trocar de modelo
+                                modelRetry = true
+                                setStatus("O portátil está a preparar o modelo…")
+                                delay(5000)
+                                setStatus(null)
+                                continue
+                            }
                             val alt = _ui.value.models.firstOrNull { it == "ia_local_auto.auto" && it != realModel }
+                                ?: _ui.value.models.firstOrNull { it.startsWith("qwen4") && it != realModel }
                                 ?: _ui.value.models.firstOrNull { it != realModel && it != AUTO_MODEL && !it.startsWith(CLOUD_PREFIX) && !it.contains("embed", true) && !it.startsWith("ia_local_media") }
                             if (alt != null) {
                                 modelFallback = true
@@ -1817,6 +1921,7 @@ class ChatViewModel(private val app: Application) {
                 val finalText = synchronized(text) { text.toString() }
                     .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
                     .replace(FILE_MARK, "")
+                    .replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "")   // endereco que so abre no PC
                     .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
                 val finalThink = synchronized(text) { think.toString() }
                 val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L
@@ -1848,6 +1953,7 @@ class ChatViewModel(private val app: Application) {
                     speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)
                 }
                 if (!failed && finalText.isNotBlank() && done != null) {
+                    syncFiles(done.id, assistant.id)
                     pushRemote(_ui.value.current?.takeIf { it.id == done.id } ?: done)
                     postProcess(done.id, model)
                 }
@@ -1900,6 +2006,19 @@ class ChatViewModel(private val app: Application) {
         }
     }
 
+    /** Com a pesquisa web ligada, "já está?", "continua" ou "cria um jogo" não são coisas para pesquisar. */
+    private fun worthSearching(t: String): Boolean {
+        val n = QuickCommands.normalize(t)
+        if (n.isBlank()) return false
+        if (Regex("\\b(pesquisa\\w*|procura na (web|internet|net)|na internet|na web|online)\\b").containsMatchIn(n)) return true
+        val vazias = setOf("ja", "esta", "estao", "sim", "nao", "ok", "okay", "certo", "obrigado", "obrigada", "continua", "continuar", "entao", "e", "agora", "pronto", "feito",
+            "acabaste", "terminaste", "consegues", "conseguiste", "ola", "bom", "boa", "dia", "tarde", "noite", "isso", "isto", "mais", "faz", "outra", "vez", "podes", "a", "o", "tudo", "bem", "que", "tal",
+            "corrige", "tenta", "avanca", "segue", "fixe", "perfeito", "otimo", "excelente", "onde", "ficheiro", "ficheiros", "mostra", "da", "me", "falta", "quanto", "tempo")
+        if (n.split(' ').all { it in vazias }) return false
+        // Pedidos para criar ou mudar um ficheiro, um jogo, uma pagina ou um projeto
+        return !Regex("^(quero que |podes |consegues )?(me )?(cri[ae]\\w*|faz\\w*|gera\\w*|desenh\\w*|escrev\\w*|corrig\\w*|alter\\w*|mud\\w*|adicion\\w*|acrescent\\w*|melhor\\w*|compil\\w*|poe|tira|remove|troca|ajusta|traduz\\w*)\\b.*\\b(jogo|pagina|site|app|aplicacao|ficheiro|codigo|botao|botoes|cor|script|html|apk|projeto|repositorio|quiz|texto|erro|erros)\\b").containsMatchIn(n)
+    }
+
     /** Pesquisa na web e/ou le os links da ultima mensagem, e guarda o resultado na mensagem. */
     private suspend fun prepareContext() {
         val st = _ui.value
@@ -1912,7 +2031,7 @@ class ChatViewModel(private val app: Application) {
         val links = if (st.settings.autoReadLinks) {
             LINK_RE.findAll(user.content).map { it.value.trimEnd('.', ',', ')', ';', '!', '?') }.distinct().take(2).toList()
         } else emptyList()
-        val doSearch = st.settings.webSearch && user.content.isNotBlank() && !cur.model.startsWith("ia_local_media.") &&
+        val doSearch = st.settings.webSearch && worthSearching(user.content) && !cur.model.startsWith("ia_local_media.") &&
             !(user.attachments.any { it.isImage } && pedidoEditarImagem(user.content))
         if (links.isEmpty() && !doSearch) return
 
