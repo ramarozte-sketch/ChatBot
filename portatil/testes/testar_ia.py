@@ -128,6 +128,7 @@ def _chave_ow() -> tuple[str, str]:
 OW_KEY, ORIGEM_CHAVE = _chave_ow()
 CON_KEY = os.environ.get("IA_CON_KEY", "").strip()
 
+INSTALACAO = "--instalacao" in sys.argv
 RESULTADOS: list[dict] = []
 CHATS_CRIADOS: list[str] = []
 MODELOS: list[str] = []
@@ -398,7 +399,8 @@ def t_chat_auto(res):
     res["dados"] = {"modelo": m, "resposta": final[:400], "cabecalho": txt.split("\n", 1)[0][:80],
                     "raciocinio_visivel": "<think>" in txt, "segundos_resposta": round(dur, 1)}
     assert "1939" in final, f"Resposta sem 1939: {final[:150]}"
-    assert dur < 45, f"Demorou {dur:.0f} s para uma pergunta simples (esperado < 45 s)"
+    limite = 120 if INSTALACAO else 45   # acabado de instalar, o modelo ainda pode estar a carregar
+    assert dur < limite, f"Demorou {dur:.0f} s para uma pergunta simples (esperado < {limite} s)"
 
 
 @teste("chat_qwen4", "Qwen4 rapido responde depressa e so em portugues (sem palavras de outras linguas)")
@@ -763,6 +765,18 @@ def t_imagem(res):
     assert re.search(r"!\[|\.png|\.jpg|/files/|data:image", txt), "Resposta sem imagem: " + txt[:200]
 
 
+@teste("ficheiro", "Criar um ficheiro a partir do chat")
+def t_ficheiro(res):
+    m = modelo_ficheiros()
+    cid = novo_chat("ficheiro", m)
+    txt, dur = perguntar(m, [{"role": "user", "content": "Cria o ficheiro frutas.csv com 3 frutas e o preco de cada uma."}], cid, timeout=400)
+    fs = [f for f in ficheiros_do_chat(cid) if f.suffix == ".csv"]
+    res["dados"].update({"resposta": txt[:300], "ficheiros": [f.name for f in fs], "segundos": round(dur, 1)})
+    assert fs and fs[-1].read_text(encoding="utf-8", errors="replace").count("\n") >= 2, "O ficheiro nao foi gravado. Resposta: " + txt[:200]
+
+
+# Depois de instalar: o essencial, em poucos minutos
+T_INSTALACAO = [t_servicos, t_modelos, t_chat_auto, t_ficheiro, t_mcp, t_imagem]
 TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_velocidade, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar, t_anexo,
           t_casa, t_desligar, t_excel, t_word, t_pptx, t_pdf, t_csv, t_web, t_noticias, t_imagem, t_editar_foto]
 
@@ -792,6 +806,7 @@ table{{border-collapse:collapse;width:100%}}td{{border-bottom:1px solid #8884;pa
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--rapido", action="store_true", help="so os testes rapidos (~5-10 min)")
+    ap.add_argument("--instalacao", action="store_true", help="so o essencial, depois de instalar (~3 min)")
     ap.add_argument("--saida", default=str(HOME / "IA-Local-registos"))
     a = ap.parse_args()
     if not OW_KEY:
@@ -800,7 +815,7 @@ def main() -> int:
     log(f"Chave do Open WebUI: {ORIGEM_CHAVE}")
     inicio = datetime.now()
     log(f"Teste automatico da IA Local ({'rapido' if a.rapido else 'completo'}) - {inicio:%d/%m/%Y %H:%M}")
-    for fn in TESTES:
+    for fn in (T_INSTALACAO if a.instalacao else TESTES):
         if a.rapido and not fn._teste[2]:
             continue
         correr(fn)
@@ -810,7 +825,7 @@ def main() -> int:
         except Exception:
             pass
     meta = {"inicio": f"{inicio:%Y-%m-%d %H:%M}", "duracao_min": round((datetime.now() - inicio).total_seconds() / 60, 1),
-            "modo": "rapido" if a.rapido else "completo", "maquina": f"{platform.node()} {platform.platform()}"}
+            "modo": "instalacao" if a.instalacao else "rapido" if a.rapido else "completo", "maquina": f"{platform.node()} {platform.platform()}"}
     saida = Path(a.saida)
     saida.mkdir(parents=True, exist_ok=True)
     base = saida / f"teste-{inicio:%Y%m%d-%H%M}"

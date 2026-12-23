@@ -57,6 +57,7 @@ Source: "versao.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesnte
 Source: "Gerar-Video.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "Instalador-IA.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "conectores\server.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
+Source: "conectores\pessoal.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
 Source: "marca\chatbot-ia.ico"; DestDir: "{app}\marca"; Flags: ignoreversion
 Source: "marca\chatbot-ia-orbe.png"; DestDir: "{app}\marca"; Flags: ignoreversion
 Source: "marca\aplicar_marca.py"; DestDir: "{app}\marca"; Flags: ignoreversion

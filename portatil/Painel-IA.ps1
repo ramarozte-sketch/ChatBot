@@ -173,7 +173,11 @@ foreach ($k in $servicos.Keys) {
             <Button x:Name="registos" Content="Pasta de registos" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
             <Button x:Name="diag" Content="Diagnóstico" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
             <Button x:Name="monitor" Content="Monitor IA Local" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
-            <Button x:Name="ficheirosGerados" Content="Ficheiros gerados pela IA" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
+            <Button x:Name="ficheirosGerados" Content="Ficheiros gerados pela IA" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
+            <Button x:Name="conectoresEscolher" Content="Escolher conectores" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
+            <Button x:Name="atividade" Content="Ver e parar pedidos" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
+            <Button x:Name="alteracoes" Content="Anular alterações" Style="{StaticResource Toggle}" Margin="0,0,6,8"/>
+            <Button x:Name="notas" Content="Notas e listas" Style="{StaticResource Toggle}" Margin="0,0,0,8"/>
           </UniformGrid>
           <TextBlock x:Name="msg" Text="" FontSize="12" Foreground="{StaticResource Acc}" Margin="4,6,0,0" TextWrapping="Wrap"/>
         </StackPanel>
@@ -477,6 +481,14 @@ function Desligar-Tudo {
   try { $tk = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token; Start-Process "http://localhost:8765/estado/aba-ficheiros?k=$tk" }
   catch { Mensagem 'Nao consegui abrir os ficheiros: corre Reparar IA Local.' }
 })
+function Abrir-Pagina($pag) {
+  try { $tk = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token; Start-Process "http://localhost:8765/estado/$($pag)?k=$tk" }
+  catch { Mensagem 'Nao consegui abrir a pagina: corre Reparar IA Local.' }
+}
+(E 'conectoresEscolher').Add_Click({ Abrir-Pagina 'definicoes' })
+(E 'atividade').Add_Click({ Abrir-Pagina 'atividade' })
+(E 'alteracoes').Add_Click({ Abrir-Pagina 'alteracoes' })
+(E 'notas').Add_Click({ Abrir-Pagina 'notas' })
 (E 'monitor').Add_Click({
   try { $tk = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token; Start-Process "http://localhost:8765/estado/monitor?k=$tk" }
   catch { Mensagem 'Nao consegui abrir o monitor: corre Reparar IA Local.' }

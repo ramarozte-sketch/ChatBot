@@ -1,0 +1,133 @@
+package pt.rui.chatlocal
+
+import android.app.AlarmManager
+import android.app.Application
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.os.Looper
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.Surface
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.runBlocking
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.Robolectric
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+import pt.rui.chatlocal.data.Connector
+import pt.rui.chatlocal.data.Settings
+import pt.rui.chatlocal.data.Store
+import pt.rui.chatlocal.data.ThemeMode
+import pt.rui.chatlocal.ui.ChatApp
+import pt.rui.chatlocal.ui.ChatViewModel
+import pt.rui.chatlocal.ui.LaptopConnectors
+import pt.rui.chatlocal.ui.PhoneConnectors
+import pt.rui.chatlocal.ui.theme.ChatLocalTheme
+import java.io.File
+
+/** Abre os ecras novos com dados de exemplo (as imagens ficam em app/build/ecras) e experimenta os lembretes. */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], application = Application::class, qualifiers = "w400dp-h860dp-xhdpi")
+class ScreensTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+
+    private fun idle(ms: Long) { val end = System.currentTimeMillis() + ms; while (System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) } }
+
+    private fun shot(name: String, content: @Composable () -> Unit) {
+        val a = Robolectric.buildActivity(ComponentActivity::class.java).setup().get()
+        a.setTheme(android.R.style.Theme_Material_Light_NoActionBar)
+        a.setContent { ChatLocalTheme(ThemeMode.LIGHT) { Surface { content() } } }
+        idle(2500)
+        val v = a.window.decorView
+        val b = Bitmap.createBitmap(v.width, v.height, Bitmap.Config.ARGB_8888)
+        v.draw(Canvas(b))
+        File("build/ecras").apply { mkdirs() }.resolve("$name.png").outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        assertTrue("ecra $name vazio", (0 until b.width step 7).flatMap { x -> (0 until b.height step 11).map { y -> b.getPixel(x, y) } }.toSet().size > 8)
+    }
+
+    @Test
+    fun ecras() {
+        val connectors = javaClass.getResource("/conectores.json")!!.readText()
+        val server = MockWebServer()
+        var asked = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val p = request.path.orEmpty()
+                fun j(s: String) = MockResponse().setHeader("Content-Type", "application/json").setBody(s)
+                return when {
+                    p == "/api/models" -> j("""{"data":[{"id":"qwen4-q4"},{"id":"ia_local_auto.auto"}]}""")
+                    p == "/estado/conectores" -> j(connectors)
+                    p == "/estado/fila" -> { asked++; j("""[{"id":"abc","pedido":"Cria um jogo de futebol 3D","origem":"portatil","conversa":"zzz","fase":"a responder","segundos":130,"tipo":"texto"}]""") }
+                    p == "/api/chat/completions" -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+                    else -> MockResponse().setResponseCode(404).setBody("{}")
+                }
+            }
+        }
+        server.start()
+        val url = server.url("/").toString().trimEnd('/')
+        Store(app).apply {
+            saveSettings(Settings(baseUrl = url, apiKey = "x", defaultModel = "qwen4-q4", syncOpenWebUI = false, notifications = false))
+            saveConnectors(listOf(Connector(name = "Conectores do Rui (portátil)", url = "$url/mcp", auth = "k", builtIn = true)))
+        }
+        val vm = ChatViewModel(app)
+        idle(1500)
+        shot("conectores") {
+            Column(Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                PhoneConnectors(Settings(phoneCalendar = true)) { }
+                LaptopConnectors(vm)
+            }
+        }
+        vm.selectModel("qwen4-q4")
+        assertTrue(vm.send("Que tempo faz amanhã?"))
+        idle(7000)
+        assertTrue("nao perguntou pela fila", asked > 0)
+        assertEquals("abc", vm.ui.value.laptopBusy?.first)
+        shot("fila") { ChatApp(vm, null) }
+        vm.stop()
+        idle(1000)
+        assertEquals(null, vm.ui.value.laptopBusy)
+        server.shutdown()
+    }
+
+    @Test
+    fun lembretes() = runBlocking {
+        val s = Settings()
+        val names = PhoneTools.tools(app, s).map { it.name }
+        assertEquals(listOf("lembrete_criar", "lembrete_listar", "lembrete_apagar"), names)
+        val (msg, ok) = PhoneTools.call(app, "lembrete_criar", JSONObject().put("texto", "ligar ao João").put("quando", "daqui a 20 minutos"))
+        assertTrue(msg, ok)
+        val alarms = shadowOf(app.getSystemService(AlarmManager::class.java))
+        assertEquals(1, alarms.scheduledAlarms.size)
+        assertTrue(PhoneTools.call(app, "lembrete_listar", JSONObject()).first.contains("ligar ao João"))
+        // O alarme toca: notificacao, e o lembrete sai da lista
+        shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        app.getSystemService(android.app.NotificationManager::class.java).createNotificationChannel(android.app.NotificationChannel(Reminders.CHANNEL, "L", 4))
+        val r = Reminders.load(app).single()
+        ReminderReceiver().onReceive(app, android.content.Intent("pt.rui.chatlocal.LEMBRETE").setData(android.net.Uri.parse("lembrete:${r.id}")))
+        assertEquals(1, shadowOf(app.getSystemService(android.app.NotificationManager::class.java)).size())
+        assertTrue(Reminders.load(app).isEmpty())
+        // Passado e sem sentido: recusa
+        assertFalse(PhoneTools.call(app, "lembrete_criar", JSONObject().put("texto", "x").put("quando", "2020-01-01 10:00")).second)
+        assertFalse(PhoneTools.call(app, "lembrete_criar", JSONObject().put("texto", "x")).second)
+        // Sem permissao nao ha agenda nem localizacao, mesmo com o interruptor ligado
+        assertEquals(3, PhoneTools.tools(app, s.copy(phoneCalendar = true, phoneLocation = true)).size)
+    }
+}

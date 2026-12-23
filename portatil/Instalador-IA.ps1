@@ -575,6 +575,7 @@ $etapas = @(
   @{ k = 'entrar na conta'; n = 'Entrar no Tailscale'; w = 2 },
   @{ k = 'Codigo QR'; n = 'Ligação ao telemóvel'; w = 1 },
   @{ k = 'Verificacao final'; n = 'Verificação final'; w = 2 },
+  @{ k = 'Teste automatico'; n = 'Experimentar a IA'; w = 5 },
   @{ k = 'Concluido'; n = 'Concluído'; w = 1 }
 )
 $pesoTotal = 0; foreach ($et in $etapas) { $pesoTotal += [int]$et.w }

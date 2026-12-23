@@ -1594,6 +1594,11 @@ if ($SemConectores) {
   if (Descarregar "$repoRaw/conectores/server.py" $srvTmp) { Move-Item $srvTmp $srvDest -Force; Ok "server.py atualizado do GitHub" }
   elseif (Test-Path $srvLocal) { Remove-Item $srvTmp -ErrorAction SilentlyContinue; Copy-Item $srvLocal $srvDest -Force; Ok "server.py copiado" }
   else { Aviso "Nao encontrei o server.py (poe a pasta 'conectores' ao lado deste script)." }
+  # Notas, memoria, e-mail, luz e meteorologia, Home Assistant, historico das alteracoes e escolha dos conectores
+  $pesDest = Join-Path $conDir 'pessoal.py'; $pesLocal = Join-Path $aqui 'conectores\pessoal.py'
+  if (Descarregar "$repoRaw/conectores/pessoal.py" "$pesDest.novo") { Move-Item "$pesDest.novo" $pesDest -Force; Ok "pessoal.py atualizado do GitHub" }
+  elseif (Test-Path $pesLocal) { Remove-Item "$pesDest.novo" -ErrorAction SilentlyContinue; Copy-Item $pesLocal $pesDest -Force; Ok "pessoal.py copiado" }
+  elseif (-not (Test-Path $pesDest)) { Aviso "Nao encontrei o pessoal.py: ficam a faltar as notas, a memoria e os conectores novos." }
 
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
@@ -2085,7 +2090,7 @@ $ol = Join-Path $env:LOCALAPPDATA 'Ollama\server.log'
 if (Test-Path $ol) { Get-Content $ol -Tail 400 | Set-Content -Encoding UTF8 (Join-Path $tmp 'ollama-server.log') }
 $cfg = Join-Path $HOME 'conectores\config.json'
 if (Test-Path $cfg) {
-  (Get-Content $cfg -Raw) -replace '("(token|[a-z_]*token|[a-z_]*password|[a-z_]*secret|[a-z_]*psk)"\s*:\s*")[^"]*"', '$1***"' | Set-Content -Encoding UTF8 (Join-Path $tmp 'config-conectores.json')
+  (Get-Content $cfg -Raw) -replace '("(token|[a-z_]*token|[a-z_]*password|[a-z_]*secret|[a-z_]*psk|email_[a-z_]*|local)"\s*:\s*")[^"]*"', '$1***"' -replace '("local_coord"\s*:\s*)\[[^\]]*\]', '$1"***"' | Set-Content -Encoding UTF8 (Join-Path $tmp 'config-conectores.json')
 }
 Guardar 'servicos.txt' {
   foreach ($u in 'http://127.0.0.1:11434/api/version','http://127.0.0.1:8080/health','http://127.0.0.1:8188/system_stats','http://127.0.0.1:8765/estado','http://127.0.0.1:8081/health') {
@@ -3162,6 +3167,8 @@ try {
     Copy-Item $PSCommandPath (Join-Path $repDir 'Setup-IA.ps1') -Force
     $srvOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\server.py'
     if (Test-Path $srvOrig) { Copy-Item $srvOrig (Join-Path $repDir 'conectores\server.py') -Force }
+    $pesOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\pessoal.py'
+    if (Test-Path $pesOrig) { Copy-Item $pesOrig (Join-Path $repDir 'conectores\pessoal.py') -Force }
   }
   $rep = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pastaAtalhos 'Reparar IA Local.lnk'))
   $rep.TargetPath = 'powershell.exe'
@@ -3207,6 +3214,34 @@ $pub = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $
 if ($pub) { Aviso "A rede '$($pub[0].Name)' esta como Publica. Volta a correr e aceita o pedido de administrador."; $problemas++ }
 if ($problemas -eq 0) { Ok "Tudo a funcionar" }
 else { Aviso "Ha $problemas problema(s). Espera 1-2 minutos (o arranque e lento a primeira vez) e corre 'Reparar IA Local'." }
+
+# ---------------------------------------------------------------
+# Experimenta mesmo a IA (uma pergunta, um ficheiro, os conectores e uma imagem), para nao dizer que esta tudo bem sem ver
+Titulo "Teste automatico"
+$pyT = Join-Path $webDir 'Scripts\python.exe'; $scT = Join-Path $webDir 'testes\testar_ia.py'
+if (-not (Test-Path $pyT) -or -not (Test-Path $scT)) { Aviso "Teste ignorado: falta o chat ou o script de testes." }
+else {
+  $eapT = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  try {
+    Write-Host "  A experimentar a IA (2 a 5 minutos)..."
+    if ($apiKey) { $env:IA_OW_KEY = [string]$apiKey }
+    $env:IA_CON_KEY = [string]$tokenConectores; $env:PYTHONIOENCODING = 'utf-8'; $env:PYTHONUTF8 = '1'
+    $descT = ''; $okT = 0; $malT = 0
+    & $pyT -u $scT --instalacao 2>&1 | ForEach-Object {
+      $l = [string]$_
+      if ($l -match '^>> (.+)$') { $descT = $Matches[1] }
+      elseif ($l -match '^\s+OK \((.+?) s\)') { $okT++; Ok "$descT ($($Matches[1]) s)" }
+      elseif ($l -match '^\s+(?:FALHOU|ERRO) \(.+? s\)\s*(.*)$') { $malT++; Aviso "$descT - FALHOU: $($Matches[1])" }
+      elseif ($l -match '^\s+saltado') { }
+      elseif ($l -match 'chave API') { Write-Host "  $l" }
+    }
+    if ($malT -gt 0) { Aviso "$malT teste(s) falharam. Corre 'Diagnostico IA Local' e envia o zip ao Claude." }
+    elseif ($okT -gt 0) { Ok "Teste automatico: tudo verde ($okT de $okT)" }
+    else { Aviso "O teste automatico nao correu." }
+  } catch { Aviso "O teste automatico nao correu: $($_.Exception.Message)" }
+  Remove-Item Env:IA_OW_KEY, Env:IA_CON_KEY -ErrorAction SilentlyContinue
+  $ErrorActionPreference = $eapT
+}
 
 # ---------------------------------------------------------------
 Titulo "Concluido"

@@ -809,6 +809,39 @@ def parar(i: str) -> str:
     return "O pedido não respondia; reiniciei o motor. " + r
 
 
+# ====================================================================== teste
+_teste: dict = {"p": None}
+
+
+def teste_estado() -> dict:
+    """Resultado do ultimo teste automatico (o instalador corre um no fim)."""
+    p = _teste["p"]
+    d: dict = {"a_correr": bool(p and p.poll() is None), "quando": "", "resultados": []}
+    fs = sorted((Path.home() / "IA-Local-registos").glob("teste-*.json"), key=lambda f: f.stat().st_mtime)
+    if fs:
+        try:
+            j = json.loads(fs[-1].read_text(encoding="utf-8"))
+            d["quando"] = j["meta"]["inicio"]
+            d["resultados"] = [{"nome": r["descricao"], "estado": r["estado"], "detalhe": r["detalhe"][:200]} for r in j["resultados"]]
+        except (OSError, ValueError, KeyError):
+            pass
+    return d
+
+
+def testar() -> dict:
+    import subprocess
+    if not (_teste["p"] and _teste["p"].poll() is None):
+        base = Path.home() / "open-webui"
+        py = base / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        sc = base / "testes" / "testar_ia.py"
+        if not py.is_file() or not sc.is_file():
+            raise RuntimeError("Falta o script de testes: corre o instalador.")
+        _teste["p"] = subprocess.Popen([str(py), "-u", str(sc), "--instalacao"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       env={**os.environ, "IA_CON_KEY": str(S.cfg().get("token") or ""), "PYTHONUTF8": "1"},
+                                       creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    return teste_estado()
+
+
 # ====================================================================== paginas
 _CSS = """:root{--bg:#1b1b1c;--card:#262627;--tx:#ececec;--mut:#a2a2a7;--ac:#e07a5f;--bd:#3a3a3c;--v:#5ec98f;--r:#f08a80;--vb:#1d3527;--rb:#40211f}
 @media (prefers-color-scheme:light){:root{--bg:#f6f5f2;--card:#fff;--tx:#1d1d1f;--mut:#63636a;--ac:#b4491f;--bd:#dcdad4;--v:#1c7a45;--r:#b3352a;--vb:#e4f5ea;--rb:#fbe6e3}}
@@ -845,9 +878,11 @@ q.innerHTML=(d.linhas.length?'<p><span class="ok">+'+d.mais+'</span> <span class
 if(u){if(!b.dataset.c){b.dataset.c=1;b.dataset.t=b.textContent;b.textContent='Confirmar?';b.classList.add('p');setTimeout(()=>{if(b.isConnected&&b.dataset.c){delete b.dataset.c;b.textContent=b.dataset.t;b.classList.remove('p')}},5000);return}
 delete b.dataset.c;b.disabled=true;b.textContent='A tratar…';const d=await api('anular',{id:u});await car();aviso(d.resultado)}}catch(x){aviso(x.message);if(u)car()}};car();""")
 
-_P_FILA = ('<div id="m">A carregar…</div>',
+_P_FILA = ('<div id="m">A carregar…</div><h2>Teste automático</h2><p class="m">Uma pergunta, um ficheiro, os conectores e uma imagem. Demora 2 a 5 minutos.</p><button id="bt">Testar agora</button><div id="te"></div>',
            """const car=()=>api('fila').then(L=>{$('m').innerHTML=L.map(p=>'<div class="c l"><div class="x"><b>'+esc(p.pedido||'Pedido')+'</b><br><small>'+esc([p.fase,p.origem,p.segundos==null?'':p.segundos<90?p.segundos+' s':Math.round(p.segundos/60)+' min'].filter(Boolean).join(' · '))+'</small></div><button data-p="'+esc(p.id)+'">Parar</button></div>').join('')||'<p class="m">O portátil está livre.</p>'}).catch(e=>{$('m').textContent='Sem ligação: '+e.message});
-let occ=0;$('m').onclick=async e=>{const p=e.target.dataset.p;if(!p)return;occ=1;e.target.disabled=true;e.target.textContent='A parar…';try{aviso((await api('parar',{id:p})).resultado)}catch(x){aviso(x.message)}occ=0;car()};car();setInterval(()=>occ||car(),2000);""")
+let occ=0;$('m').onclick=async e=>{const p=e.target.dataset.p;if(!p)return;occ=1;e.target.disabled=true;e.target.textContent='A parar…';try{aviso((await api('parar',{id:p})).resultado)}catch(x){aviso(x.message)}occ=0;car()};car();setInterval(()=>occ||car(),2000);
+const N={ok:['✓','ok'],falhou:['✗','mal'],erro:['✗','mal'],saltado:['–','m']},te=c=>api('teste',c).then(d=>{$('bt').disabled=d.a_correr;$('bt').textContent=d.a_correr?'A testar…':'Testar agora';
+$('te').innerHTML=(d.quando?'<p class="m">Último: '+esc(d.quando)+'</p>':'')+d.resultados.map(r=>'<div class="c"><span class="'+N[r.estado][1]+'"><b>'+N[r.estado][0]+'</b></span> '+esc(r.nome)+(r.detalhe&&r.estado!=='ok'?'<br><small>'+esc(r.detalhe)+'</small>':'')+'</div>').join('')}).catch(e=>aviso(e.message));$('bt').onclick=()=>te({});te();setInterval(()=>te(),10000);""")
 
 _P_DEF = ('<p class="m">O que estiver ligado aqui fica disponível no telemóvel e no portátil. Agenda, lembretes e localização são do telemóvel: escolhem-se na app.</p><div id="m">A carregar…</div><h2>Memória</h2><p class="m">O que a IA sabe de ti, igual nos dois lados.</p><form id="f" class="c l"><input id="tx" aria-label="Novo facto" placeholder="ex.: Trabalho em Silves"><button class="p">Guardar</button></form><div id="mem"></div>',
           """let G=[];function des(L){G=L;$('m').innerHTML=L.map(g=>'<div class="c"><div class="l"><div class="x"><b>'+esc(g.nome)+'</b><br><small>'+esc(g.descricao)+'</small>'+(g.ligado&&!g.configurado?'<br><small class="mal">Falta preencher os dados</small>':'')+'</div><input type="checkbox" aria-label="Ligar '+esc(g.nome)+'" data-l="'+g.id+'" '+(g.ligado?'checked':'')+'></div>'+(g.campos.length?'<details><summary style="padding:10px 0;cursor:pointer">Dados</summary><form data-f="'+g.id+'">'+g.campos.map(c=>'<label>'+esc(c.nome)+(c.opcoes.length?'<select name="'+c.chave+'">'+c.opcoes.map(o=>'<option'+(o===c.valor?' selected':'')+'>'+esc(o)+'</option>').join('')+'</select>':'<input name="'+c.chave+'" '+(c.segredo?'type="password" autocomplete="off" placeholder="'+(c.preenchido?'Já preenchido. Em branco mantém':'')+'"':'value="'+esc(c.valor)+'"')+'>')+(c.ajuda?'<small>'+esc(c.ajuda)+'</small>':'')+'</label>').join('')+'<button class="p">Guardar e testar</button></form></details>':'')+'</div>').join('')}
@@ -870,7 +905,7 @@ def pagina(caminho: str) -> Optional[bytes]:
     return _pagina(t, corpo, js)
 
 
-ROTAS = {"conectores", "conector-testar", "notas-json", "memoria", "alteracoes-json", "diferenca", "anular", "fila", "parar"}
+ROTAS = {"conectores", "conector-testar", "notas-json", "memoria", "alteracoes-json", "diferenca", "anular", "fila", "parar", "teste"}
 
 
 def rota(nome: str, metodo: str, q: dict, corpo: dict) -> Any:
@@ -886,6 +921,8 @@ def rota(nome: str, metodo: str, q: dict, corpo: dict) -> Any:
             return memoria_juntar(corpo.get("itens") or [])
         if nome == "anular":
             return {"resultado": anular(str(corpo.get("id") or ""))}
+        if nome == "teste":
+            return testar()
         if nome == "parar":
             return {"resultado": parar(str(corpo.get("id") or ""))}
     else:
@@ -901,6 +938,8 @@ def rota(nome: str, metodo: str, q: dict, corpo: dict) -> Any:
             return diferenca(um("i"))
         if nome == "fila":
             return fila()
+        if nome == "teste":
+            return teste_estado()
     raise RuntimeError("Pedido inválido")
 
 
