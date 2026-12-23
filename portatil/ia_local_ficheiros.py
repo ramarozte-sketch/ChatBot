@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.1
+version: 7.2
 """
 import asyncio
 import difflib
@@ -69,7 +69,7 @@ REPO = re.compile(r"\bapk\b|\b(re)?compil(a|ar|es|e|ado|a[cç][aã]o)\b.{0,60}\b
 PEDE_ZIP = re.compile(r"\b(d[aá]|manda|envia|quero|preciso|faz|cria|gera|p[oõ]e|coloca|entrega|descarreg|transfer|compact|comprim)\w*\b.{0,60}\b(zip|ficheiros? todos|todos os ficheiros|a pasta (toda|inteira|completa))\b|\bem zip\b", re.IGNORECASE)
 DICA_ZIP = ("[Para entregar ficheiros que ja existem no portatil usa a ferramenta ficheiros_entregar: com o caminho de uma pasta faz um .zip com tudo, com o caminho de um ficheiro entrega esse "
             "ficheiro, e com o caminho vazio junta os ficheiros desta conversa. O caminho e o da pasta onde os criaste ou de que se tem falado. Nao escrevas os ficheiros no chat nem digas que nao consegues enviar um zip.]")
-DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Passos: 1) github_listar para ver os ficheiros "
+DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Se e um projeto NOVO, comeca por github_criar_repositorio e escreve tudo nesse; nunca o ponhas dentro do repositorio de outro projeto. Senao: 1) github_listar para ver os ficheiros "
              "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que "
              "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
 

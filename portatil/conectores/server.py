@@ -944,12 +944,101 @@ def _obter_apk(projeto: str, run: dict | None = None) -> str:
     return f"O projeto {nome} nao tem nenhum APK publicado (nem em Releases, nem nas compilacoes recentes).{estado}" + (" Detalhe: " + "; ".join(erros[:3]) if erros else "")
 
 
+def _copiar_pasta_repo(origem: str, pasta: str, destino: str, ramo: str) -> int:
+    """Passa os ficheiros de uma pasta de um repositorio para a raiz de outro, num so commit. Nao mexe na origem."""
+    ro = _gh("GET", f"/repos/{origem}").json()
+    pre = pasta.strip("/") + "/" if pasta.strip("/") else ""
+    arv = _gh("GET", f"/repos/{origem}/git/trees/{ro.get('default_branch') or 'main'}", params={"recursive": "1"}).json()
+    fs = [i for i in arv.get("tree") or [] if i["type"] == "blob" and i["path"].startswith(pre)]
+    if not fs:
+        raise RuntimeError(f"A pasta {pasta or '(raiz)'} nao existe em {origem}")
+    if arv.get("truncated") or len(fs) > 400 or sum(i.get("size") or 0 for i in fs) > 40_000_000:
+        raise RuntimeError("A pasta e grande demais para copiar de uma vez (mais de 400 ficheiros ou 40 MB)")
+    novos = []
+    for i in fs:
+        b = _gh("GET", f"/repos/{origem}/git/blobs/{i['sha']}").json()
+        sha = _gh("POST", f"/repos/{destino}/git/blobs", json={"content": b["content"], "encoding": b.get("encoding") or "base64"}).json()["sha"]
+        novos.append({"path": i["path"][len(pre):], "mode": i.get("mode") or "100644", "type": "blob", "sha": sha})
+    topo = _gh("GET", f"/repos/{destino}/git/ref/heads/{ramo}").json()["object"]["sha"]
+    base = _gh("GET", f"/repos/{destino}/git/commits/{topo}").json()["tree"]["sha"]
+    if not any(n["path"].startswith(".github/workflows/") for n in novos) and any(n["path"].startswith("settings.gradle") for n in novos):
+        sha = _gh("POST", f"/repos/{destino}/git/blobs", json={"content": _YAML_APK, "encoding": "utf-8"}).json()["sha"]
+        novos.append({"path": ".github/workflows/apk.yml", "mode": "100644", "type": "blob", "sha": sha})
+    arvore = _gh("POST", f"/repos/{destino}/git/trees", json={"base_tree": base, "tree": novos}).json()["sha"]
+    c = _gh("POST", f"/repos/{destino}/git/commits", json={"message": f"Copia de {origem}/{pasta}", "tree": arvore, "parents": [topo]}).json()["sha"]
+    _gh("PATCH", f"/repos/{destino}/git/refs/heads/{ramo}", json={"sha": c})
+    return len(novos)
+
+
+@mcp.tool(title="GitHub: criar repositório", annotations=ACT)
+def github_criar_repositorio(nome: str, descricao: str = "", publico: bool = False, copiar_de: str = "") -> str:
+    """Cria um repositorio novo na conta do Rui. Usa-a no INICIO de cada projeto, app ou jogo novo, em vez de o por dentro de um repositorio de outro projeto.
+    nome = nome curto sem espacos (ex.: voltflip). publico = so se o Rui pedir. copiar_de = opcional, para passar um projeto que ficou numa pasta de outro repositorio
+    para um so dele, num passo: 'repositorio/pasta' (ex.: 'Raspadinha/voltflip'). A origem nao e alterada."""
+    import unicodedata
+    n = unicodedata.normalize("NFKD", str(nome or "").split("/")[-1]).encode("ascii", "ignore").decode()
+    n = re.sub(r"[^A-Za-z0-9._-]+", "-", n).strip("-.")[:80]
+    if not n:
+        return "Falta o nome do repositorio."
+    origem = pasta = ""
+    if copiar_de.strip():   # confirma a origem antes de criar, para nao deixar um repositorio vazio
+        x = re.sub(r"^(https?://)?github\.com/", "", copiar_de.strip().strip("/")).replace("/tree/main/", "/").split("/")
+        if len(x) >= 3 and x[0].lower() == str(_gh("GET", "/user").json().get("login") or "").lower():
+            x = x[1:]
+        origem, pasta = _achar_repo(x[0])["full_name"], "/".join(x[1:])
+        if pasta and not any(p.startswith(pasta + "/") for p, _, _ in _arvore(origem)):
+            return f"Nao criei nada: a pasta {pasta} nao existe em {origem}."
+    dono = str(_gh("GET", "/user").json().get("login") or "")
+    try:
+        ja = _gh("GET", f"/repos/{dono}/{n}").json()
+        return f"O repositorio {ja['full_name']} ja existe. Se e deste projeto, usa-o; se nao, escolhe outro nome."
+    except RuntimeError as e:
+        if "GitHub 404" not in str(e):
+            raise
+    try:
+        rep = _gh("POST", "/user/repos", json={"name": n, "description": str(descricao or "")[:300], "private": not publico, "auto_init": True}).json()
+    except RuntimeError as e:
+        if "GitHub 403" in str(e) or "GitHub 404" in str(e):
+            return ("NAO criei: o token do GitHub guardado no portatil nao pode criar repositorios. Diz ao Rui para, em github.com/settings/personal-access-tokens, abrir o token e por "
+                    "'Administration' (ou 'Repository creation') em Read and write, com 'All repositories'. Nao ponhas o projeto dentro de outro repositorio.")
+        raise
+    cheio, ramo = rep["full_name"], rep.get("default_branch") or "main"
+    fim = f"Repositorio {cheio} criado ({'publico' if publico else 'privado'}): https://github.com/{cheio}. "
+    if origem:
+        for k in range(5):   # acabado de criar, o ramo demora uns segundos a aparecer
+            try:
+                _gh("GET", f"/repos/{cheio}/git/ref/heads/{ramo}")
+                break
+            except RuntimeError:
+                time.sleep(1 + k)
+        try:
+            q = _copiar_pasta_repo(origem, pasta, cheio, ramo)
+        except RuntimeError as e:
+            return fim + f"Mas nao consegui copiar os ficheiros de {copiar_de}: {e}. O repositorio ficou criado e vazio."
+        return fim + f"Copiei {q} ficheiros de {origem}/{pasta}, que ficou como estava. Agora usa github_compilar com o projeto '{n}'."
+    return fim + f"Escreve la os ficheiros com github_escrever (repositorio '{n}'). Numa app Android cria tambem .github/workflows/apk.yml com este conteudo:\n" + _YAML_APK
+
+
+def _projeto_estranho(repo: str, git: str, ramo: str) -> str:
+    """Um projeto novo a nascer numa pasta de um repositorio que ja e de outra coisa."""
+    if "/" not in git or not re.fullmatch(r"(settings\.gradle(\.kts)?|package\.json|pubspec\.yaml|gradle\.properties)", git.split("/")[-1]):
+        return ""
+    cam = [p for p, _, _ in _arvore(repo, ramo)]
+    pasta = git.split("/")[0] + "/"
+    if any(p.startswith(pasta) for p in cam) or not any(not re.match(r"(?i)readme|licen|\.git", p) for p in cam):
+        return ""
+    return (f"NAO gravei: isto parece um projeto novo ({pasta[:-1]}), e {repo} ja e de outro projeto; aqui nem sequer compilava. Cria primeiro um repositorio so para ele com "
+            f"github_criar_repositorio(nome='{pasta[:-1]}') e escreve la os ficheiros, na raiz. So se o Rui pediu mesmo para ficar nesta pasta, repete com mesmo_nesta_pasta=true.")
+
+
 @mcp.tool(title="GitHub: escrever ficheiro", annotations=ACT)
-def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str, ramo: str = "") -> str:
+def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str, ramo: str = "", mesmo_nesta_pasta: bool = False) -> str:
     """Cria um ficheiro NOVO (ou substitui um pequeno por inteiro) num projeto do GitHub e faz commit. Para alterar um ficheiro que ja existe
-    usa github_editar. Aceita caminhos dentro de um .zip do repositorio. Depois das alteracoes, github_compilar compila e entrega o APK."""
+    usa github_editar. Um projeto novo leva um repositorio novo (github_criar_repositorio). Aceita caminhos dentro de um .zip do repositorio. Depois das alteracoes, github_compilar compila e entrega o APK."""
     repo = _nome_repo(repositorio)
     git, dentro = _partir(caminho)
+    if not dentro and not mesmo_nesta_pasta and (estranho := _projeto_estranho(repo, git, ramo)):
+        return estranho
     sha, atual, dados = "", b"", b""
     try:
         git, sha, dentro, atual, dados = _ler_repo(repo, caminho, ramo)
@@ -1039,6 +1128,7 @@ _YAML_APK = """name: Compilar APK
 on:
   push:
   workflow_dispatch:
+concurrency: {group: "apk-${{ github.ref }}", cancel-in-progress: true}
 jobs:
   build:
     runs-on: ubuntu-latest

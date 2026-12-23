@@ -2526,7 +2526,7 @@ class ChatViewModel(private val app: Application) {
                 if (phone.isNotEmpty()) append("Do telemóvel: agenda, lembretes e localização, conforme o que estiver ligado. ")
                 append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
                 append("Depois de usares um conector, responde com base no resultado, de forma curta. ")
-                append("Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (uma vez por zona) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir.")
+                append("Um projeto novo leva um repositório novo (github_criar_repositorio), nunca uma pasta noutro. Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (uma vez por zona) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir.")
             }
             if (withImages) {
                 append("\n\nQuando o utilizador pedir uma imagem, um desenho ou uma ilustração, usa a ferramenta gerar_imagem ")
@@ -2996,7 +2996,7 @@ class ChatViewModel(private val app: Application) {
             "^(lembra-te|lembra te|memoriza|guarda na memória|guarda na memoria)\\s*(?:que|de que|:)?\\s+(.+)",
             RegexOption.IGNORE_CASE,
         )
-        private const val MAX_TOOL_ROUNDS = 24   // ler, alterar, compilar, corrigir erros, compilar outra vez
+        private const val MAX_TOOL_ROUNDS = 45   // um projeto novo: ~20 ficheiros, um a um, mais compilar e corrigir erros
         const val OAUTH_REDIRECT = "pt.rui.chatlocal:/oauth"
         private const val IMAGE_TOOL = "gerar_imagem"
         private val IMAGE_TOOL_JSON: JSONObject
