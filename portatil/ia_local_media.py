@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 4.0
+version: 4.1
 """
 import base64
 import json
@@ -88,7 +88,16 @@ def _perguntar(sistema: str, pedido: str, maximo: int = 200, temp: float = 0.2) 
 _ASPAS = re.compile(r"[\"\u201c\u201d\u201e\u00ab\u00bb]\s*([^\"\u201c\u201d\u201e\u00ab\u00bb\n]{1,120}?)\s*[\"\u201c\u201d\u201e\u00ab\u00bb]")
 _COM_TEXTO = re.compile(r"\b(cartaz\w*|p[oó]ster\w*|poster\w*|convite\w*|flyer\w*|panfleto\w*|folheto\w*|capa|banner\w*|an[uú]ncio\w*|diploma\w*|certificado\w*|postal|"
                         r"t[ií]tulo|texto|letras|legenda|frase|palavras?|escrit[oa]|a dizer|que diga|escreve\w*|escrever)\b", re.IGNORECASE)
-_SEM_TEXTO = re.compile(r"\bsem (texto|letras|palavras|t[ií]tulo|legendas?)\b", re.IGNORECASE)
+_NOME_TEXTO = r"(textos?|letras?|palavras?|t[ií]tulos?|legendas?|frases?|escritos?)"
+_SEM_TEXTO = re.compile(r"\bsem\s+((o|a|os|as|esse|essa|este|esta|esses|essas|aquele|aquela|qualquer|nenhum|nenhuma|mais|tanto|ter)\s+)*" + _NOME_TEXTO + r"\b|\bsem\s+(ter\s+)?nada\s+escrito\b|"
+                        r"\bn[aã]o\s+(quero|queria|ponhas|metas|coloques|escrevas|incluas|deve ter|tenha)\s+(\w+\s+){0,2}(" + _NOME_TEXTO + r"|nada escrito)\b|\bn[aã]o\s+escrevas\s+(mais\s+)?(nada|"  + _NOME_TEXTO + r")\b", re.IGNORECASE)
+_TIRAR_TEXTO = re.compile(r"\b(tir[ae]\w*|retir[ae]\w*|remov\w*|apag\w*|elimin\w*|limp[ae]\w*)(-(me|lhe)|\s+me)?\s+((o|a|os|as|esse|essa|este|esta|todo|toda|todos|todas|qualquer)\s+){0,2}" + _NOME_TEXTO + r"\b", re.IGNORECASE)
+_PEDE_ESCREVER = re.compile(r"\b(escrev\w*|a dizer|que diga|troca\w*|substitu\w*|muda\w*|em vez)\b", re.IGNORECASE)
+# Foi pedido um texto? Um postal so leva letras se as pedirem (saia "Postal Natal\u00edcio / Pai Natal e adere\u00e7os de \u00e9poca" em cima da foto)
+_QUER_LETRAS = re.compile(r"\b(t[ií]tulo|textos?|letras?|legenda|frase|palavras?|escrit[oa]|a dizer|que diga|escrev\w*|mensagem|dedicat[oó]ria)\b", re.IGNORECASE)
+_CARTAZ = re.compile(r"\b(cartaz\w*|p[oó]ster\w*|convite\w*|flyer\w*|panfleto\w*|folheto\w*|capa|banner\w*|an[uú]ncio\w*|diploma\w*|certificado\w*)\b", re.IGNORECASE)
+_VOTOS = re.compile(r"^\W*(feliz(es)?|boas festas|bom ano|bom natal|santo natal|parab[eé]ns|obrigad[oa])\b", re.IGNORECASE)
+_NAO_E_TITULO = re.compile(r"^\W*(sem\s+" + _NOME_TEXTO + r"|nenhum\w*|nada|none|no text|n/a|vazio|texto|t[ií]tulo|(postal|cart[aã]o|cartaz|p[oó]ster|flyer|panfleto|folheto|banner|imagem|foto\w*|desenho|ilustra\w*)\b.*)\W*$", re.IGNORECASE)
 # Texto que pertence a um objeto da cena (camisola, placa...): tem de ser o modelo a desenha-lo nesse sitio
 _NUM_OBJETO = re.compile(r"\b(n[ao]s?|numa?)\s+(\w+\s+)?(camisol\w*|camis\w*|t-?shirt\w*|placa\w*|sinal|parede|porta|montra|carro\w*|caixa\w*|garrafa\w*|caneca\w*|bon[eé]\w*|quadro|livro|ecr[aã]|"
                          r"bandeira\w*|matr[ií]cula|embalagem|r[oó]tulo|loja)\b", re.IGNORECASE)
@@ -96,6 +105,18 @@ _NUM_OBJETO = re.compile(r"\b(n[ao]s?|numa?)\s+(\w+\s+)?(camisol\w*|camis\w*|t-?
 
 def _citados(pedido: str) -> list:
     return [t.strip() for t in _ASPAS.findall(pedido) if t.strip()]
+
+
+def _nao_quer_texto(pedido: str) -> bool:
+    """"sem o texto", "tira as letras", "nao quero texto" (mas nao "tira o texto e escreve Boas Festas")."""
+    if _citados(pedido) and _PEDE_ESCREVER.search(pedido):
+        return False
+    return bool(_SEM_TEXTO.search(pedido) or (_TIRAR_TEXTO.search(pedido) and not _PEDE_ESCREVER.search(pedido)))
+
+
+def _so_titulos(textos: list) -> list:
+    """Sem as frases que descrevem o pedido em vez de serem um titulo ("Postal Natalicio", "Sem texto")."""
+    return [] if textos and _NAO_E_TITULO.match(textos[0]) else [t for t in textos if not _NAO_E_TITULO.match(t)]
 
 
 _ORDINAIS = {"primeiro": 1, "segundo": 2, "terceiro": 3, "quarto": 4, "quinto": 5, "sexto": 6, "setimo": 7, "s\u00e9timo": 7, "oitavo": 8, "nono": 9, "nonio": 9,
@@ -129,7 +150,7 @@ def _titulo_simples(pedido: str) -> list:
 def _textos_da_imagem(pedido: str) -> list:
     """Textos a escrever na imagem: os que estao entre aspas (tal e qual); num cartaz/convite sem texto indicado, um titulo e um
     subtitulo curtos em portugues de Portugal, tirados do pedido. Lista vazia = imagem sem texto."""
-    if _SEM_TEXTO.search(pedido):
+    if _nao_quer_texto(pedido):
         return []
     c = _citados(pedido)
     if c:
@@ -137,7 +158,7 @@ def _textos_da_imagem(pedido: str) -> list:
     m = re.search(r"\b(?:a dizer|que diga|escreve|com o (?:t[ií]tulo|texto)|com a frase)\s*:?\s+(?!n[ao]\b|em\b|o texto|um\b)([^.,;\n]{3,80})", pedido, re.IGNORECASE)
     if m:
         return [re.sub(r"\s+(na|nesta|à|a)\s+(imagem|foto\w*|cartaz)$", "", m.group(1).strip(), flags=re.IGNORECASE)]
-    if not _COM_TEXTO.search(pedido):
+    if not (_CARTAZ.search(pedido) or _QUER_LETRAS.search(pedido)):
         return []
     r = _perguntar("Escreves o texto de cartazes em portugues de Portugal, sem erros e com todos os acentos. A partir do pedido, responde APENAS com JSON: "
                    "{\"titulo\": \"2 a 5 palavras\", \"subtitulo\": \"ate 8 palavras, ou vazio\"}. Usa so informacao que esta no pedido: nao inventes datas, horas, "
@@ -145,7 +166,7 @@ def _textos_da_imagem(pedido: str) -> list:
     try:
         j = json.loads(re.search(r"\{.*?\}", r, re.S).group(0))
         t = [_anos(str(j.get(k) or "").strip())[:80] for k in ("titulo", "subtitulo") if str(j.get(k) or "").strip()]
-        return t or _titulo_simples(pedido)
+        return _so_titulos(t) or _titulo_simples(pedido)
     except Exception:
         return _titulo_simples(pedido)   # sem resposta do modelo o cartaz tem na mesma o texto em portugues
 
@@ -658,7 +679,7 @@ Rules:
 - Keep everything the user asked for and do not invent people, animals, objects, brands or text. You may add only light, framing and quality words.
 - "prompt" describes only what IS visible. Never write "no ..." or "without ..." there: unwanted things go only in "avoid".
 - If the current request changes or continues the previous picture (for example "agora de noite", "igual mas com chapeu", "outra vez mas maior"), merge it with the previous requests and keep all their details. If it is about something new, ignore the previous requests.
-- "texts": only words the user wants to read in the picture. A poster, invitation or card without given text gets a title (2 to 5 words) and maybe a subtitle, using only facts from the request. Never translate them. "overlay" = title or caption over the picture; "object" = written on something in the scene (shirt, sign, cake), and then the prompt says on what and quotes it.
+- "texts": only words the user wants to read in the picture. A poster, invitation or card without given text gets a title (2 to 5 words) and maybe a subtitle, using only facts from the request. Never translate them. Never put there a description of the request ("Postal Natalicio") nor words like "Sem texto": if the user wants no text, "texts" is []. A postcard without given text gets only a short greeting ("Feliz Natal") or nothing. "overlay" = title or caption over the picture; "object" = written on something in the scene (shirt, sign, cake), and then the prompt says on what and quotes it.
 - "complex" is true when there are two or more subjects with different attributes, exact counts, positions between things, or text on an object.
 Example. Request: "tres gatos, um preto e dois brancos, a dormir num sofa azul, sem pessoas, vertical"
 {"summary_pt": "Um gato preto e dois gatos brancos a dormir num sofá azul.", "details": ["one black cat", "two white cats", "the cats are sleeping", "blue sofa"], "prompt": "Exactly three cats sleeping side by side on a blue sofa: one black cat and two white cats, curled up close together, cozy living room, soft daylight, realistic photo, sharp detail", "avoid": "people, humans", "texts": [], "text_place": "none", "format": "portrait", "complex": true}""")
@@ -681,6 +702,7 @@ Rules:
 - The last picture may be the result of the previous requests. Complaints such as "ficou grande demais", "nao era esse", "poe mais a direita" are corrections: use the previous requests to write the full change ("Make the red hat on the man smaller").
 - To remove something write "Remove the ... and fill the area with the surrounding background".
 - Writing over the picture (title, caption) goes only in "texts" with "overlay", never in "changes". Text on an object (shirt, sign) is "object", and the change quotes it.
+- "texts" is [] unless the current request asks for words to be written. Turning a photo into a postcard, card or decoration is NOT asking for words. "sem texto", "sem o texto", "tira o texto" mean "texts": [] and "remove_old_text": true.
 - "remove_old_text" is true only if the user wants existing text corrected, replaced or removed.
 Example. Request: "tira o carro vermelho e poe o ceu com por do sol, e escreve Boas Ferias em cima"
 {"summary_pt": "Tirar o carro vermelho, pôr um pôr do sol e escrever \\"Boas Ferias\\".", "kind": "local", "changes": ["Remove the red car and fill the area with the surrounding background", "Change the sky to a warm sunset with orange and pink clouds"], "texts": ["Boas Ferias"], "text_place": "overlay", "remove_old_text": false, "new_picture": false}""")
@@ -727,21 +749,25 @@ def _lista(v) -> list:
     return [re.sub(r"\s+", " ", str(x)).strip() for x in (v if isinstance(v, list) else [v] if v else []) if str(x or "").strip()]
 
 
-def _conferir_textos(pedido: str, anteriores: list, j: dict) -> list:
+def _conferir_textos(pedido: str, anteriores: list, j: dict, editar: bool = False) -> list:
     """Os textos tem de vir do pedido: entre aspas, tal e qual; sem aspas, so palavras que la estejam (o modelo nao inventa frases)."""
-    if _SEM_TEXTO.search(pedido):
+    if _nao_quer_texto(pedido):
         return []
     achados, aspas = [t.strip(" \"'\u201c\u201d\u00ab\u00bb")[:120] for t in _lista(j.get("texts"))][:4], _citados(pedido)
     if aspas:
         iguais = [a for a in aspas if any(_sem_acentos(a) == _sem_acentos(t) or _sem_acentos(a) in _sem_acentos(t) for t in achados)]
         return iguais or (aspas[:4] if _COM_TEXTO.search(pedido) or achados else [])
+    if not (_CARTAZ.search(pedido) or _QUER_LETRAS.search(pedido)):
+        # Ninguem pediu letras: numa foto nao se escreve nada; num postal novo so se aceitam votos ("Feliz Natal"), nunca um titulo inventado
+        return [] if editar or not re.search(r"\b(postal|postais|cart[aã]o|cart[oõ]es)\b", pedido, re.IGNORECASE) else [t for t in achados if _VOTOS.match(t)][:1]
+    achados = _so_titulos(achados)
     fonte = set(re.findall(r"\w+", _sem_acentos(_anos(" ".join([pedido] + anteriores)))))
     bons = []
     for t in achados:
         ps = [p for p in re.findall(r"\w+", _sem_acentos(_anos(t))) if len(p) > 3 or p.isdigit()] or re.findall(r"\w+", _sem_acentos(t))
         if ps and sum(1 for p in ps if p in fonte or any(x[:5] == p[:5] for x in fonte if len(p) > 5)) >= len(ps) * 0.6:
             bons.append(t)
-    return bons or (_textos_da_imagem(pedido) if _COM_TEXTO.search(pedido) else [])
+    return bons or _textos_da_imagem(pedido)
 
 
 _COMUNS = {"with", "that", "this", "from", "into", "their", "there", "three", "four", "five", "exactly", "wearing", "style", "scene", "picture", "image", "photo", "very", "some", "each", "other", "colour", "color"}
@@ -813,12 +839,12 @@ def _plano_editar(pedido: str, anteriores: list, n: int) -> dict | None:
     j = _ler_json(_perguntar(_SIS_EDITAR, f"NUMBER OF PICTURES: {n}\n" + _contexto(pedido, anteriores), 900, 0.1))
     _registar_plano("editar", pedido, j)
     mud, tipo = [_desporto(m, " ".join([pedido] + anteriores), False) for m in _lista(j.get("changes"))], str(j.get("kind") or "").strip().lower()
-    textos = _conferir_textos(pedido, anteriores, j)
+    textos = _conferir_textos(pedido, anteriores, j, True)
     nova = j.get("new_picture") is True
-    if not mud and not textos and not j.get("remove_old_text") and not nova:
+    if not mud and not textos and not j.get("remove_old_text") and not nova and not _nao_quer_texto(pedido):
         return None
     obj = bool(textos) and _no_objeto(pedido, j)
-    por_cima, velho = bool(textos) and not obj, j.get("remove_old_text") is True
+    por_cima, velho = bool(textos) and not obj, j.get("remove_old_text") is True or _nao_quer_texto(pedido)
     if por_cima:   # o texto e escrito pelo programa: dito tambem ao editor, ele inventava palavras
         mud = [m for m in mud if not re.search(r"(?i)\b(write|text|title|caption|lettering|words?|font)\b", m)]
     if velho and (por_cima or not mud):
@@ -1242,10 +1268,11 @@ class Pipe:
             imagens = [base["png"]]
             novos = plano["textos"] if plano else []
             troca = bool(novos) and not so_texto_certo and (_citados(pedido) or _SOBRE_TEXTO.search(pedido))
-            finais = [] if _TIRA_TEXTO.search(pedido) and not troca and not so_texto_certo else novos if troca else base["textos"]
+            finais = [] if (_TIRA_TEXTO.search(pedido) or _nao_quer_texto(pedido)) and not troca and not so_texto_certo else novos if troca else base["textos"]
             estilo = pedido + ". " + base["pedido"]
             if plano:
-                ins = ". ".join(x.rstrip(" .") for x in plano["mudancas"] if not re.search(r"(?i)remove all (the )?(text|letters|words)|\b(phrase|title|caption|sentence)\b", x))
+                ins = ". ".join(x.rstrip(" .") for x in plano["mudancas"] if not re.search(r"(?i)remove all (the )?(text|letters|words)|\b(phrase|title|caption|sentence)\b", x) and not
+                                (_nao_quer_texto(pedido) and re.search(r"(?i)\b(text|letter(s|ing)?|words?|typography)\b", x)))
             elif re.search(r"\bmelhora\w*\b", pedido, re.IGNORECASE):
                 ins = "Improve the picture: sharper details, cleaner shapes, correct anatomy and better light, with exactly the same content"
             else:
