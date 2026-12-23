@@ -1,0 +1,25 @@
+name: Ver arma3d
+on: {push: {branches: [ver-arma3d]}}
+jobs:
+  ver:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: 17}
+      - uses: gradle/actions/setup-gradle@v4
+        with: {gradle-version: 8.11.1}
+      - run: |
+          git clone -q https://github.com/ramarozte-sketch/arma3d a; cp -r a b
+          sed -i 's/id("com.android.application") version "8.5.2"/&\n    id("org.jetbrains.kotlin.android") version "1.9.24"/' b/app/build.gradle.kts
+          printf 'kotlin { jvmToolchain(17) }\n' >> b/app/build.gradle.kts
+          (cd a; gradle assembleDebug --console=plain -q); (cd b; gradle assembleDebug --console=plain)
+          for x in a b; do cp $x/app/build/outputs/apk/debug/*.apk $x.apk; ls -l $x.apk; unzip -o -q $x.apk 'classes*.dex' -d d$x; echo "$x MainActivity: $(grep -c 'Lcom/rui/arma3d/MainActivity;' -r -a dx 2>/dev/null; grep -la 'com/rui/arma3d/MainActivity;' d$x/*.dex)"; done
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: {api-level: 34, arch: x86_64, target: google_apis, script: bash correr.sh}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: ecras, path: "*-*.*"}
