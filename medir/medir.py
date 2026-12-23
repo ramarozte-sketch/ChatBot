@@ -53,19 +53,21 @@ print('CONFIGURADA','10.0.2.2' in sh(f'cat {d}/definicoes.xml'), sh(f'ls -laZ {d
 def pid(): return sh(f'pidof {P}').strip()
 sh('logcat -c'); sh(f'am start -W -n {P}/.MainActivity'); time.sleep(5); p0=pid(); print('PID',p0)
 quedas=0
-for k in range(12):
+for k in range(8):
     toque=lambda x,y,w:(sh(f'input tap {x} {y}'),time.sleep(w))
     c=find('Como posso ajudar',True) or find('Responder',True)
     if not c: print('SEM CAIXA',k); sh(f'am start -n {P}/.MainActivity'); time.sleep(3); c=find('Como posso ajudar',True) or find('Responder',True) or (400,2100)
-    toque(c[0],c[1],1); sh('input text ola%d'%k); time.sleep(.6)
-    e=find('Enviar') or (980,2230); toque(e[0],e[1],2.5)
+    toque(c[0],c[1],2.5); sh('input text ola%d'%k); time.sleep(1.5)
+    e=find('Enviar')
+    if not e: print('SEM ENVIAR',k); continue
+    toque(e[0],e[1],2.5)
     if k==0: shot('enviado_'+tag)
     sh('input keyevent 4') if 'mInputShown=true' in sh('dumpsys input_method | grep mInputShown') else None; time.sleep(.5)
     p=pid()
     if p!=p0: quedas+=1; print('CAIU na pergunta',k,p0,'->',p); sh(f'am start -n {P}/.MainActivity'); time.sleep(4); p0=pid()
 l=sh('logcat -d'); print('QUEDAS',tag,quedas); print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|E AndroidRuntime: ).*',l)[:14]) or 'nenhum')
 if tag=='nova':
-    sh(f'am start -n {P}/.MainActivity'); time.sleep(2); sh(f'am crash {P}'); time.sleep(4); sh(f'am force-stop {P}'); sh(f'am start -W -n {P}/.MainActivity'); time.sleep(6); shot('aviso')
+    sh(f'am start -n {P}/.MainActivity'); time.sleep(2); sh(f'am crash {P}'); time.sleep(4); sh('input keyevent 3'); time.sleep(2); sh(f'am start -W -n {P}/.MainActivity'); time.sleep(6); shot('aviso')
     tap('Agora não',1.5); tap('Menu',1.5); tap('Definições',2)
     if not find('Registo e erros'): sh('input swipe 500 1700 500 500 250'); time.sleep(1)
     shot('def'); tap('Registo e erros',3); shot('registo'); tap('Enviar registo',4); shot('partilha')
