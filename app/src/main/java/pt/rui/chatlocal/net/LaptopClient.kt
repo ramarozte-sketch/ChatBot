@@ -37,7 +37,9 @@ class LaptopClient {
             val t = r.body?.string().orEmpty()
             if (r.isSuccessful && t.trimStart().firstOrNull() in listOf('{', '[')) return@withContext t
             val err = runCatching { JSONObject(t).optString("error") }.getOrNull().orEmpty()
-            throw IOException(if (r.code == 401) "Chave dos conectores errada" else err.ifBlank { "Corre o instalador novo no portátil para teres isto" })
+            throw IOException(if (r.code == 401) "Chave dos conectores errada" else err.ifBlank {
+                if (r.code == 404 || r.isSuccessful) "Corre o instalador novo no portátil para teres isto" else "O portátil não respondeu a tempo (${r.code}). Tenta outra vez."
+            })
         }
     }
 

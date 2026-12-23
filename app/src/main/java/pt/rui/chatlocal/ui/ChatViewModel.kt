@@ -2357,7 +2357,7 @@ class ChatViewModel(private val app: Application) {
         if (Regex("\\b(pesquisa\\w*|procura na (web|internet|net)|na internet|na web|online)\\b").containsMatchIn(n)) return true
         val vazias = setOf("ja", "esta", "estao", "sim", "nao", "ok", "okay", "certo", "obrigado", "obrigada", "continua", "continuar", "entao", "e", "agora", "pronto", "feito",
             "acabaste", "terminaste", "consegues", "conseguiste", "ola", "bom", "boa", "dia", "tarde", "noite", "isso", "isto", "mais", "faz", "outra", "vez", "podes", "a", "o", "tudo", "bem", "que", "tal",
-            "corrige", "tenta", "avanca", "segue", "fixe", "perfeito", "otimo", "excelente", "onde", "ficheiro", "ficheiros", "mostra", "da", "me", "falta", "quanto", "tempo")
+            "corrige", "tenta", "tentar", "de", "novo", "novamente", "repete", "fiz", "deu", "erro", "outro", "avanca", "segue", "fixe", "perfeito", "otimo", "excelente", "onde", "ficheiro", "ficheiros", "mostra", "da", "me", "falta", "quanto", "tempo")
         if (n.split(' ').all { it in vazias }) return false
         // Isto ve-se com os conectores: a pesquisa so trazia sites que baralhavam a resposta
         if (Regex("\\b(conector\\w*|repositorio\\w*|repo|github|commit\\w*|branch|apk|compila\\w*)\\b").containsMatchIn(n)) return false

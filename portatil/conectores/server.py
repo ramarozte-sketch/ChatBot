@@ -501,7 +501,7 @@ def _gh(method: str, path: str, **kw: Any) -> httpx.Response:
         dica = ""
         if r.status_code == 403 or (r.status_code == 404 and method != "GET"):
             falta = "Workflows: Read and write" if "workflow" in r.text.lower() else "Actions: Read and write" if "/actions/" in path else "Contents: Read and write"
-            dica = f" (o token do GitHub guardado no portatil precisa da permissao '{falta}' neste repositorio)"
+            dica = f" (o token do GitHub guardado no portatil precisa da permissao '{falta}' neste repositorio. Diz isto ao Rui e para: com git ou outros comandos da o mesmo)"
         raise RuntimeError(f"GitHub {r.status_code}: {r.text[:300]}{dica}")
     return r
 
@@ -1065,7 +1065,37 @@ def _roots() -> list[Path]:
     return [Path(p).expanduser().resolve() for p in pastas]
 
 
+# As chaves (GitHub, Tesla, e-mail...) usam-nas os conectores; o modelo nunca precisa de as ver, e o que ele le fica escrito na conversa
+_NOME_CHAVE = re.compile(r"token|senha|password|psk|secret|api_?key", re.I)
+_PARECE_CHAVE = re.compile(r"\b(github_pat_[A-Za-z0-9_]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|sk-[A-Za-z0-9_-]{20,})")
+_PROCURA_CHAVES = re.compile(r"conectores[\\/]+(\*|config)[\w.*]*|\bcmdkey\b|\bvaultcmd\b|git[ -]credential|\.git-credentials|\b_?\.?netrc\b|gh[\\/]+hosts\.yml|\bgh\s+auth\s+token|"
+                             r"\$env:(GITHUB_TOKEN|GH_TOKEN)", re.I)
+_SEM_CHAVES = ("Nao fiz: as chaves e palavras-passe do portatil estao protegidas e nao precisas delas. Para o GitHub usa github_listar, github_ler, github_escrever, github_editar e github_compilar, "
+               "que ja usam o token certo. Se uma delas der erro de permissao, para e diz ao Rui que permissao falta; nao procures outra forma.")
+
+
+def _tapar(texto: str) -> str:
+    """Tira as chaves do que vai para a conversa."""
+    texto = str(texto or "")
+    for k, v in cfg().items():
+        if isinstance(v, str) and len(v) >= 6 and _NOME_CHAVE.search(k):
+            for x in {v, json.dumps(v)[1:-1]}:
+                texto = texto.replace(x, "***")
+    return _PARECE_CHAVE.sub("***", texto)
+
+
+def _e_chaves(p: Path) -> bool:
+    return p.resolve().parent == CONFIG_PATH.resolve().parent and p.name.lower().startswith("config.json")
+
+
 def _safe(caminho: str) -> Path:
+    p = _safe0(caminho)
+    if _e_chaves(p):
+        raise RuntimeError(_SEM_CHAVES)
+    return p
+
+
+def _safe0(caminho: str) -> Path:
     p = Path(caminho).expanduser()
     if not p.is_absolute():
         p = _roots()[0] / p
@@ -1118,7 +1148,7 @@ def pc_ler(caminho: str, inicio: int = 0) -> str:
         return "Ficheiro demasiado grande (mais de 20 MB). Usa pc_procurar para encontrar a parte que interessa."
     txt = p.read_text(encoding="utf-8", errors="replace")
     inicio = max(0, int(inicio or 0))
-    parte = txt[inicio:inicio + 24000]
+    parte = _tapar(txt[inicio:inicio + 24000])
     if inicio + 24000 < len(txt):
         parte += f"\n\n[... cortado: {len(txt)} caracteres no total; para continuar chama pc_ler com inicio={inicio + 24000}]"
     return parte
@@ -1133,13 +1163,13 @@ def pc_procurar(texto: str, pasta: str = "", extensoes: str = ".kt,.java,.js,.ts
             achado = [f"{base}:{n}: {l.strip()[:160]}" for n, l in enumerate(base.read_text(encoding="utf-8", errors="ignore").splitlines(), 1) if texto.lower() in l.lower()]
         except OSError as e:
             return f"Nao consegui ler: {e}"
-        return "\n".join(achado[:40]) or "Nada encontrado."
+        return _tapar("\n".join(achado[:40])) or "Nada encontrado."
     exts = {e.strip().lower() for e in extensoes.split(",") if e.strip()}
     res = []
     for f in base.rglob("*"):
         if len(res) >= 40:
             break
-        if not f.is_file() or f.suffix.lower() not in exts or any(x in f.parts for x in (".git", "build", "node_modules", ".gradle")):
+        if not f.is_file() or f.suffix.lower() not in exts or any(x in f.parts for x in (".git", "build", "node_modules", ".gradle")) or _e_chaves(f):
             continue
         try:
             for n, l in enumerate(f.read_text(encoding="utf-8", errors="ignore").splitlines(), 1):
@@ -1149,7 +1179,7 @@ def pc_procurar(texto: str, pasta: str = "", extensoes: str = ".kt,.java,.js,.ts
                         break
         except Exception:
             continue
-    return "\n".join(res) or "Nada encontrado."
+    return _tapar("\n".join(res)) or "Nada encontrado."
 
 
 @mcp.tool(title="PC: escrever ficheiro", annotations=ACT)
@@ -1777,6 +1807,9 @@ def _run(cmd: list, cwd: Path, timeout: int) -> str:
             f.seek(max(0, f.tell() - n * 4))
             return f.read().decode("utf-8", errors="replace").replace("\r\n", "\n")[-n:]
         saida, erros = ler(fo, 15000), ler(fe, 6000)
+    saida, erros = _tapar(saida), _tapar(erros)
+    if re.search(r"terminal prompts disabled|could not read (Username|Password)|Authentication failed for .{0,20}github|Permission to .{0,80} denied|Write access to repository not granted", saida + erros, re.I):
+        erros += "\nO git deste portatil nao tem acesso ao GitHub. Nao tentes outra vez nem procures senhas: usa github_escrever, github_editar e github_compilar."
     if passou:
         return (f"Parei o comando: passou dos {limite} s. Nao o repitas igual. Se precisa mesmo de mais tempo, usa tempo_max_s (ate 900); se estava a espera de uma resposta, usa uma opcao que nao pergunte."
                 f"\nSaida ate ai:\n{saida[-8000:]}" + (f"\nERROS:\n{erros[-3000:]}" if erros.strip() else ""))
@@ -1793,6 +1826,8 @@ def pc_executar(comando: str, pasta: str = "", tempo_max_s: int = 120) -> str:
     """Executa um comando no portatil (PowerShell no Windows) numa pasta autorizada e devolve a saida.
     Util para testar e correr scripts no portatil. Para um projeto do GitHub usa github_listar, github_ler, github_escrever, github_editar e
     github_compilar (que compila e entrega o APK), e nao git nem gradle aqui. Os comandos correm escondidos: nao podem fazer perguntas."""
+    if _PROCURA_CHAVES.search(comando):
+        return _SEM_CHAVES
     cwd = _safe(pasta) if pasta else _roots()[0]
     if os.name == "nt":
         cmd = ["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", comando]
@@ -1805,6 +1840,8 @@ def pc_executar(comando: str, pasta: str = "", tempo_max_s: int = 120) -> str:
 @mcp.tool(title="PC: correr Python", annotations=ACT)
 def pc_python(codigo: str, pasta: str = "", tempo_max_s: int = 120) -> str:
     """Corre um programa Python no portatil (numa pasta autorizada) e devolve o que ele escreve. Para criar um Excel/Word/CSV pede antes a ferramenta "Ficheiros: criar"; os ficheiros que este programa gravar tambem sao copiados para a aba Ficheiros da conversa."""
+    if _PROCURA_CHAVES.search(codigo.replace("\\\\", "\\")):
+        return _SEM_CHAVES
     cwd = _safe(pasta) if pasta else _roots()[0]
     if not os.path.isdir(cwd):
         # Antes o Windows devolvia "[WinError 267] O nome do diretorio e invalido" sem explicar nada

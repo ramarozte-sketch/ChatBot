@@ -57,6 +57,17 @@ x,d=cmd("Write-Output 'Olá'; Start-Process -NoNewWindow ping -ArgumentList '-n'
 x,d=cmd("Write-Output comecei; ping -n 60 127.0.0.1" if win else 'echo comecei; sleep 60',6); ok('para no tempo certo',d<20 and 'Parei o comando' in x and 'comecei' in x,(d,x))
 x,d=cmd("git clone https://github.com/ramarozte-sketch/nao-existe-xyz.git",60); ok('git nao fica a perguntar',d<50 and 'Parei' not in x,(d,x))
 x,d=cmd("Read-Host 'Nome'" if win else 'read -p Nome x; echo fim',30); ok('perguntas nao prendem',d<20,(d,x))
+# as chaves nunca chegam a conversa
+S.save_cfg({**S.cfg(),'github_token':'segredo-abc-123','tessie_token':'outra"chave\\x9'})
+for c in ('Get-Content C:\\Users\\Miguel\\conectores\\config.json','Select-String -Path C:\\Users\\Miguel\\conectores\\*.json -Pattern token','cmdkey /list','git credential fill','type C:/x/conectores/config.json','gc ~/.git-credentials','$env:GITHUB_TOKEN'):
+    ok('recusa '+c[:30],'protegidas' in S.pc_executar(c),c)
+ok('python recusa','protegidas' in S.pc_python("print(open(r'C:\\\\Users\\\\M\\\\conectores\\\\config.json').read())"))
+for c in ('git status','echo config.json','npm run build','Get-Content conectores.txt'): ok('deixa '+c,not S._PROCURA_CHAVES.search(c))
+try: S.pc_ler(str(S.CONFIG_PATH)); ok('ler recusa',False)
+except RuntimeError as e: ok('ler recusa','protegidas' in str(e))
+x=S.pc_procurar('segredo',str(S.CONFIG_PATH.parent)); ok('procurar nao mostra','segredo-abc' not in x,x)
+x,_=cmd("echo 'a segredo-abc-123 b github_pat_ABCDEFGHIJKLMNOPQRSTUV0123'",20); ok('saida tapada','segredo-abc' not in x and 'github_pat' not in x and '***' in x,x)
+x,_=cmd("echo 'fatal: could not read Username for https://github.com: terminal prompts disabled'",20); ok('aponta o conector','github_escrever' in x,x)
 # repositorio acabado de criar
 class R:
     def __init__(s,c,j): s.status_code,s._j,s.text=c,j,json.dumps(j)
