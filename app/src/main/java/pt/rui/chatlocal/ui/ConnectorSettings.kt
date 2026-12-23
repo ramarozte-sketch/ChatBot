@@ -94,10 +94,10 @@ fun LaptopConnectors(vm: ChatViewModel) {
     LaunchedEffect(Unit) { vm.laptopConnectors().onSuccess { list = it }.onFailure { error = it.message } }
 
     Text("No portátil", style = MaterialTheme.typography.labelLarge)
-    val l = list
+    val l = remember(list) { list?.let { a -> (0 until a.length()).map { a.getJSONObject(it) } } }
     if (l == null) {
         Text(if (error == null) "A ler os conectores do portátil…" else "Não consegui ler os conectores do portátil: $error", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-    } else (0 until l.length()).map { l.getJSONObject(it) }.forEach { g ->
+    } else l.forEach { g ->
         val on = g.optBoolean("ligado")
         ToolRow(
             g.optString("nome"), g.optString("descricao"), on,

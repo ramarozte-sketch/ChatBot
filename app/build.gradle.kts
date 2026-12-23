@@ -12,8 +12,8 @@ android {
         applicationId = "pt.rui.chatlocal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "6.0.0"
+        versionCode = 23
+        versionName = "6.1.0"
     }
 
     // Chave fixa: permite instalar versoes novas por cima das antigas
@@ -28,7 +28,10 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            // O R8 otimiza o Compose (ecras bastante mais rapidos) e tira o codigo que nao se usa
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.getByName("fixa")
         }
         debug {

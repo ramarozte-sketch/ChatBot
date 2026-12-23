@@ -343,14 +343,14 @@ class ChatViewModel(private val app: Application) {
     suspend fun testCloud(s: Settings): Result<List<String>> =
         runCatching { api.listModels(Endpoint.cloud(s)) }
 
-    fun saveSettings(s: Settings) {
+    fun saveSettings(s: Settings, refresh: Boolean = true) {
         if (s.syncOpenWebUI && !_ui.value.settings.syncOpenWebUI) viewModelScope.launch { delay(500); syncNow() }
         if (s.serviceAlerts != _ui.value.settings.serviceAlerts) runCatching { pt.rui.chatlocal.ServiceAlertWorker.schedule(app, s.serviceAlerts) }
         store.saveSettings(s)
         speaker.rate = s.speechRate
-        activeBase = ""
         _ui.update { it.copy(settings = s, selectedModel = it.selectedModel.ifBlank { s.defaultModel }) }
-        refreshModels()
+        // So se procura outra vez o portatil quando mudou a ligacao: mudar o tema nao precisa disso
+        if (refresh) { activeBase = ""; refreshModels() }
     }
 
     /** Altera uma definicao rapida (estilo, pesquisa web, raciocinio) e guarda logo. */
