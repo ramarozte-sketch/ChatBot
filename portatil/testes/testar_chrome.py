@@ -67,7 +67,7 @@ def app(html):
     z.close(); g,h=S._gh,S.httpx.get; S._gh=lambda *a,**k:Z(b.getvalue()); S.httpx.get=lambda *a,**k:Z(b'var motor=1')
     try: return S._experimentar_projeto({'full_name':'r/x','size':9},'a')
     finally: S._gh,S.httpx.get=g,h
-x=app(J); ok('app boa','sem erros' in x and '2 botoes' in x,x); x=app(J.replace('let x','const x')); ok('erro ao disparar','FOGO' in x and 'constant variable' in x and 'j.html, linha 4' in x,x)
+x=app(J); ok('app boa','sem erros' in x and '3 toques' in x,x); x=app(J.replace('let x','const x')); ok('erro ao disparar','FOGO' in x and 'constant variable' in x and 'j.html, linha 4' in x,x)
 ok('pasta do teste volta a fechar',N.permitido('file:///C:/x/j.html' if os.name=='nt' else 'file:///tmp/j.html')!='')
 # comandos no portatil: programas deixados em segundo plano, perguntas e tempo esgotado
 win=os.name=='nt'

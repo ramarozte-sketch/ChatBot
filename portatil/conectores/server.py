@@ -644,7 +644,7 @@ def _experimentar_projeto(repo: dict, sha: str) -> str:
     if erros:
         return (" ATENCAO: a app ainda NAO funciona, nao digas que esta pronta. Experimentei-a no Chrome do portatil e deu erro " + "; ".join(erros)
                 + ". Le essa zona com github_ler, corrige com github_editar e chama github_compilar outra vez.")
-    return f" Experimentei-a no Chrome do portatil: abriu e toquei em {n} botoes sem erros." if n else " Abri-a no Chrome do portatil sem erros."
+    return f" Experimentei-a no Chrome do portatil: abriu e respondeu a {n} toques sem erros (so vi erros de codigo, nao se o jogo esta bem feito)." if n else " Abri-a no Chrome do portatil sem erros."
 
 
 def _historico(tipo: str, alvo: dict, antes: bytes | None, depois: bytes, conversa: str | None = None) -> None:
