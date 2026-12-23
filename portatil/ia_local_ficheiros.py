@@ -40,7 +40,7 @@ CRIAR = re.compile(
 CAMINHO = re.compile(r"((?<![A-Za-z0-9])[A-Za-z]:[\\/](?!/)|~[\\/]|%USERPROFILE%|\\\\[A-Za-z0-9_.-]+\\)")
 # Pedido de alteracao com conteudo ("acrescenta", "acrescentes", "melhorado"...)
 ALTERA = re.compile(
-    r"\b(alter[aeo]\w*|mud(a|ar|es|em|asses?)|adicion\w*|acrescent\w*|melhor(a|ar|ado|ada|es|em|as|amento)\b|junt(a|ar|es)|p[oõ]e|coloc\w*|implement\w*|"
+    r"\b(alter[aeo]\w*|mud(a|ar|es|em|asses?)|adicion\w*|acrescent\w*|melhor(a|ar|ado|ada|es|em|as|amento)\b|junt(a|ar|es)|p[oõ]e\b|coloc\w*|implement\w*|"
     r"remov\w*|tir(a|ar|es)|apag(a|ar|ues)|ajust\w*|troc(a|ar|ues)|substitu\w*|aument\w*|diminu\w*|reduz\w*|quero (que|mais|os?|as?|um|uma)\b)",
     re.IGNORECASE,
 )
