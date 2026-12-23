@@ -1,0 +1,218 @@
+package pt.rui.chatlocal
+
+import android.app.Application
+import android.os.Looper
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.json.JSONArray
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
+import org.robolectric.annotation.Config
+import pt.rui.chatlocal.data.Conversation
+import pt.rui.chatlocal.data.Message
+import pt.rui.chatlocal.data.Settings
+import pt.rui.chatlocal.data.Store
+import pt.rui.chatlocal.ui.ChatViewModel
+
+/** A sincronizacao das conversas, com a app verdadeira contra um chat do portatil simulado (que junta o historico como o Open WebUI 0.14). */
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34], application = Application::class)
+class SyncTest {
+    private val app: Application get() = RuntimeEnvironment.getApplication()
+    private val server = MockWebServer()
+    private val chats = LinkedHashMap<String, JSONObject>()
+    private val log = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private var clock = 1000L
+    private var next = 1
+
+    private fun res(o: Any, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(o.toString())
+
+    @Before
+    fun start() {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = synchronized(chats) {
+                val p = request.path.orEmpty()
+                log += "${request.method} $p"
+                val id = p.removePrefix("/api/v1/chats/").substringBefore('/').substringBefore('?')
+                when {
+                    p == "/api/models" -> res(JSONObject("""{"data":[{"id":"qwen4-q4"}]}"""))
+                    p == "/api/chat/completions" -> {
+                        if (JSONObject(request.body.readUtf8()).optBoolean("stream"))
+                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"resposta\"}}]}\n\ndata: [DONE]\n\n")
+                        else res(JSONObject("""{"choices":[{"message":{"content":"{}"}}]}"""))
+                    }
+                    p.startsWith("/api/v1/chats/?") -> res(JSONArray().apply {
+                        chats.values.filter { !it.optBoolean("archived") }.forEach { put(JSONObject().put("id", it.getString("id")).put("title", it.getString("title")).put("updated_at", it.getLong("updated_at"))) }
+                    })
+                    p == "/api/v1/chats/new" -> {
+                        val nid = "00000000-0000-0000-0000-%012d".format(next++)
+                        val c = JSONObject(request.body.readUtf8()).getJSONObject("chat")
+                        chats[nid] = JSONObject().put("id", nid).put("title", c.getString("title")).put("chat", c).put("updated_at", clock++).put("archived", false)
+                        res(chats[nid]!!)
+                    }
+                    p.endsWith("/archive") -> { chats[id]!!.put("archived", !chats[id]!!.getBoolean("archived")); res(chats[id]!!) }
+                    p.startsWith("/api/v1/chats/") && chats[id] == null -> res(JSONObject().put("detail", "We could not find what you're looking for :/"), 401)
+                    p.startsWith("/api/v1/chats/") && request.method == "GET" -> res(chats[id]!!)
+                    p.startsWith("/api/v1/chats/") -> {
+                        val c = JSONObject(request.body.readUtf8()).getJSONObject("chat")
+                        val old = chats[id]!!.getJSONObject("chat")
+                        c.optJSONObject("history")?.let { h ->
+                            val m = old.getJSONObject("history").getJSONObject("messages")
+                            h.getJSONObject("messages").let { n -> n.keys().forEach { k -> m.put(k, n.get(k)) } }
+                            old.getJSONObject("history").put("currentId", h.get("currentId"))
+                        }
+                        c.optString("title").takeIf { it.isNotBlank() }?.let { old.put("title", it); chats[id]!!.put("title", it) }
+                        chats[id]!!.put("updated_at", clock++)
+                        res(chats[id]!!)
+                    }
+                    else -> res(JSONObject(), 404)
+                }
+            }
+        }
+        server.start()
+        Store(app).saveSettings(Settings(baseUrl = server.url("/").toString().trimEnd('/'), apiKey = "x", defaultModel = "qwen4-q4", autoTitles = false, followups = false, notifications = false))
+    }
+
+    @After
+    fun stop() = server.shutdown()
+
+    private fun until(what: String, test: () -> Boolean) {
+        val end = System.currentTimeMillis() + 20_000
+        while (System.currentTimeMillis() < end) {
+            shadowOf(Looper.getMainLooper()).idle()
+            if (synchronized(chats) { test() }) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("nao aconteceu: $what\n" + log.takeLast(30).joinToString("\n"))
+    }
+
+    private fun quiet(vm: ChatViewModel) { vm.syncNow(); val end = System.currentTimeMillis() + 1500; while (System.currentTimeMillis() < end) { shadowOf(Looper.getMainLooper()).idle(); Thread.sleep(20) } }
+
+    private fun path(c: JSONObject): List<String> {
+        val h = c.getJSONObject("chat").getJSONObject("history")
+        val m = h.getJSONObject("messages")
+        val out = ArrayDeque<String>()
+        var id: String? = h.optString("currentId")
+        while (id != null && m.has(id)) { val o = m.getJSONObject(id); out.addFirst(o.getString("content")); id = if (o.isNull("parentId")) null else o.getString("parentId") }
+        return out.toList()
+    }
+
+    private fun onPc(chat: JSONObject, vararg texts: String) = synchronized(chats) {
+        val h = chat.getJSONObject("chat").getJSONObject("history")
+        texts.forEachIndexed { i, t ->
+            val id = "pc-$t"
+            h.getJSONObject("messages").put(id, JSONObject().put("id", id).put("role", if (i % 2 == 0) "user" else "assistant").put("content", t)
+                .put("parentId", if (h.isNull("currentId")) JSONObject.NULL else h.getString("currentId")).put("done", true).put("timestamp", 5))
+            h.put("currentId", id)
+        }
+        chat.put("updated_at", clock++)
+    }
+
+    private fun ChatViewModel.say(t: String) { selectModel("qwen4-q4"); assertTrue(send(t)); until("resposta a $t") { !ui.value.streaming } }
+    private fun texts(vm: ChatViewModel) = vm.ui.value.current!!.messages.map { it.content }
+
+    @Test
+    fun conversaIgualNosDoisLados() {
+        val vm = ChatViewModel(app)
+        until("modelos") { vm.ui.value.models.isNotEmpty() }
+        vm.say("ola")
+        until("criada no portatil") { chats.size == 1 && vm.ui.value.current?.remoteId != null }
+        val chat = chats.values.first()
+        assertEquals(listOf("ola", "resposta"), path(chat))
+        // Continua no PC e aparece no telemovel
+        onPc(chat, "p1", "p2")
+        until("telemovel recebe") { vm.syncNow(); texts(vm).size == 4 }
+        assertEquals(listOf("ola", "resposta", "p1", "p2"), texts(vm))
+        // Escreve nos dois sem sincronizar pelo meio: ficam as duas partes, iguais nos dois lados
+        onPc(chat, "p3", "p4")
+        vm.say("t1")
+        until("juntou") { texts(vm).size == 8 && path(chat).size == 8 }
+        assertEquals(listOf("ola", "resposta", "p1", "p2", "p3", "p4", "t1", "resposta"), texts(vm))
+        assertEquals(texts(vm), path(chat))
+        // Estavel: sem novidades nao escreve mais nada
+        quiet(vm); val n = log.count { it.startsWith("POST") }; quiet(vm); assertEquals(n, log.count { it.startsWith("POST") })
+        assertEquals(1, chats.size)
+        // Guardado mesmo no telemovel
+        assertEquals(8, Store(app).loadConversations().single().messages.size)
+        // Corrigir uma mensagem: enquanto escreves, a sincronizacao nao mexe em nada
+        val last = vm.ui.value.current!!.messages[6]
+        assertEquals("t1", vm.editMessage(last.id))
+        quiet(vm)
+        assertEquals(6, texts(vm).size)
+        vm.say("t1 corrigido")
+        until("correcao no portatil") { path(chat).getOrNull(6) == "t1 corrigido" }
+        assertEquals(8, path(chat).size)
+        assertTrue(chat.getJSONObject("chat").getJSONObject("history").getJSONObject("messages").has(last.id))
+        // Eliminar no telemovel arquiva no portatil, e nao volta
+        vm.deleteChat(vm.ui.value.current!!.id)
+        until("arquivada") { chat.getBoolean("archived") }
+        quiet(vm)
+        assertTrue(vm.ui.value.conversations.isEmpty())
+        assertTrue(chat.getBoolean("archived"))
+    }
+
+    @Test
+    fun conversaDoPortatil() {
+        val c = JSONObject().put("id", "11111111-1111-1111-1111-111111111111").put("title", "Do PC").put("updated_at", clock++).put("archived", false)
+            .put("chat", JSONObject().put("title", "Do PC").put("models", JSONArray().put("qwen4-q4")).put("history", JSONObject().put("messages", JSONObject()).put("currentId", JSONObject.NULL)))
+        onPc(c, "a", "<details type=\"reasoning\"><summary>x</summary>penso</details>b\n\n\uD83D\uDCC1 [Abrir os ficheiros desta conversa](http://localhost/f)")
+        chats[c.getString("id")] = c
+        chats["vazia"] = JSONObject(c.toString()).put("id", "vazia").apply { getJSONObject("chat").getJSONObject("history").put("messages", JSONObject()).put("currentId", JSONObject.NULL) }
+        chats["teste"] = JSONObject(c.toString()).put("id", "teste").put("title", "[Teste] x")
+        val vm = ChatViewModel(app)
+        until("importada") { vm.syncNow(); vm.ui.value.conversations.any { it.title == "Do PC" && it.messages.size == 2 } }
+        quiet(vm)
+        val local = vm.ui.value.conversations.single()
+        assertEquals(listOf("a", "b"), local.messages.map { it.content })
+        assertTrue(local.fromLaptop)
+        // Resposta ainda a ser escrita no PC: espera pelo fim
+        onPc(c, "c")
+        synchronized(chats) { c.getJSONObject("chat").getJSONObject("history").getJSONObject("messages").getJSONObject("pc-c").put("role", "assistant").put("done", false).put("timestamp", System.currentTimeMillis() / 1000) }
+        quiet(vm)
+        assertEquals(2, vm.ui.value.conversations.single().messages.size)
+        // Apagada no PC (com outras la): fica no telemovel, sem voltar a ser enviada
+        vm.openChat(local.id); vm.newChat(); until("modelos") { vm.ui.value.models.isNotEmpty() }
+        vm.say("outra")
+        until("segunda no portatil") { chats.values.any { it.getString("title") == "outra" } && vm.ui.value.current?.remoteId != null }
+        synchronized(chats) { chats.remove(local.remoteId) }
+        vm.renameChat(local.id, "Novo nome")
+        until("desligada") { vm.ui.value.conversations.any { it.detached } }
+        quiet(vm)
+        val kept = vm.ui.value.conversations.first { it.id == local.id }
+        assertNull(kept.remoteId); assertEquals(2, kept.messages.size)
+        assertTrue(chats.values.none { it.getString("title") == "Novo nome" })
+    }
+
+    @Test
+    fun conversasAntigasEMemoria() {
+        val s = Store(app)
+        val old = Conversation(title = "Antiga", messages = listOf(Message(role = "user", content = "x"), Message(role = "assistant", content = "y")))
+        s.saveConversation(old)
+        java.io.File(app.filesDir, "memory.json").writeText("[\"Vivo em Silves\"]")
+        val vm = ChatViewModel(app)
+        assertEquals(listOf("Vivo em Silves"), vm.ui.value.memory)
+        until("enviada") { vm.syncNow(); chats.size == 1 }
+        until("marcada") { vm.ui.value.conversations.single().remoteId != null }
+        assertEquals(listOf("x", "y"), path(chats.values.first()))
+        vm.addMemory("Tenho um Tesla"); vm.removeMemory(0)
+        assertEquals(listOf("Tenho um Tesla"), vm.ui.value.memory)
+        assertEquals(1, s.loadMemory().count { it.deleted })
+        // Chat do portatil reinstalado (nao ha la nenhuma das nossas): volta a enviar
+        synchronized(chats) { chats.clear() }
+        vm.renameChat(old.id, "Antiga 2")
+        until("reenviada") { vm.syncNow(); chats.values.any { it.getString("title") == "Antiga 2" } }
+        assertNotNull(vm.ui.value.conversations.single())
+    }
+}

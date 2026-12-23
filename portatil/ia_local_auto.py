@@ -6,6 +6,7 @@ version: 2.0
 """
 import json
 import re
+import threading
 from pathlib import Path
 
 import httpx
@@ -23,23 +24,47 @@ CODE_HINT = re.compile(
 )
 
 
+_fio = threading.local()   # em cada resposta: a ligacao ao motor, para a poder cortar
+
+
+def _cortar(ctrl: dict) -> None:
+    """Fecha a ligacao ao motor a partir de outra thread. Sem isto, parar durante a leitura do pedido nao parava nada:
+    o motor lia tudo (minutos, em conversas grandes) antes de dar pela falta de quem pediu."""
+    import socket
+    try:
+        for c in list(ctrl["cliente"]._transport._pool.connections):
+            s = c._connection._network_stream.get_extra_info("socket")
+            if s is not None:
+                s.shutdown(socket.SHUT_RDWR)
+    except Exception:
+        pass
+
+
+def _registada(cliente):
+    ctrl = getattr(_fio, "ctrl", None)
+    if ctrl is not None:
+        ctrl["cliente"] = cliente
+    return cliente
+
+
 def _em_fundo(fn, *args):
     """Corre um pipe sincrono (pedidos HTTP bloqueantes, minutos a gerar) numa thread e entrega o que ele produz ao Open
     WebUI como gerador assincrono. Antes corria dentro do ciclo principal do Open WebUI e congelava-o todo enquanto o
     modelo carregava ou gerava (o chat, a app e o /health deixavam de responder)."""
     import asyncio
-    import threading
 
     async def gerar():
         loop = asyncio.get_running_loop()
         fila: asyncio.Queue = asyncio.Queue()
         fim = object()
         parou = threading.Event()
+        ctrl: dict = {}
 
         def por(x):
             loop.call_soon_threadsafe(fila.put_nowait, x)
 
         def trabalho():
+            _fio.ctrl = ctrl
             try:
                 res = fn(*args)
                 if res is None:
@@ -67,6 +92,7 @@ def _em_fundo(fn, *args):
                 yield x
         finally:
             parou.set()
+            _cortar(ctrl)
 
     return gerar()
 
@@ -237,7 +263,7 @@ class Pipe:
             escreveu = False
             pensando = False
             try:
-                with httpx.stream("POST", url, json=pedido, timeout=httpx.Timeout(600, connect=10)) as r:
+                with httpx.Client(timeout=httpx.Timeout(600, connect=10)) as cliente, _registada(cliente).stream("POST", url, json=pedido) as r:
                     if r.status_code != 200:
                         yield f"O Ollama respondeu {r.status_code}: {r.read().decode('utf-8', 'ignore')[:300]}"
                         return
