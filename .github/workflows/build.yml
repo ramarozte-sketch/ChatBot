@@ -33,7 +33,7 @@ jobs:
 
       # A sincronizacao das conversas tem de passar antes de sair um APK: um erro ali perdia conversas
       - name: Testes
-        run: gradle testReleaseUnitTest --no-daemon
+        run: gradle testReleaseUnitTest --no-daemon || (sleep 45; gradle testReleaseUnitTest --no-daemon)   # o repositorio Maven as vezes responde 429
 
       - uses: actions/upload-artifact@v4
         if: always()
