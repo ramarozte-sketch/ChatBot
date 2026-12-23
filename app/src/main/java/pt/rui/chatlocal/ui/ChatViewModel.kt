@@ -1977,7 +1977,8 @@ class ChatViewModel(private val app: Application) {
         val prompt = buildString {
             append("Conversa:\nUtilizador: ").append(q).append("\nAssistente: ").append(a).append("\n\n")
             if (needTitle) append("Cria um título curto para esta conversa (no máximo 6 palavras, em português). ")
-            if (needFollow) append("Sugere 3 perguntas curtas (no máximo 10 palavras cada) que o utilizador poderia fazer a seguir, em português, escritas como se fosse ele a perguntar. ")
+            if (needFollow) append("Sugere 3 melhorias concretas ao que o assistente acabou de fazer ou responder, da mais útil para a menos útil (no máximo 14 palavras cada), em português de Portugal, ")
+                .append("escritas como se fosse o utilizador a pedir e a começar por um verbo (\"Adiciona…\", \"Melhora…\", \"Corrige…\", \"Muda…\"). Não repitas o que já está feito. ")
             append("Responde só com JSON neste formato: {\"title\": \"...\", \"followups\": [\"...\", \"...\", \"...\"]}")
         }
         viewModelScope.launch {
@@ -1986,7 +1987,7 @@ class ChatViewModel(private val app: Application) {
             // Titulos e sugestoes com o modelo rapido (nao obriga a carregar o grande)
             val useModel = if (isCloud) model.removePrefix(CLOUD_PREFIX) else helperModelName() ?: model
             val txt = try {
-                api.complete(ep, useModel, "Respondes apenas com JSON válido, sem mais texto.", prompt, 250)
+                api.complete(ep, useModel, "Respondes apenas com JSON válido, sem mais texto.", prompt, 350)
             } catch (e: Exception) {
                 return@launch
             }

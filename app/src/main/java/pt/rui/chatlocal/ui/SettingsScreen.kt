@@ -460,7 +460,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             // ---------------- Extras ----------------
             Section("Conversa")
             SwitchRow("Títulos automáticos", "O modelo dá um título curto a cada conversa nova.", s.autoTitles) { s = s.copy(autoTitles = it) }
-            SwitchRow("Perguntas sugeridas", "No fim de cada resposta aparecem 3 perguntas para continuar.", s.followups) { s = s.copy(followups = it) }
+            SwitchRow("Sugestões de melhoria", "No fim de cada resposta aparecem 3 melhorias; toca numa para a pedir.", s.followups) { s = s.copy(followups = it) }
             SwitchRow("Notificação quando acabar", "Avisa quando uma resposta ou imagem fica pronta com a app em segundo plano.", s.notifications) { s = s.copy(notifications = it) }
             SwitchRow(
                 "Sincronizar com o portátil",

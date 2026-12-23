@@ -1725,7 +1725,7 @@ set AIOHTTP_CLIENT_TIMEOUT=3600
 rem Tarefas automaticas desligadas (cada uma gastava 1-2 s no modelo grande); o titulo mantem-se
 set ENABLE_TAGS_GENERATION=False
 set ENABLE_AUTOCOMPLETE_GENERATION=False
-set ENABLE_FOLLOW_UP_GENERATION=False
+set ENABLE_FOLLOW_UP_GENERATION=True
 set ENABLE_SEARCH_QUERY_GENERATION=False
 set ENABLE_RETRIEVAL_QUERY_GENERATION=False
 set AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=15
@@ -2549,7 +2549,7 @@ if (-not $owOk) {
       Ok "Memoria pessoal do chat ligada (diz 'lembra-te que...' numa conversa para guardar algo)"
     } catch { Aviso "Nao consegui ligar a memoria pessoal do chat: $($_.Exception.Message)" }
 
-    # Tarefas automaticas: etiquetas, autocompletar, pesquisas e perguntas de acompanhamento desligadas. O motor so atende um pedido
+    # Tarefas automaticas: etiquetas, autocompletar e pesquisas desligadas; as sugestoes de melhoria no fim de cada resposta ficam ligadas (pedido do Rui). O motor so atende um pedido
     # de cada vez: cada uma destas tarefas atrasava a mensagem seguinte e tirava a conversa da memoria do motor.
     $modTarefas = if ($script:LlamaCfg) { 'qwen4-q4' } else { $null }
     $feitoSM = $false
@@ -2558,7 +2558,20 @@ if (-not $owOk) {
       foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
         if ($sm.PSObject.Properties.Name -contains $k) { $sm.$k = $false }
       }
-      if ($sm.PSObject.Properties.Name -contains 'ENABLE_FOLLOW_UP_GENERATION') { $sm.ENABLE_FOLLOW_UP_GENERATION = $false }
+      if ($sm.PSObject.Properties.Name -contains 'ENABLE_FOLLOW_UP_GENERATION') { $sm.ENABLE_FOLLOW_UP_GENERATION = $true }
+      if ($sm.PSObject.Properties.Name -contains 'FOLLOW_UP_GENERATION_PROMPT_TEMPLATE') {
+        $sm.FOLLOW_UP_GENERATION_PROMPT_TEMPLATE = @'
+Sugere 3 melhorias concretas ao que o assistente acabou de fazer ou responder nesta conversa, da mais util para a menos util.
+- Escreve em portugues de Portugal, como se fosse o utilizador a pedir, a comecar por um verbo: "Adiciona...", "Melhora...", "Corrige...", "Muda...".
+- Se foi criado um jogo, uma pagina, um documento ou codigo, sugere funcionalidades, correcoes ou melhorias visuais que ainda nao existem. Se foi so uma pergunta, sugere como aprofundar a resposta.
+- Cada sugestao tem no maximo 14 palavras. Nao repitas o que ja esta feito nem inventes factos sobre o utilizador.
+Responde so com JSON, sem mais texto: { "follow_ups": ["sugestao 1", "sugestao 2", "sugestao 3"] }
+
+<chat_history>
+{{MESSAGES:END:4|middletruncate:1500}}
+</chat_history>
+'@
+      }
       if ($modTarefas) {
         foreach ($k in 'SYSTEM_MODEL', 'SYSTEM_MODEL_EXTERNAL', 'FOLLOW_UP_GENERATION_MODEL') { if ($sm.PSObject.Properties.Name -contains $k) { $sm.$k = $modTarefas } }
         $pr = @{ reasoning_effort = 'none'; custom_params = @{ chat_template_kwargs = @{ enable_thinking = $false } } }
@@ -2567,13 +2580,14 @@ if (-not $owOk) {
       $corpoS = $sm | ConvertTo-Json -Depth 8
       Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/system_model/config/update' -Method Post -Headers $h -ContentType 'application/json; charset=utf-8' -Body ([Text.Encoding]::UTF8.GetBytes($corpoS)) | Out-Null
       $feitoSM = $true
-      Ok "Sugestoes de perguntas, etiquetas e autocompletar desligados (ocupavam o Qwen4 depois de cada resposta); o titulo mantem-se"
+      Ok "Sugestoes de melhoria no fim das respostas ligadas; etiquetas e autocompletar desligados"
     } catch { }
     if (-not $feitoSM) { try {
       $tc = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/tasks/config' -Headers $h
-      foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_FOLLOW_UP_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
+      foreach ($k in 'ENABLE_TAGS_GENERATION', 'ENABLE_AUTOCOMPLETE_GENERATION', 'ENABLE_SEARCH_QUERY_GENERATION', 'ENABLE_RETRIEVAL_QUERY_GENERATION') {
         if ($tc.PSObject.Properties.Name -contains $k) { $tc.$k = $false }
       }
+      if ($tc.PSObject.Properties.Name -contains 'ENABLE_FOLLOW_UP_GENERATION') { $tc.ENABLE_FOLLOW_UP_GENERATION = $true }
       $corpoT = $tc | ConvertTo-Json -Depth 6
       $feitoT = $false
       foreach ($urlT in 'http://127.0.0.1:8080/api/v1/tasks/config/update', 'http://127.0.0.1:8080/api/v1/tasks/config') {
@@ -2583,7 +2597,7 @@ if (-not $owOk) {
         }
       }
       if (-not $feitoT) { throw 'sem endpoint' }
-      Ok "Tarefas automaticas do chat desligadas (etiquetas, sugestoes, autocompletar); o titulo mantem-se"
+      Ok "Tarefas automaticas do chat desligadas (etiquetas, autocompletar); sugestoes de melhoria ligadas"
     } catch { Aviso "Nao consegui configurar as tarefas automaticas pela API (ficam como estao no Open WebUI)." } }
 
     # Anexos (PDF, Word, fotos): o Open WebUI processa-os com um modelo de embeddings. O predefinido descarrega-se da internet e
