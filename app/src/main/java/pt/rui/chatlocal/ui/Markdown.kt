@@ -95,7 +95,7 @@ sealed class MdBlock {
     data class Text(val text: String) : MdBlock()
     data class Table(val text: String) : MdBlock()
     /** Imagem ou video (webp animado) embutido como ![alt](data:image/...;base64,...), vindo das funcoes do Open WebUI. */
-    data class Media(val alt: String, val mime: String, val b64: String, val complete: Boolean) : MdBlock()
+    data class Media(val alt: String, val mime: String, val b64: String, val complete: Boolean, val file: java.io.File? = null) : MdBlock()
 }
 
 private val MEDIA_RE = Regex("^!\\[([^\\]]*)]\\(data:(image/[a-zA-Z0-9.+-]+);base64,([A-Za-z0-9+/=\\r\\n]*)(\\)?)$")
@@ -141,6 +141,16 @@ private fun parseNow(md: String): List<MdBlock> {
             continue
         }
         if (inCode) { code.append(line).append('\n'); continue }
+        if (t.startsWith("![") && t.contains("](midia:")) {
+            val m = pt.rui.chatlocal.data.Media.LINE.find(t.trimEnd())
+            if (m != null) {
+                flushText(); flushTable()
+                val f = pt.rui.chatlocal.data.Media.file(m.groupValues[2])
+                if (f == null) buf.append("*(imagem que já não está no telemóvel)*\n")
+                else out.add(MdBlock.Media(m.groupValues[1], pt.rui.chatlocal.data.Media.mime(f.name), "", true, f))
+                continue
+            }
+        }
         if (t.startsWith("![") && t.contains("](data:image/")) {
             val m = MEDIA_RE.find(t.trimEnd())
             if (m != null) {
@@ -189,7 +199,7 @@ private fun splitNow(content: String): Pair<String, String> {
 /** Texto limpo para ler em voz alta (sem codigo nem simbolos de Markdown). */
 fun speakable(md: String): String {
     var t = splitThinking(md).second
-    t = t.replace(Regex("!\\[[^\\]]*]\\(data:[^)]*\\)"), "")
+    t = t.replace(Regex("!\\[[^\\]]*]\\((data|midia):[^)]*\\)"), "")
     t = t.replace(Regex("```[\\s\\S]*?(```|$)"), " (segue código no ecrã.) ")
     t = t.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "\$1")
     t = t.replace(Regex("https?://\\S+"), "")
@@ -343,7 +353,7 @@ fun MarkdownView(md: String, style: TextStyle, modifier: Modifier = Modifier) {
                     if (b.code.lines().size >= FILE_CARD_MIN_LINES || !b.complete) FileCard(b.lang, b.code, b.complete)
                     else CodeBlock(b.lang, b.code)
                 is MdBlock.Table -> TableBlock(b.text)
-                is MdBlock.Media -> MediaBlock(b.alt, b.mime, b.b64, b.complete)
+                is MdBlock.Media -> MediaBlock(b.alt, b.mime, b.b64, b.complete, b.file)
                 is MdBlock.Text -> TextBlock(b.text, style)
             }
         }
@@ -351,7 +361,7 @@ fun MarkdownView(md: String, style: TextStyle, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean) {
+private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean, file: java.io.File? = null) {
     if (!complete) {
         Text(
             if (mime.contains("webp")) "A receber o vídeo…" else "A receber a imagem…",
@@ -361,8 +371,8 @@ private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean
     }
     val shape = RoundedCornerShape(12.dp)
     if (mime.contains("webp") && Build.VERSION.SDK_INT >= 28) {
-        val video by produceState<android.graphics.drawable.Drawable?>(null, b64) {
-            value = withContext(Dispatchers.Default) { runCatching { ImageDecoder.decodeDrawable(ImageDecoder.createSource(ByteBuffer.wrap(Base64.decode(b64, Base64.DEFAULT)))) }.getOrNull() }
+        val video by produceState<android.graphics.drawable.Drawable?>(null, b64, file) {
+            value = withContext(Dispatchers.Default) { runCatching { ImageDecoder.decodeDrawable(if (file != null) ImageDecoder.createSource(file) else ImageDecoder.createSource(ByteBuffer.wrap(Base64.decode(b64, Base64.DEFAULT)))) }.getOrNull() }
         }
         val d = video ?: return
         AndroidView(
@@ -377,12 +387,13 @@ private fun MediaBlock(alt: String, mime: String, b64: String, complete: Boolean
             modifier = Modifier.fillMaxWidth().clip(shape),
         )
     } else {
-        val picture = remember(b64) { ChatPicture(alt.ifBlank { "Imagem" }, mime, b64 = b64) }
+        val picture = remember(b64, file) { ChatPicture(alt.ifBlank { "Imagem" }, mime, b64 = b64.ifEmpty { null }, file = file) }
         val bmp = pictureBitmap(picture, 1280)
         var aberta by remember { mutableStateOf(false) }
         // O tamanho esta no inicio do ficheiro: reserva-se logo o espaco, para a conversa abrir mesmo no fim
-        val ratio = remember(b64) {
+        val ratio = remember(b64, file) {
             runCatching {
+                if (file != null) return@runCatching BitmapFactory.Options().apply { inJustDecodeBounds = true; BitmapFactory.decodeFile(file.path, this) }.let { if (it.outWidth > 0 && it.outHeight > 0) it.outWidth.toFloat() / it.outHeight else null }
                 val head = Base64.decode(b64.take(64_000).filterNot { it == '\n' || it == '\r' }.let { it.take(it.length / 4 * 4) }, Base64.DEFAULT)
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(head, 0, head.size, o)

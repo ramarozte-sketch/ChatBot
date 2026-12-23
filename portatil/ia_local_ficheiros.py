@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 6.9
+version: 7.0
 """
 import asyncio
 import difflib
@@ -37,7 +37,7 @@ CRIAR = re.compile(
     r"\b(cria|criar|faz|fazer|gera|gerar|escreve|escrever|d[aá]-?me|desenvolve|programa|quero|preciso|gostava|monta|prepara)\b(?!\s+(?:saber|perceber|entender|ver)\b).{0,60}\b(jogo|p[aá]gina|html|script|aplica[cç][aã]o|programa|calculadora|quiz|ficheiro|site|app|formul[aá]rio|painel|excel|xlsx|folha de c[aá]lculo|planilha|word|docx|csv|relat[oó]rio|documento|apresenta[cç][aã]o|power ?point|pptx|slides|diapositivos|pdf|svg|json|or[cç]amento|tabela|lista)\b",
     re.IGNORECASE | re.DOTALL,
 )
-CAMINHO = re.compile(r"([A-Za-z]:[\\/]|~[\\/]|%USERPROFILE%|\\\\[A-Za-z0-9_.-]+\\)")
+CAMINHO = re.compile(r"((?<![A-Za-z0-9])[A-Za-z]:[\\/](?!/)|~[\\/]|%USERPROFILE%|\\\\[A-Za-z0-9_.-]+\\)")
 # Pedido de alteracao com conteudo ("acrescenta", "acrescentes", "melhorado"...)
 ALTERA = re.compile(
     r"\b(alter[aeo]\w*|mud(a|ar|es|em|asses?)|adicion\w*|acrescent\w*|melhor(a|ar|ado|ada|es|em|as|amento)\b|junt(a|ar|es)|p[oõ]e|coloc\w*|implement\w*|"
@@ -331,7 +331,8 @@ def _ctx_llama() -> int:
 
 
 def _sem_web(t: str) -> str:
-    """O pedido do utilizador sem os resultados da pesquisa web juntados pelo filtro."""
+    """O pedido do utilizador sem os resultados da pesquisa web juntados pelo filtro ou pela app do telemovel."""
+    t = re.split(r"\n\n---\n(?=Resultados da pesquisa na web \(|\[\d+\] Conte[uú]do da p[aá]gina |\[N[aã]o foi poss[ií]vel abrir |\[A pesquisa na web )", t, maxsplit=1)[0]
     return re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto |Conteudo lido do portatil|Partes antigas desta conversa|Instrucoes para esta resposta)", t, maxsplit=1)[0]
 
 
@@ -1406,7 +1407,7 @@ SEGREDOS = re.compile(r"^\.env|\.(pem|key|pfx|p12|jks|keystore)$|credential|secr
 NOMES_COMUNS = {"pasta", "pastas", "projeto", "projetos", "ficheiro", "ficheiros", "codigo", "jogo", "jogos", "site", "pagina", "android", "local", "teste", "testes", "documentos",
                 "downloads", "desktop", "imagens", "videos", "musica", "music", "pictures", "documents", "chat", "novo", "nova", "este", "esta", "isto", "tudo", "para", "como", "onde",
                 "erros", "problemas", "favor", "completo", "texto", "dados", "backup", "users", "public", "open", "webui", "app", "apps", "web"}
-_RE_CAMINHO = re.compile(r"(?:file:///?)?((?:[A-Za-z]:[\\/]|~[\\/]|%USERPROFILE%[\\/]?|\\\\[A-Za-z0-9_.-]+\\)[^\n\"<>|*?“”»`]*)", re.IGNORECASE)
+_RE_CAMINHO = re.compile(r"(?:file:///?)?((?:(?<![A-Za-z0-9])[A-Za-z]:[\\/](?!/)|~[\\/]|%USERPROFILE%[\\/]?|\\\\[A-Za-z0-9_.-]+\\)[^\n\"<>|*?“”»`]*)", re.IGNORECASE)
 MARCA_PASTA = "[Conteudo lido do portatil: "
 
 
@@ -2336,7 +2337,7 @@ class Filter:
             if encolheu and __event_emitter__:
                 await __event_emitter__({"type": "status", "data": {"description": "Conversa longa: as mensagens antigas seguem encurtadas, com todos os pedidos e os trechos ligados a esta pergunta", "done": True}})
             await self._liberar_ollama()
-            if 0 < await asyncio.to_thread(_ram_livre_mb) < 1600:
+            if 0 < await asyncio.to_thread(_ram_livre_mb) < 3500:   # o motor para a meio abaixo de 1 GB, e a resposta ainda gasta
                 await _dar_ram()
         else:
             # Raciocinio leve: o Qwen4 do Ollama aceita "low" (metade do tempo de "high"); os outros ficam sem raciocinio

@@ -12,6 +12,7 @@ class Store(context: Context) {
     val imagesDir = File(context.filesDir, "imagens").apply { mkdirs() }
     /** Ficheiros criados nas conversas do telemovel: uma pasta por conversa. */
     val filesDir = File(context.filesDir, "ficheiros").apply { mkdirs() }
+    private val mediaDir = File(context.filesDir, "midia").apply { mkdirs() }.also { Media.dir = it }
     private val imagesFile = File(context.filesDir, "imagens.json")
     private val projectsFile = File(context.filesDir, "projects.json")
     private val memoryFile = File(context.filesDir, "memory.json")
@@ -166,10 +167,27 @@ class Store(context: Context) {
         enumValues<T>().firstOrNull { it.name == v } ?: def
 
     // ---------- Conversas ----------
-    fun loadConversations(): List<Conversation> =
-        (chatsDir.listFiles { f -> f.extension == "json" } ?: emptyArray())
-            .mapNotNull { f -> runCatching { convFromJson(JSONObject(f.readText())) }.getOrNull() }
-            .sortedWith(ORDER)
+    fun loadConversations(): List<Conversation> {
+        val files = chatsDir.listFiles { f -> f.extension == "json" } ?: emptyArray()
+        val list = files.mapNotNull { f ->
+            runCatching {
+                val c = convFromJson(JSONObject(f.readText()))
+                // Conversas de versoes antigas, com as imagens dentro do texto: passam para ficheiros (uma vez)
+                val m = c.messages.map { Media.store(it) }
+                if (m.indices.all { m[it] === c.messages[it] }) c else c.copy(messages = m).also { saveConversation(it) }
+            }.onFailure { e -> pt.rui.chatlocal.AppLog.e("abrir a conversa ${f.name}", e) }.getOrNull()
+        }
+        // Imagens de conversas apagadas. Se alguma conversa nao abriu, nao se apaga nada: podia ser dela
+        if (list.size == files.size) runCatching {
+            val used = list.flatMap { c -> c.messages.flatMap { Media.of(it) } }.toSet()
+            val old = System.currentTimeMillis() - 2 * 86_400_000L
+            mediaDir.listFiles()?.filter { it.name !in used && it.lastModified() < old }?.forEach { it.delete() }
+        }
+        return list.sortedWith(ORDER)
+    }
+
+    /** Ainda ha conversas com as imagens dentro do texto? (a primeira abertura demora mais) */
+    fun needsTidy(): Boolean = (chatsDir.listFiles() ?: emptyArray()).sumOf { it.length() } > 30_000_000L && mediaDir.list().isNullOrEmpty()
 
     companion object {
         /** Fixadas primeiro, depois as mais recentes. */

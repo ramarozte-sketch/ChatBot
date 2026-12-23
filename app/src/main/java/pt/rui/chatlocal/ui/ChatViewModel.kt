@@ -54,6 +54,7 @@ import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Conversation
 import pt.rui.chatlocal.data.GeneratedImage
 import pt.rui.chatlocal.data.ImageEngine
+import pt.rui.chatlocal.data.Media
 import pt.rui.chatlocal.data.Message
 import pt.rui.chatlocal.data.Project
 import pt.rui.chatlocal.data.ProjectFile
@@ -147,6 +148,7 @@ data class UiState(
     val streamingElsewhere: Boolean get() = streaming && !streamingHere
 }
 
+internal const val RAM_MSG = "o portátil está com pouca memória livre. Fecha programas pesados nele (jogos, browser com muitos separadores) e toca em ↻."
 internal const val GPU_MSG = "a placa gráfica do portátil está cheia com outro trabalho. Espera um minuto e toca em ↻ para tentar outra vez."
 
 /** O motor do portatil fechou-se por falta de memoria na placa grafica? */
@@ -227,7 +229,10 @@ class ChatViewModel(private val app: Application) {
             selectedModel = s.defaultModel,
         )
         loaded = viewModelScope.launch {
+            if (withContext(Dispatchers.IO) { store.needsTidy() }) toast("A arrumar as imagens das conversas (só desta vez). Pode demorar uns segundos…")
+            val t0 = android.os.SystemClock.elapsedRealtime()
             val saved = withContext(Store.disk) { store.loadConversations() }
+            AppLog.i("${saved.size} conversas lidas em ${android.os.SystemClock.elapsedRealtime() - t0} ms")
             // O que ja se fez entretanto nesta sessao vale mais do que o que estava no disco
             _ui.update { st -> val now = st.conversations.map { it.id }.toSet(); st.copy(conversations = (saved.filterNot { it.id in now } + st.conversations).sortedWith(Store.ORDER)) }
         }
@@ -773,7 +778,7 @@ class ChatViewModel(private val app: Application) {
         viewModelScope.launch {
             val ok = withContext(Dispatchers.IO) {
                 runCatching {
-                    app.contentResolver.openOutputStream(uri)?.use { it.write(text.toByteArray(Charsets.UTF_8)) }
+                    app.contentResolver.openOutputStream(uri)?.use { it.write(Media.expand(text).toByteArray(Charsets.UTF_8)) }
                 }.isSuccess
             }
             toast(if (ok) "Ficheiro guardado" else "Não foi possível guardar o ficheiro")
@@ -853,7 +858,7 @@ class ChatViewModel(private val app: Application) {
         val raw = if (o.isNull("content")) "" else o.optString("content")
         if (o.optString("role") == "user") return "" to raw
         val (think, text) = splitThinking(raw)
-        return think to text.replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "").trim()   // endereco que so abre no PC
+        return think to Media.store(text).replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "").trim()   // endereco que so abre no PC
     }
 
     /** Mensagem nova do portatil, com as imagens. */
@@ -903,7 +908,7 @@ class ChatViewModel(private val app: Application) {
         m.attachments.filter { it.isImage }.forEach { a -> runCatching { Base64.decode(a.base64.orEmpty(), Base64.NO_WRAP) }.getOrNull()?.let(::imageForRemote)?.let { files.put(it) } }
         m.images.forEach { n -> File(store.imagesDir, n).takeIf { it.isFile }?.let { imageForRemote(it.readBytes()) }?.let { files.put(it) } }
         val o = JSONObject().put("id", m.id).put("parentId", parent ?: JSONObject.NULL).put("childrenIds", JSONArray())
-            .put("role", m.role).put("content", remoteText(m)).put("timestamp", m.createdAt / 1000)
+            .put("role", m.role).put("content", Media.expand(remoteText(m))).put("timestamp", m.createdAt / 1000)
         if (files.length() > 0) o.put("files", files)
         if (m.role == "user") o.put("models", models)
         else o.put("model", d.model.removePrefix(CLOUD_PREFIX)).put("modelName", d.model).put("done", true)
@@ -2037,6 +2042,7 @@ class ChatViewModel(private val app: Application) {
                 var modelFallback = false
                 var modelRetry = false
                 var gpuTry = 0
+                var ramTry = false
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
@@ -2075,6 +2081,18 @@ class ChatViewModel(private val app: Application) {
                             listOf("(401)", "(403)", "(404)", "(405)").any { msg.contains(it) }
                         ) {
                             viaProxy = false
+                            continue
+                        }
+                        // O Qwen4 para a meio quando a RAM do portatil fica curta: largam-se os outros modelos e repete-se a resposta uma vez
+                        if (!isCloud && Regex("RAM (low|critical)").containsMatchIn(msg)) {
+                            if (ramTry) throw IOException(RAM_MSG)
+                            ramTry = true
+                            setStatus("Pouca memória no portátil: a libertar e a repetir…")
+                            laptopAction("gpu")
+                            delay(4000)
+                            synchronized(text) { text.clear(); think.clear(); firstAt = 0L }
+                            updateAssistant(assistant.id) { it.copy(content = "", thinking = "") }
+                            setStatus(null)
                             continue
                         }
                         // O Ollama fecha-se a arrancar quando a placa grafica esta cheia (depois de uma imagem, ou com o Qwen4 ligado):
@@ -2213,6 +2231,8 @@ class ChatViewModel(private val app: Application) {
                     .replace(FILE_MARK, "")
                     .replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "")   // endereco que so abre no PC
                     .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
+                    // As imagens vao para ficheiros: na memoria, 2 a 3 MB cada uma, acabavam por fechar a app
+                    .let { t -> if (Media.has(t)) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { Media.store(t) } else t }
                 val finalThink = synchronized(text) { think.toString() }
                 val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L
                 val tokens = if (usage > 0) usage else (finalText.length + finalThink.length) / 4
@@ -2307,6 +2327,8 @@ class ChatViewModel(private val app: Application) {
             "acabaste", "terminaste", "consegues", "conseguiste", "ola", "bom", "boa", "dia", "tarde", "noite", "isso", "isto", "mais", "faz", "outra", "vez", "podes", "a", "o", "tudo", "bem", "que", "tal",
             "corrige", "tenta", "avanca", "segue", "fixe", "perfeito", "otimo", "excelente", "onde", "ficheiro", "ficheiros", "mostra", "da", "me", "falta", "quanto", "tempo")
         if (n.split(' ').all { it in vazias }) return false
+        // Isto ve-se com os conectores: a pesquisa so trazia sites que baralhavam a resposta
+        if (Regex("\\b(conector\\w*|repositorio\\w*|repo|github|commit\\w*|branch|apk|compila\\w*)\\b").containsMatchIn(n)) return false
         // Pedidos para criar ou mudar um ficheiro, um jogo, uma pagina ou um projeto
         return !Regex("^(quero que |podes |consegues )?(me )?(cri[ae]\\w*|faz\\w*|gera\\w*|desenh\\w*|escrev\\w*|corrig\\w*|alter\\w*|mud\\w*|adicion\\w*|acrescent\\w*|melhor\\w*|compil\\w*|poe|tira|remove|troca|ajusta|traduz\\w*)\\b.*\\b(jogo|pagina|site|app|aplicacao|ficheiro|codigo|botao|botoes|cor|script|html|apk|projeto|repositorio|quiz|texto|erro|erros)\\b").containsMatchIn(n)
     }
@@ -2326,7 +2348,7 @@ class ChatViewModel(private val app: Application) {
         // Fotografias e imagens nao precisam da web (atrasava, e mostrava sites de cartoes de Natal), a nao ser que se peca mesmo
         val before = cur.messages.take(idx).lastOrNull { it.role == "assistant" }
         val aboutPicture = user.attachments.any { it.isImage } || imagemNova(cur.messages.take(idx + 1), cur.model).isNotEmpty() ||
-            (before != null && (before.images.isNotEmpty() || before.displayed().content.contains("](data:image/")) && pedidoEditarImagem(user.content))
+            (before != null && (before.images.isNotEmpty() || Media.has(before.displayed().content)) && pedidoEditarImagem(user.content))
         val asksWeb = Regex("(?i)\\b(pesquisa\\w*|na internet|na web|na net|online)\\b").containsMatchIn(user.content)
         val doSearch = st.settings.webSearch && worthSearching(user.content) && !cur.model.startsWith("ia_local_media.") && (!aboutPicture || asksWeb)
         if (links.isEmpty() && !doSearch) return
@@ -2486,7 +2508,7 @@ class ChatViewModel(private val app: Application) {
             val d = m.displayed()
             if (m.role == "assistant" && (d.error || d.content.isBlank())) return@forEach
             val textPart = buildString {
-                append(if (m.role == "assistant") splitThinking(d.content).second else m.content)
+                append(if (m.role == "assistant") Media.strip(splitThinking(d.content).second) else m.content)
                 m.attachments.filter { !it.isImage && it.text != null }.forEach { a ->
                     val ext = a.name.substringAfterLast('.', "")
                     append("\n\nFicheiro anexado: ").append(a.name).append("\n```").append(ext).append('\n')
@@ -2728,7 +2750,7 @@ class ChatViewModel(private val app: Application) {
         val fotos = user.attachments.filter { it.isImage }.take(3)
         if (fotos.isNotEmpty()) return if (model.startsWith("ia_local_media.") || pedidoEditarImagem(txt)) fotos else emptyList()
         val anterior = history.lastOrNull { it.role == "assistant" } ?: return emptyList()
-        val temImagem = anterior.images.isNotEmpty() || anterior.displayed().content.contains("](data:image/")
+        val temImagem = anterior.images.isNotEmpty() || Media.has(anterior.displayed().content)
         val continua = temImagem && !CRIAR_NOVA.containsMatchIn(txt) && !OUTRA_VEZ.containsMatchIn(txt) && (pedidoEditarImagem(txt) || (txt.length <= 120 && !txt.endsWith("?") && CORRECAO.containsMatchIn(txt)))
         return if (model == EDIT_MODEL || continua) listOfNotNull(ultimaImagem(history)) else emptyList()
     }
@@ -2737,6 +2759,7 @@ class ChatViewModel(private val app: Application) {
     private fun ultimaImagem(history: List<Message>): Attachment? {
         for (m in history.asReversed()) {
             val c = m.displayed().content
+            if (m.role == "assistant") Media.names(c).lastOrNull { !it.endsWith(".webp") }?.let(Media::file)?.let { return Attachment("imagem", Media.mime(it.name), base64 = Base64.encodeToString(it.readBytes(), Base64.NO_WRAP)) }
             val i = c.lastIndexOf("](data:image/")
             if (m.role == "assistant" && i >= 0) {
                 val uri = c.substring(i + 2).substringBefore(')')
@@ -2764,7 +2787,7 @@ class ChatViewModel(private val app: Application) {
         if (t.startsWith("/imagem", ignoreCase = true)) return t.substringAfter(' ', "").trim()
         if (!_ui.value.settings.imagesInChat || t.length > 1500) return ""
         val ultima = history.lastOrNull { it.role == "assistant" }
-        if (OUTRA_VEZ.containsMatchIn(t) && ultima != null && (ultima.images.isNotEmpty() || ultima.displayed().content.contains("](data:image/"))) return t
+        if (OUTRA_VEZ.containsMatchIn(t) && ultima != null && (ultima.images.isNotEmpty() || Media.has(ultima.displayed().content))) return t
         val n = QuickCommands.normalize(t)
         // Um documento, uma pagina ou um jogo "com imagens" nao e um pedido de imagem
         if (Regex("\\b(html|pagina|site|pdf|word|powerpoint|apresentacao|diapositivos|slides|excel|documento|relatorio|jogo|app|aplicacao|codigo|programa|svg|video|como (se )?(faz|cria|gera)\\w*|prompt)\\b").containsMatchIn(n)) return ""

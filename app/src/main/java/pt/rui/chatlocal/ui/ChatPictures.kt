@@ -57,7 +57,7 @@ fun picturesOf(conv: Conversation, imagesDir: File): List<ChatPicture> {
         if (m.role == "user") pedido = m.content.trim()
         if (m.role != "assistant") return@forEach
         val label = pedido.replace('\n', ' ').take(60).ifBlank { "Imagem" }
-        parseBlocks(m.displayed().content).filterIsInstance<MdBlock.Media>().filter { it.complete }.forEach { out += ChatPicture(label, it.mime, b64 = it.b64) }
+        parseBlocks(m.displayed().content).filterIsInstance<MdBlock.Media>().filter { it.complete }.forEach { out += ChatPicture(label, it.mime, b64 = it.b64.ifEmpty { null }, file = it.file) }
         m.images.forEach { n ->
             val f = File(imagesDir, n)
             if (f.isFile) out += ChatPicture(label, if (n.endsWith(".png")) "image/png" else if (n.endsWith(".webp")) "image/webp" else "image/jpeg", file = f)

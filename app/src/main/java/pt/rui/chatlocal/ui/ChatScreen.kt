@@ -230,7 +230,7 @@ private fun ChatScreen(
                         onSelectModel = vm::selectModel,
                         onRefreshModels = vm::refreshModels,
                         onToggleTemporary = vm::toggleTemporary,
-                        onShare = { st.current?.let { shareText(ctx, it.title, vm.conversationMarkdown(it)) } },
+                        onShare = { st.current?.let { shareText(ctx, it.title, pt.rui.chatlocal.data.Media.strip(vm.conversationMarkdown(it))) } },
                         onExport = {
                             st.current?.let {
                                 pendingExport = vm.conversationMarkdown(it)
@@ -1090,7 +1090,7 @@ private fun AssistantMessage(
                         Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Versão seguinte", modifier = Modifier.size(18.dp))
                     }
                 }
-                IconButton(onClick = { clipboard.setText(AnnotatedString(answer)) }, modifier = Modifier.size(36.dp)) {
+                IconButton(onClick = { clipboard.setText(AnnotatedString(pt.rui.chatlocal.data.Media.strip(answer))) }, modifier = Modifier.size(36.dp)) {
                     Icon(Icons.Outlined.ContentCopy, contentDescription = "Copiar", modifier = Modifier.size(18.dp))
                 }
                 if (!d.error) {

@@ -40,6 +40,8 @@ class SyncTest {
     /** Quantas vezes o Ollama falha por falta de memoria na placa antes de responder. */
     private var gpuFails = 0
     private var busy = "[]"
+    private var answer = "resposta"
+    private var ramFails = 0
 
     private fun res(o: Any, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(o.toString())
 
@@ -57,7 +59,7 @@ class SyncTest {
                     p == "/api/chat/completions" && gpuFails > 0 -> { gpuFails--; res(JSONObject("""{"error":{"message":"llama-server process has terminated: exit status 0xc0000409: CUDA error: shared object initialization failed"}}"""), 500) }
                     p == "/api/chat/completions" -> {
                         if (JSONObject(request.body.readUtf8()).optBoolean("stream"))
-                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"resposta\"}}]}\n\ndata: [DONE]\n\n")
+                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: " + JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("content", answer)))) + "\n\n" + (if (ramFails > 0) { ramFails--; "data: {\"error\":{\"message\":\"RAM low (956 MiB free < 1024 MiB guard): request stopped\"}}\n\n" } else "data: [DONE]\n\n"))
                         else res(JSONObject("""{"choices":[{"message":{"content":"{}"}}]}"""))
                     }
                     p.startsWith("/api/v1/chats/?") -> res(JSONArray().apply {
@@ -296,5 +298,53 @@ class SyncTest {
         ChatLocalApp.inForeground = false
         assertTrue(AppLog.text(), "BLOQUEIO do ecrã" in AppLog.text() && "SyncTest" in AppLog.text())
         assertTrue(AppLog.export(app).readText().contains("Registo do Android"))
+    }
+
+    private fun picture(seed: Int): String = android.util.Base64.encodeToString(ByteArray(300_000).also { java.util.Random(seed.toLong()).nextBytes(it) }, android.util.Base64.NO_WRAP)
+
+    @Test
+    fun imagensEmFicheiros() {
+        val img = "![imagem](data:image/png;base64,${picture(1)})"
+        // Uma conversa antiga, com a imagem dentro do texto, passa para ficheiro sem perder nada
+        val s = Store(app)
+        val old = Conversation(title = "Antiga", messages = listOf(Message(role = "user", content = "desenha"), Message(role = "assistant", content = "*Percebi: x*\n\n$img\n")))
+        s.saveConversation(old)
+        val vm = ChatViewModel(app)
+        until("lida") { vm.ui.value.conversations.any { it.id == old.id } }
+        val c = vm.ui.value.conversations.single { it.id == old.id }.messages[1].content
+        assertTrue(c.take(200), c.length < 200 && "](midia:" in c)
+        assertEquals(old.messages[1].content, pt.rui.chatlocal.data.Media.expand(c))
+        assertTrue(java.io.File(app.filesDir, "chats/${old.id}.json").length() < 3000)
+        // No portatil fica a imagem inteira, e sincronizar outra vez nao mexe em nada
+        until("enviada") { vm.syncNow(); chats.values.any { it.getString("title") == "Antiga" } }
+        assertEquals(old.messages[1].content.trim(), path(chats.values.first { it.getString("title") == "Antiga" })[1].trim())
+        quiet(vm); val n = log.count { it.startsWith("POST") }; quiet(vm); assertEquals(n, log.count { it.startsWith("POST") })
+        // Uma resposta nova com imagem tambem, e uma que vem do PC
+        answer = "Aqui esta\n\n![imagem](data:image/jpeg;base64,${picture(2)})\n"
+        vm.newChat(); vm.say("outra")
+        val m = vm.ui.value.current!!.messages.last().content
+        assertTrue(m.take(200), "](midia:" in m && m.length < 200)
+        answer = "resposta"
+        val pc = JSONObject().put("id", "22222222-1111-1111-1111-111111111111").put("title", "PC").put("updated_at", clock++).put("archived", false)
+            .put("chat", JSONObject().put("title", "PC").put("models", JSONArray()).put("history", JSONObject().put("messages", JSONObject()).put("currentId", JSONObject.NULL)))
+        onPc(pc, "a", "![x](data:image/png;base64,${picture(3)})"); synchronized(chats) { chats["22222222-1111-1111-1111-111111111111"] = pc }
+        until("do PC") { vm.syncNow(); vm.ui.value.conversations.any { it.title == "PC" && it.messages.size == 2 } }
+        assertTrue(vm.ui.value.conversations.single { it.title == "PC" }.messages[1].content.startsWith("![x](midia:"))
+        // Nada disto se perde ao fechar e abrir
+        Store.flush()
+        val again = Store(app).loadConversations()
+        assertEquals(3, again.size)
+        assertEquals(3, java.io.File(app.filesDir, "midia").list()!!.size)
+        assertEquals("(imagem)", pt.rui.chatlocal.data.Media.strip(again.single { it.title == "PC" }.messages[1].content))
+    }
+
+    @Test
+    fun poucaMemoriaNoPortatil() {
+        val url = server.url("/").toString().trimEnd('/')
+        Store(app).saveConnectors(listOf(pt.rui.chatlocal.data.Connector(name = "PC", url = "$url/mcp", auth = "k", builtIn = true)))
+        val vm = ChatViewModel(app)
+        ramFails = 1; vm.say("um")
+        assertEquals("resposta", vm.ui.value.current!!.messages.last().content)
+        assertTrue(synchronized(chats) { log.any { "/estado/acao?a=gpu" in it } })
     }
 }
