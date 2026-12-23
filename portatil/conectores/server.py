@@ -2430,6 +2430,20 @@ def reiniciar_servico(nome: str) -> str:
         subprocess.run(["taskkill", "/F", "/IM", "ollama.exe"], capture_output=True)
     _matar_porta(int(sv.get("porta") or 0))
     _correr_cmd(iniciar)
+    if nome == "ollama" and os.name == "nt":
+        def confirmar():
+            """Sem sessao aberta no Windows a app do Ollama nao arranca: liga so o servidor."""
+            for _ in range(8):
+                time.sleep(3)
+                try:
+                    httpx.get("http://127.0.0.1:11434/api/version", timeout=3)
+                    return
+                except httpx.HTTPError:
+                    pass
+            exe = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama.exe"
+            if exe.is_file():
+                _lancar_separado([str(exe), "serve"])
+        threading.Thread(target=confirmar, daemon=True).start()
     return f"{sv.get('nome', nome)} a reiniciar (pode demorar até 1 minuto)."
 
 

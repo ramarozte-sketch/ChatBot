@@ -3223,6 +3223,16 @@ if (Test-Path $icoIA) {
   } catch { }
 }
 
+# O Ollama pode ter sido fechado pelo caminho (servicos da sessao de arranque): confirma que ficou ligado antes de dizer que esta tudo bem
+if (-not (Esperar-Ollama 15)) {
+  Write-Host "  O Ollama estava parado; a liga-lo..."
+  if (Test-Path $ollamaApp) { Start-Process $ollamaApp }
+  if (-not (Esperar-Ollama 40)) {
+    Parar-Ollama
+    Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden
+    [void](Esperar-Ollama 60)
+  }
+}
 $problemas = 0
 function Testar($nome, $url) {
   try { Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 8 | Out-Null; Ok "$nome responde"; return $true }
@@ -3231,6 +3241,7 @@ function Testar($nome, $url) {
     Aviso "$nome NAO responde ($url)"; $script:problemas++; return $false
   }
 }
+Testar "Modelos de texto (Ollama)" "http://127.0.0.1:11434/api/version" | Out-Null
 Testar "Chat (Open WebUI)" "http://127.0.0.1:8080/health" | Out-Null
 if ($ip) { Testar "Chat pela rede de casa" "http://$($ip):8080/health" | Out-Null }
 if ($okImagens) { Testar "Imagens (ComfyUI)" "http://127.0.0.1:8188/system_stats" | Out-Null }
@@ -3241,6 +3252,13 @@ if ($problemas -eq 0) { Ok "Tudo a funcionar" }
 else { Aviso "Ha $problemas problema(s). Espera 1-2 minutos (o arranque e lento a primeira vez) e corre 'Reparar IA Local'." }
 
 # ---------------------------------------------------------------
+# Guarda ja as respostas e a versao (atualizacao remota a partir da app): esta tudo instalado, o que falta e so experimentar
+try {
+  $respGuardadas = Join-Path $HOME 'IA-Local-respostas.json'
+  if ($Respostas -and (Test-Path -LiteralPath $Respostas) -and ((Resolve-Path -LiteralPath $Respostas).Path -ne $respGuardadas)) { Copy-Item -LiteralPath $Respostas $respGuardadas -Force }
+  $verArq = Join-Path $aqui 'versao.txt'
+  if (Test-Path -LiteralPath $verArq) { Copy-Item -LiteralPath $verArq (Join-Path $HOME 'IA-Local-versao.txt') -Force }
+} catch { }
 # Experimenta mesmo a IA (uma pergunta, um ficheiro, os conectores e uma imagem), para nao dizer que esta tudo bem sem ver
 Titulo "Teste automatico"
 $pyT = Join-Path $webDir 'Scripts\python.exe'; $scT = Join-Path $webDir 'testes\testar_ia.py'
@@ -3248,17 +3266,17 @@ if (-not (Test-Path $pyT) -or -not (Test-Path $scT)) { Aviso "Teste ignorado: fa
 else {
   $eapT = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   try {
-    Write-Host "  A experimentar a IA (2 a 5 minutos)..."
+    Write-Host "  A experimentar a IA (2 a 7 minutos)..."; Emitir 'INFO' 'Ja esta instalado. A experimentar a IA (2 a 7 minutos)'
     if ($apiKey) { $env:IA_OW_KEY = [string]$apiKey }
     $env:IA_CON_KEY = [string]$tokenConectores; $env:PYTHONIOENCODING = 'utf-8'; $env:PYTHONUTF8 = '1'
     $descT = ''; $okT = 0; $malT = 0
-    & $pyT -u $scT --instalacao 2>&1 | ForEach-Object {
+    $null | & $pyT -u $scT --instalacao 2>&1 | ForEach-Object {
       $l = [string]$_
-      if ($l -match '^>> (.+)$') { $descT = $Matches[1] }
+      if ($l -match '^>> (.+)$') { $descT = $Matches[1]; Emitir 'INFO' "A experimentar: $descT" }
       elseif ($l -match '^\s+OK \((.+?) s\)') { $okT++; Ok "$descT ($($Matches[1]) s)" }
       elseif ($l -match '^\s+(?:FALHOU|ERRO) \(.+? s\)\s*(.*)$') { $malT++; Aviso "$descT - FALHOU: $($Matches[1])" }
       elseif ($l -match '^\s+saltado') { }
-      elseif ($l -match 'chave API') { Write-Host "  $l" }
+      elseif ($l -match 'chave API') { Aviso $l }
     }
     if ($malT -gt 0) { Aviso "$malT teste(s) falharam. Corre 'Diagnostico IA Local' e envia o zip ao Claude." }
     elseif ($okT -gt 0) { Ok "Teste automatico: tudo verde ($okT de $okT)" }
@@ -3271,13 +3289,6 @@ else {
 # ---------------------------------------------------------------
 Titulo "Concluido"
 try { $sn = Get-Content $snapArq -Raw -Encoding UTF8 | ConvertFrom-Json; $sn.concluido = $true; Escrever-Utf8 $snapArq ($sn | ConvertTo-Json -Depth 6) } catch { }
-# Guarda as respostas e a versao para a atualizacao remota (a partir da app do telemovel)
-try {
-  $respGuardadas = Join-Path $HOME 'IA-Local-respostas.json'
-  if ($Respostas -and (Test-Path -LiteralPath $Respostas) -and ((Resolve-Path -LiteralPath $Respostas).Path -ne $respGuardadas)) { Copy-Item -LiteralPath $Respostas $respGuardadas -Force }
-  $verArq = Join-Path $aqui 'versao.txt'
-  if (Test-Path -LiteralPath $verArq) { Copy-Item -LiteralPath $verArq (Join-Path $HOME 'IA-Local-versao.txt') -Force }
-} catch { }
 & $ollama list | Out-Host
 Write-Host ""
 Write-Host "  1. No telemovel: instala a app Chat Local e o Tailscale (mesma conta)." -ForegroundColor White

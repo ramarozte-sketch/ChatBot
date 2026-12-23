@@ -18,6 +18,7 @@ import platform
 import re
 import subprocess
 import sys
+import threading
 import time
 import traceback
 from datetime import datetime
@@ -113,7 +114,8 @@ def _chave_ow() -> tuple[str, str]:
             if origem != "chave-api.dat":
                 _guardar_chave_dat(k)
             return k, origem
-    if sys.stdin and sys.stdin.isatty():
+    # Na instalacao ninguem ve a janela: uma pergunta aqui deixava-a parada para sempre
+    if "--instalacao" not in sys.argv and sys.stdin and sys.stdin.isatty():
         print("\nNao encontrei uma chave API valida do Open WebUI (" + "; ".join(vistos) + ").")
         print("Cria uma em http://localhost:8080 > Definicoes > Conta > Chaves API > Criar, e cola-a aqui (fica guardada cifrada).")
         for _ in range(3):
@@ -124,6 +126,22 @@ def _chave_ow() -> tuple[str, str]:
             print("Essa chave nao funcionou. Tenta de novo.")
     return "", "; ".join(vistos)
 
+
+_A_CORRER = {"t0": time.time()}
+
+
+def _tempo_maximo(segundos: float) -> None:
+    """A instalacao nunca fica presa no teste: passado este tempo, diz em que ponto estava e acaba."""
+    def fim():
+        print(f"   FALHOU ({time.time() - _A_CORRER['t0']:.1f} s) demorou demais e foi interrompido (a instalacao esta feita)", flush=True)
+        os._exit(3)
+    t = threading.Timer(segundos, fim)
+    t.daemon = True
+    t.start()
+
+
+if "--instalacao" in sys.argv:
+    _tempo_maximo(float(os.environ.get("IA_TESTE_MAX") or 420))
 
 OW_KEY, ORIGEM_CHAVE = _chave_ow()
 CON_KEY = os.environ.get("IA_CON_KEY", "").strip()
@@ -335,7 +353,7 @@ def teste(nome: str, descricao: str, rapido: bool = True):
 def correr(fn) -> None:
     nome, desc, _ = fn._teste
     log(f"\n>> {desc}")
-    t0 = time.time()
+    t0 = _A_CORRER["t0"] = time.time()
     res = {"nome": nome, "descricao": desc, "estado": "ok", "detalhe": "", "segundos": 0.0, "dados": {}}
     try:
         pos_reg = REG_OW.stat().st_size
