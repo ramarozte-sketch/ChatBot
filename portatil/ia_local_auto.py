@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 1.8
+version: 1.9
 """
 import json
 import re
@@ -110,6 +110,21 @@ def _escolher_modelos(instalados: list) -> tuple:
     return rapido, grande
 
 
+MAX_FERRAMENTAS = 40   # chamadas de ferramentas num so pedido
+
+
+def _presa(msgs: list) -> str:
+    """O modelo esta a repetir a mesma ferramenta (chegou a chama-la 618 vezes seguidas) ou ja usou demasiadas neste pedido?"""
+    inicio = max((i for i, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+    ch = [(str((t.get("function") or {}).get("name")), str((t.get("function") or {}).get("arguments")))
+          for m in msgs[inicio + 1:] if m.get("role") == "assistant" for t in m.get("tool_calls") or []]
+    if len(ch) >= 3 and ch[-1] == ch[-2] == ch[-3]:
+        return "Ja chamaste esta ferramenta varias vezes com o mesmo pedido e o resultado nao muda."
+    if len(ch) >= MAX_FERRAMENTAS:
+        return "Ja usaste ferramentas que cheguem neste pedido."
+    return ""
+
+
 class Pipe:
     class Valves(BaseModel):
         preferir: str = "auto"        # "auto", "rapido" ou "grande"
@@ -167,6 +182,14 @@ class Pipe:
         if getattr(self.valves, "mostrar_modelo", True) and (body.get("messages") or [{}])[-1].get("role") != "tool":
             yield f"*✦ Automatico → {modelo} ({motivo})*\n\n"
         msgs = list(body.get("messages", []))
+        primeira = _texto(msgs[0]) if msgs and msgs[0].get("role") == "system" else ""
+        presa = _presa(msgs)
+        if presa or "a resposta final ao utilizador" in primeira[:200] or primeira.startswith("Responde EXATAMENTE com o texto"):
+            # So falta a resposta em texto: sem ferramentas a mao, o modelo nao pode voltar a chama-las
+            body = {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}
+            if presa:
+                print(f"[ia_local_auto] ferramentas cortadas: {presa}", flush=True)
+                msgs.append({"role": "user", "content": presa + " Responde agora em texto com o que ja tens; se falta alguma coisa, diz o que."})
         llama = modelo in ("qwen4-gsq", "qwen4-q4")
         url = f"{LLAMA}/v1/chat/completions" if llama else f"{OLLAMA}/v1/chat/completions"
         if llama:

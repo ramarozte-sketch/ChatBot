@@ -1429,10 +1429,10 @@ function Estado-HF($url, $chave) {
     if ($chave) { $rq.Headers['Authorization'] = "Bearer $chave" }
     $rs = $null
     try { $rs = $rq.GetResponse() } catch [Net.WebException] { $rs = $_.Exception.Response; if (-not $rs) { return @{ codigo = 0; tamanho = 0L } } }
-    $c = [int]$rs.StatusCode; $t = 0L
+    $c = [int]$rs.StatusCode; $t = 0L; $msgHf = [string]$rs.Headers['X-Error-Message']
     if ($rs.Headers['X-Linked-Size']) { $t = [long]$rs.Headers['X-Linked-Size'] } elseif ($c -eq 200) { $t = [long]$rs.ContentLength }
     $rs.Close()
-    return @{ codigo = $c; tamanho = $t }
+    return @{ codigo = $c; tamanho = $t; motivo = $msgHf }
   } catch { return @{ codigo = 0; tamanho = 0L } }
 }
 
@@ -1454,9 +1454,10 @@ if ($querFlux3 -and $okImagens) {
     $est = Estado-HF $f3Fich[0].url $hf
     if ($hf -and $est.codigo -eq 403) {
       # Token certo, mas a licenca ainda nao foi aceite: abre a pagina e espera
-      Write-Host "  Falta aceitar a licenca do FLUX 3: no browser que abriu, entra na tua conta e carrega em 'Agree'. Espero no maximo 5 minutos..."
+      Write-Host "  Falta aceitar a licenca do FLUX 3: no browser que abriu, entra na tua conta e carrega em 'Agree'. Espero no maximo 15 minutos..."
+      if ($est.motivo) { Write-Host "  (resposta do Hugging Face: $($est.motivo))" }
       Start-Process $f3Pag
-      for ($i = 0; $i -lt 60 -and $est.codigo -eq 403; $i++) { Start-Sleep -Seconds 5; $est = Estado-HF $f3Fich[0].url $hf }
+      for ($i = 0; $i -lt 180 -and $est.codigo -eq 403; $i++) { Start-Sleep -Seconds 5; $est = Estado-HF $f3Fich[0].url $hf }
     }
     $f3Ok = $est.codigo -in 200, 301, 302, 303, 307, 308
     if (-not $f3Ok) {
@@ -1804,6 +1805,8 @@ rem Tarefas automaticas desligadas (cada uma gastava 1-2 s no modelo grande); o 
 set ENABLE_TAGS_GENERATION=False
 set ENABLE_AUTOCOMPLETE_GENERATION=False
 set ENABLE_FOLLOW_UP_GENERATION=True
+rem Por omissao o chat deixava uma ferramenta ser chamada 1024 vezes seguidas no mesmo pedido
+set CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=40
 set ENABLE_SEARCH_QUERY_GENERATION=False
 set ENABLE_RETRIEVAL_QUERY_GENERATION=False
 set AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=15
@@ -2844,7 +2847,7 @@ Responde so com JSON, sem mais texto: { "follow_ups": ["sugestao 1", "sugestao 2
     # Respeita as configuracoes que ja existam num modelo (so muda as ferramentas internas).
     try {
       $siTodos = @{ time = $false; memory = $false; chat = $false; notes = $false; knowledge = $false; channels = $false; web_search = $false; image_generation = $false; code_interpreter = $false; skills = $false; tasks = $false }
-      $todosM = @((Invoke-RestMethod 'http://127.0.0.1:8080/api/models' -Headers $h).data | Where-Object { $_.id -and $_.id -notmatch 'ia_local|IA Local' -and -not $_.pipe })
+      $todosM = @((Invoke-RestMethod 'http://127.0.0.1:8080/api/models' -Headers $h).data | Where-Object { $_.id -and ($_.id -eq 'ia_local_auto.auto' -or ($_.id -notmatch 'ia_local|IA Local' -and -not $_.pipe)) })
       $nM = 0
       foreach ($mo in $todosM) {
         try {
@@ -3025,11 +3028,16 @@ if (-not $SemTailscale -and (Test-Path $ts)) {
 
 # Corre o tailscale com limite de tempo (evita bloqueios a meio da instalacao)
 function TsRapido([string[]]$argumentos, [int]$segundos = 25) {
-  $j = Start-Job -ScriptBlock { param($exe, $a) & $exe @a 2>&1 | Out-String } -ArgumentList $ts, $argumentos
-  $r = ''
-  if (Wait-Job $j -Timeout $segundos) { $r = [string](Receive-Job $j) } else { Stop-Job $j -ErrorAction SilentlyContinue }
-  Remove-Job $j -Force -ErrorAction SilentlyContinue | Out-Null
-  return $r
+  # A resposta vai para um ficheiro: quando falta ativar o Funnel, o Tailscale escreve o endereco para o ativar e fica a espera;
+  # como a resposta so se lia no fim, esse endereco nunca aparecia
+  $f1 = [IO.Path]::GetTempFileName(); $f2 = [IO.Path]::GetTempFileName(); $r = ''
+  try {
+    $p = Start-Process -FilePath $ts -ArgumentList $argumentos -RedirectStandardOutput $f1 -RedirectStandardError $f2 -WindowStyle Hidden -PassThru
+    if (-not $p.WaitForExit($segundos * 1000)) { try { $p.Kill(); [void]$p.WaitForExit(3000) } catch { } }
+    $r = ((Get-Content $f1 -Raw -Encoding UTF8 -ErrorAction SilentlyContinue), (Get-Content $f2 -Raw -Encoding UTF8 -ErrorAction SilentlyContinue) | Where-Object { $_ }) -join "`n"
+  } catch { $r = "erro: $($_.Exception.Message)" }
+  Remove-Item $f1, $f2 -Force -ErrorAction SilentlyContinue
+  return [string]$r
 }
 
 # Tailscale ligado mesmo sem ninguem na conta do Windows (por omissao desliga-se ate alguem entrar): "Fora" responde depois de um reinicio
@@ -3053,7 +3061,7 @@ if ($querFunnel -and $tsIp) {
       $out = TsRapido @('funnel', '--bg', '8080') 10
       if ($out -notmatch 'login\.tailscale\.com') { break }
     }
-    if ($out -match 'login\.tailscale\.com') { Aviso "O Funnel ainda nao foi ativado no browser. Podes ativa-lo depois com o link acima." }
+    if ($out -match 'login\.tailscale\.com') { $link = [regex]::Match($out, 'https://login\.tailscale\.com/\S+').Value; Aviso "O Funnel ainda nao foi ativado. Abre $link , carrega em 'Enable' e corre outra vez o instalador." }
   }
   if ($okConectores -and $out -notmatch 'login\.tailscale\.com') {
     # um de cada vez: ao mesmo tempo, cada um gravava a configuracao por cima da dos outros
