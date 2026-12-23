@@ -198,10 +198,12 @@ const val AUTO_MODEL = "✦ Automático"
 
 /** Editor de imagens do portátil (Qwen-Image-Edit), servido pelo Open WebUI. */
 const val EDIT_MODEL = "ia_local_media.editar"
+const val IMAGE_MODEL = "ia_local_media.imagem_auto"
 
 /** Nome do modelo para mostrar (os do portátil têm nomes técnicos). */
 fun modelLabel(id: String): String = when (id) {
     EDIT_MODEL -> "Editar foto (com instruções)"
+    "ia_local_media.imagem_auto" -> "Criar imagem (automática)"
     "ia_local_media.imagem" -> "Criar imagem (rápida)"
     "ia_local_media.imagem_flux" -> "Criar imagem (Flux)"
     "ia_local_media.video" -> "Criar vídeo"

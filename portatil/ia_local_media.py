@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 2.6
+version: 3.0
 """
 import base64
 import json
@@ -325,6 +325,12 @@ def _direita(dados: bytes) -> bytes:
     return s.getvalue()
 
 
+def _sem_letras(txt: str) -> str:
+    """Descricao so da ilustracao: qualquer palavra ligada a texto faz o modelo inventar letras."""
+    txt = re.sub(r"\b(posters?|flyers?|banners?|invitations?|typography|lettering|titles?|headlines?|captions?|signs?|slogans?)\b", "illustration", txt, flags=re.IGNORECASE)
+    return re.sub(r"\s+", " ", txt).strip(" .,") + ". Pure illustration without any writing: no text, no letters, no numbers, no logos; empty simple sky in the upper third."
+
+
 def _melhorar_pedido(pedido: str, tipo: str, sem_letras: bool = False) -> str:
     """Traduz e enriquece o pedido para ingles com o modelo de texto mais pequeno (os geradores percebem mal portugues:
     'caturra' saia gato). Se algo falhar, usa o pedido original."""
@@ -347,10 +353,7 @@ def _melhorar_pedido(pedido: str, tipo: str, sem_letras: bool = False) -> str:
         txt = _anos(pedido)
         if sem_letras:
             txt = re.sub(r"\b(cria\w*|faz\w*|gera\w*|quero)\b", " ", _COM_TEXTO.sub("ilustra\u00e7\u00e3o", txt), flags=re.IGNORECASE)
-    if sem_letras:   # qualquer palavra destas faz o modelo inventar letras
-        txt = re.sub(r"\b(posters?|flyers?|banners?|invitations?|typography|lettering|titles?|headlines?|captions?|signs?|slogans?)\b", "illustration", txt, flags=re.IGNORECASE)
-        txt = re.sub(r"\s+", " ", txt).strip(" .,") + ". Pure illustration without any writing: no text, no letters, no numbers, no logos; empty simple sky in the upper third."
-    return txt
+    return _sem_letras(txt) if sem_letras else txt
 
 
 def _libertar_texto() -> None:
@@ -597,6 +600,200 @@ def _imagens_anexadas(body: dict, msgs: list, maximo: int = 3) -> list:
     return saida[:maximo]
 
 
+# ---------------------------------------------------------------------------------------------
+# Perceber o pedido. Um so passo, feito pelo Qwen4: o que se quer ver, o que NAO se quer, texto, formato e se continua a imagem
+# anterior. O resultado e conferido com o pedido (textos, pormenores); se o modelo nao responder, valem as regras simples de antes.
+# ---------------------------------------------------------------------------------------------
+_PT_EN = ("The user writes European Portuguese, often dictated or with typos: work out what was meant. Beware of false friends: rapariga = girl/young woman, camisola = sweater or football jersey, "
+          "fato = suit, autocarro = bus, comboio = train, eletrico = tram, carrinha = van, mota = motorbike, telemovel = mobile phone, calcoes = shorts, tenis = sneakers, "
+          "relva = grass, quinta = farm, moradia = detached house, esplanada = cafe terrace, chavena = cup, presepio = nativity scene, caturra = cockatiel (small crested parrot), periquito = budgerigar. ")
+
+_SIS_CRIAR = ("You prepare requests for an AI image generator. " + _PT_EN + """
+Answer ONLY with one JSON object:
+{"summary_pt": "one short sentence in European Portuguese saying what will be drawn",
+ "details": ["every concrete requirement as a short English phrase: each subject with its count, colour, clothes and action; positions; place; time of day; style; mood"],
+ "prompt": "40 to 90 words in English: main subject first, every attribute right next to the thing it belongs to, exact counts, clear positions (left, right, behind, in the foreground), then place, light and style",
+ "avoid": "comma separated English list of what the user does NOT want, or empty",
+ "texts": ["text that must be written in the picture, exactly as the user gave it, in Portuguese"],
+ "text_place": "overlay | object | none",
+ "format": "square | portrait | landscape",
+ "complex": true or false}
+Rules:
+- Keep everything the user asked for and do not invent people, animals, objects, brands or text. You may add only light, framing and quality words.
+- "prompt" describes only what IS visible. Never write "no ..." or "without ..." there: unwanted things go only in "avoid".
+- If the current request changes or continues the previous picture (for example "agora de noite", "igual mas com chapeu", "outra vez mas maior"), merge it with the previous requests and keep all their details. If it is about something new, ignore the previous requests.
+- "texts": only words the user wants to read in the picture. A poster, invitation or card without given text gets a title (2 to 5 words) and maybe a subtitle, using only facts from the request. Never translate them. "overlay" = title or caption over the picture; "object" = written on something in the scene (shirt, sign, cake), and then the prompt says on what and quotes it.
+- "complex" is true when there are two or more subjects with different attributes, exact counts, positions between things, or text on an object.
+Example. Request: "tres gatos, um preto e dois brancos, a dormir num sofa azul, sem pessoas, vertical"
+{"summary_pt": "Um gato preto e dois gatos brancos a dormir num sofá azul.", "details": ["one black cat", "two white cats", "the cats are sleeping", "blue sofa"], "prompt": "Exactly three cats sleeping side by side on a blue sofa: one black cat and two white cats, curled up close together, cozy living room, soft daylight, realistic photo, sharp detail", "avoid": "people, humans", "texts": [], "text_place": "none", "format": "portrait", "complex": true}""")
+
+_SIS_EDITAR = ("You prepare instructions for an AI photo editor that sees the pictures. You do not see them. " + _PT_EN + """
+Answer ONLY with one JSON object:
+{"summary_pt": "one short sentence in European Portuguese saying what will be changed",
+ "kind": "local | background | style | combine | text",
+ "changes": ["one imperative English sentence per change, naming exactly which object or person (by position, colour or clothes) and the exact result"],
+ "texts": ["text that must be written in the picture, exactly as the user gave it, in Portuguese"],
+ "text_place": "overlay | object | none",
+ "remove_old_text": true or false}
+Rules:
+- Keep every change the user asked for, with its colour, size, count and place, and add none. Do not mention what must stay the same.
+- kind: "local" = add, remove, recolour or resize something; "background" = change the place or background; "style" = turn the picture into another style (cartoon, painting, GTA...); "combine" = use several pictures together; "text" = only write or change text.
+- With several pictures call them "Picture 1", "Picture 2", "Picture 3" in the order given, and say what is taken from each and which one is the base.
+- The last picture may be the result of the previous requests. Complaints such as "ficou grande demais", "nao era esse", "poe mais a direita" are corrections: use the previous requests to write the full change ("Make the red hat on the man smaller").
+- To remove something write "Remove the ... and fill the area with the surrounding background".
+- Writing over the picture (title, caption) goes only in "texts" with "overlay", never in "changes". Text on an object (shirt, sign) is "object", and the change quotes it.
+- "remove_old_text" is true only if the user wants existing text corrected, replaced or removed.
+Example. Request: "tira o carro vermelho e poe o ceu com por do sol, e escreve Boas Ferias em cima"
+{"summary_pt": "Tirar o carro vermelho, pôr um pôr do sol e escrever \\"Boas Ferias\\".", "kind": "local", "changes": ["Remove the red car and fill the area with the surrounding background", "Change the sky to a warm sunset with orange and pink clouds"], "texts": ["Boas Ferias"], "text_place": "overlay", "remove_old_text": false}""")
+
+_RETRATO = re.compile(r"\b(vertical|9\s*[:x]\s*16|(formato|modo|em) retrato|hist[oó]ria do insta\w*|stor(y|ies)|reels?|tiktok|(fundo|papel de parede)( de ecr[aã])? (do|para o?|de) telem[oó]vel)\b|^\W*retrato\W*$", re.IGNORECASE)
+_PAISAGEM = re.compile(r"\b(horizontal|16\s*[:x]\s*9|panor[aâ]mic\w*|(formato|modo) paisagem|youtube|banner|miniatura de v[ií]deo|(fundo|papel de parede)( de ecr[aã])? (do|para o?|de) (pc|computador|port[aá]til|ambiente de trabalho)|para a (tv|televis[aã]o))\b", re.IGNORECASE)
+_QUADRADO = re.compile(r"\b((formato|imagem|foto|em) quadrad[oa]|1\s*[:x]\s*1|foto de perfil|[ií]cone|log[oó]tipo)\b", re.IGNORECASE)
+
+
+def _sem_acentos(t: str) -> str:
+    import unicodedata
+    return unicodedata.normalize("NFKD", t).encode("ascii", "ignore").decode().lower()
+
+
+def _formato(pedido: str, plano: dict | None = None) -> str:
+    """O formato dito no pedido manda; senao o que o modelo percebeu; senao quadrado."""
+    for rx, f in ((_RETRATO, "retrato"), (_PAISAGEM, "paisagem"), (_QUADRADO, "quadrado")):
+        if rx.search(pedido):
+            return f
+    f = {"portrait": "retrato", "landscape": "paisagem", "square": "quadrado"}.get(str((plano or {}).get("format") or "").strip().lower())
+    return f or next((x for x in FORMATOS if x in pedido.lower()), "quadrado")
+
+
+def _anteriores(msgs: list) -> list:
+    """Os pedidos anteriores desta conversa (os ultimos 5), para perceber "agora de noite" ou "mais para a direita"."""
+    us = [re.sub(r"\s+", " ", _DATA_URI.sub(" ", _texto(m))).strip() for m in msgs if m.get("role") == "user"]
+    return [u[:400] for u in us[:-1] if len(u) > 2][-5:]
+
+
+def _ler_json(t: str) -> dict:
+    i, f = t.find("{"), t.rfind("}")
+    if i < 0 or f <= i:
+        return {}
+    for s in (t[i:f + 1], re.sub(r",\s*([}\]])", r"\1", t[i:f + 1])):
+        try:
+            j = json.loads(s, strict=False)
+            return j if isinstance(j, dict) else {}
+        except ValueError:
+            continue
+    return {}
+
+
+def _lista(v) -> list:
+    return [re.sub(r"\s+", " ", str(x)).strip() for x in (v if isinstance(v, list) else [v] if v else []) if str(x or "").strip()]
+
+
+def _conferir_textos(pedido: str, anteriores: list, j: dict) -> list:
+    """Os textos tem de vir do pedido: entre aspas, tal e qual; sem aspas, so palavras que la estejam (o modelo nao inventa frases)."""
+    if _SEM_TEXTO.search(pedido):
+        return []
+    achados, aspas = [t.strip(" \"'\u201c\u201d\u00ab\u00bb")[:120] for t in _lista(j.get("texts"))][:4], _citados(pedido)
+    if aspas:
+        iguais = [a for a in aspas if any(_sem_acentos(a) == _sem_acentos(t) or _sem_acentos(a) in _sem_acentos(t) for t in achados)]
+        return iguais or (aspas[:4] if _COM_TEXTO.search(pedido) or achados else [])
+    fonte = set(re.findall(r"\w+", _sem_acentos(_anos(" ".join([pedido] + anteriores)))))
+    bons = []
+    for t in achados:
+        ps = [p for p in re.findall(r"\w+", _sem_acentos(_anos(t))) if len(p) > 3 or p.isdigit()] or re.findall(r"\w+", _sem_acentos(t))
+        if ps and sum(1 for p in ps if p in fonte or any(x[:5] == p[:5] for x in fonte if len(p) > 5)) >= len(ps) * 0.6:
+            bons.append(t)
+    return bons or (_textos_da_imagem(pedido) if _COM_TEXTO.search(pedido) else [])
+
+
+_COMUNS = {"with", "that", "this", "from", "into", "their", "there", "three", "four", "five", "exactly", "wearing", "style", "scene", "picture", "image", "photo", "very", "some", "each", "other", "colour", "color"}
+
+
+def _completar(prompt: str, detalhes: list, evitar: str) -> str:
+    """Pormenores que o modelo listou mas se esqueceu de por na descricao entram no fim; negacoes saem (desenhava-se o que era para tirar)."""
+    prompt = re.sub(r"[,;]?\s*\b(?:and\s+)?(?:without|with no|no|not any)\s+[\w' -]{2,40}(?=[,.;]|$)", "", prompt, flags=re.IGNORECASE)
+    tem = _sem_acentos(prompt)
+    ev = {w[:5] for w in re.findall(r"[a-z]{4,}", _sem_acentos(evitar))}
+    for d in detalhes[:14]:
+        if re.match(r"(?i)\s*(no|without|not|avoid)\b", d):
+            continue
+        ps = [w for w in re.findall(r"[a-z]{4,}", _sem_acentos(d)) if w not in _COMUNS]
+        if ps and not any(w[:5] in ev for w in ps) and sum(1 for w in ps if w[:4] in tem) < len(ps) / 2:
+            prompt = prompt.rstrip(" .,") + ", " + d.strip(" .")
+            tem = _sem_acentos(prompt)
+    return prompt.strip()
+
+
+def _contexto(pedido: str, anteriores: list) -> str:
+    return (("PREVIOUS REQUESTS, oldest first:\n" + "\n".join(f"- {a}" for a in anteriores) + "\n\n") if anteriores else "") + "CURRENT REQUEST:\n" + _anos(pedido)[:3000]
+
+
+def _no_objeto(pedido: str, j: dict) -> bool:
+    sitio = str(j.get("text_place") or "").strip().lower()
+    return sitio.startswith("obj") or (not sitio.startswith("over") and bool(_NUM_OBJETO.search(pedido)))
+
+
+def _registar_plano(tipo: str, pedido: str, j: dict) -> None:
+    print(f"[ia_local_media] {tipo}: {pedido[:200]!r} -> {json.dumps(j, ensure_ascii=False)[:900] if j else 'sem resposta do modelo (regras simples)'}", flush=True)
+
+
+def _plano_criar(pedido: str, anteriores: list | None = None) -> dict:
+    """{'prompt', 'evitar', 'textos', 'no_objeto', 'formato', 'complexo', 'resumo'} para gerar uma imagem nova."""
+    anteriores = anteriores or []
+    j = _ler_json(_perguntar(_SIS_CRIAR, _contexto(pedido, anteriores), 900, 0.2))
+    _registar_plano("criar", pedido, j)
+    prompt = re.sub(r"\s+", " ", str(j.get("prompt") or "")).strip()
+    if len(prompt) < 12:
+        textos = _textos_da_imagem(pedido)
+        obj = bool(_NUM_OBJETO.search(pedido))
+        return {"prompt": _melhorar_pedido(pedido, "image", bool(textos or _COM_TEXTO.search(pedido)) and not obj), "evitar": "", "textos": [] if obj else textos,
+                "no_objeto": obj, "formato": _formato(pedido), "complexo": False, "resumo": ""}
+    evitar = re.sub(r"(?i)\b(no|without)\s+", "", str(j.get("avoid") or "")).strip(" .")
+    if evitar.lower() in ("none", "empty", "n/a", "nothing"):
+        evitar = ""
+    textos = _conferir_textos(pedido, anteriores, j)
+    obj = bool(textos) and _no_objeto(pedido, j)
+    prompt = _completar(prompt, _lista(j.get("details")), evitar)
+    if obj:
+        prompt += "".join(f'. The text reads exactly "{t}"' for t in textos if t not in prompt)
+    elif textos or _COM_TEXTO.search(pedido):
+        prompt = _sem_letras(_ASPAS.sub(" ", prompt))
+    return {"prompt": prompt, "evitar": evitar, "textos": [] if obj else textos, "no_objeto": obj, "formato": _formato(pedido, j),
+            "complexo": bool(j.get("complex") is True or obj), "resumo": str(j.get("summary_pt") or "").strip()[:240]}
+
+
+_MANTER = {
+    "local": "Keep everything else exactly the same: the people, their faces, hair, clothes and poses, the other objects, the background, the framing, the light and the colours.",
+    "background": "Keep the people and objects in the foreground exactly the same (faces, hair, clothes, poses and size) and blend them naturally with the light of the new background.",
+    "style": "Keep the same people with recognisable faces, the same poses, clothes, objects and composition.",
+    "combine": "Keep each person's face, hair and clothes faithful to their own picture, with natural sizes, matching light and shadows, as one single real photo.",
+}
+
+
+def _plano_editar(pedido: str, anteriores: list, n: int) -> dict | None:
+    """{'instrucao', 'textos', 'por_cima', 'so_texto', 'resumo'} para editar; None se o modelo nao respondeu."""
+    j = _ler_json(_perguntar(_SIS_EDITAR, f"NUMBER OF PICTURES: {n}\n" + _contexto(pedido, anteriores), 900, 0.1))
+    _registar_plano("editar", pedido, j)
+    mud, tipo = _lista(j.get("changes")), str(j.get("kind") or "").strip().lower()
+    textos = _conferir_textos(pedido, anteriores, j)
+    if not mud and not textos and not j.get("remove_old_text"):
+        return None
+    obj = bool(textos) and _no_objeto(pedido, j)
+    por_cima, velho = bool(textos) and not obj, j.get("remove_old_text") is True
+    if por_cima:   # o texto e escrito pelo programa: dito tambem ao editor, ele inventava palavras
+        mud = [m for m in mud if not re.search(r"(?i)\b(write|text|title|caption|lettering|words?|font)\b", m)]
+    if velho and (por_cima or not mud):
+        mud.insert(0, "Remove all text, letters, words and numbers from the image and fill those areas naturally with the surrounding background")
+    if tipo not in _MANTER:
+        tipo = "combine" if n > 1 else "local"
+    ins = ". ".join(m.rstrip(" .") for m in mud)
+    if obj:
+        ins += "".join(f'. The text must read exactly "{t}"' for t in textos if f'"{t}"' not in ins)
+        ins += ". Write the quoted text in Portuguese exactly as given, letter by letter with its accents; do not translate it"
+    if ins:
+        ins += ". " + _MANTER[tipo] + (" Do not add any text, letters or signs." if por_cima else "")
+    return {"instrucao": ins, "textos": textos if por_cima else [], "so_texto": por_cima and not mud, "resumo": str(j.get("summary_pt") or "").strip()[:240]}
+
+
 def _em_fundo(fn, *args):
     """Corre um pipe sincrono (pedidos HTTP bloqueantes, minutos a gerar) numa thread e entrega o que ele produz ao Open
     WebUI como gerador assincrono. Antes corria dentro do ciclo principal do Open WebUI e congelava-o todo enquanto o
@@ -692,7 +889,7 @@ def _traduzir_edicao(pedido: str) -> str:
     return txt
 
 
-def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list, lento: bool = False) -> dict:
+def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list, lento: bool = False, tam: tuple = (1024, 1024)) -> dict:
     # "alta qualidade" no pedido: sem a Lightning (12 passos em vez de 4, cerca de 6 vezes mais demorado). Experimental.
     wf = {
         "1": {"class_type": "UnetLoaderGGUF", "inputs": {"unet_name": cfg["unet"]}},
@@ -718,7 +915,7 @@ def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list, lento: bool = False) -
     if nomes:
         wf["9"] = {"class_type": "VAEEncode", "inputs": {"pixels": ["21", 0], "vae": ["6", 0]}}
     else:
-        wf["9"] = {"class_type": "EmptySD3LatentImage", "inputs": {"width": 1024, "height": 1024, "batch_size": 1}}
+        wf["9"] = {"class_type": "EmptySD3LatentImage", "inputs": {"width": tam[0], "height": tam[1], "batch_size": 1}}
     wf["10"] = {"class_type": "KSampler", "inputs": {
         "model": ["4", 0], "positive": ["7", 0], "negative": ["8", 0], "latent_image": ["9", 0],
         "seed": secrets.randbelow(2**31 - 1) + 1, "steps": 12 if lento else 4, "cfg": 2.5 if lento else 1.0,
@@ -735,6 +932,7 @@ class Pipe:
 
     def pipes(self):
         return [
+            {"id": "imagem_auto", "name": "Imagem (automatica: escolhe a melhor para o pedido)"},
             {"id": "imagem", "name": "Imagem (rapida)"},
             {"id": "imagem_flux", "name": "Imagem Flux (melhor qualidade, ~1 min)"},
             {"id": "editar", "name": "Editar imagem (Qwen-Image-Edit, estilo Nano Banana)"},
@@ -764,20 +962,33 @@ class Pipe:
         tem_foto = isinstance(ult.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in ult["content"])
         if modelo.endswith("editar") or tem_foto:   # com uma foto na mensagem e para a editar: os outros modelos ignoravam-na
             return self._editar(pedido, msgs, body)
+        antes = _anteriores(msgs)
         if modelo.endswith("imagem_flux"):
-            return self._imagem_flux(pedido)
-        return self._imagem(pedido)
+            return self._imagem_flux(pedido, antes)
+        if modelo.endswith("imagem_auto"):
+            return self._imagem_auto(pedido, antes)
+        return self._imagem(pedido, antes)
 
-    def _imagem(self, pedido: str):
-        formato = "quadrado"
-        for f in FORMATOS:
-            if f in pedido.lower():
-                formato = f
-        w, h = FORMATOS[formato]
+    def _imagem_auto(self, pedido: str, antes: list):
+        """Cenas com varios elementos, posicoes ou texto num objeto vao para o Flux, que segue muito melhor o que se pede; o resto fica no rapido."""
+        yield "A perceber o pedido...\n\n"
+        plano = _plano_criar(pedido, antes)
+        rapido = re.search(r"\b(r[aá]pid[oa]|depressa)\b", pedido, re.IGNORECASE)
+        melhor = re.search(r"\b(alta|m[aá]xima|mais|melhor|boa) qualidade\b|\bflux\b", pedido, re.IGNORECASE)
+        if (Path.home() / "ComfyUI" / "workflows-ia" / "flux-schnell-gguf.json").exists() and (melhor or plano["complexo"] and not rapido):
+            yield from self._imagem_flux(pedido, antes, plano)
+        else:
+            yield from self._imagem(pedido, antes, plano)
+
+    def _imagem(self, pedido: str, antes: list | None = None, plano: dict | None = None):
+        yield "A preparar o pedido e a gerar a imagem...\n\n"
+        original, plano = pedido, plano or _plano_criar(pedido, antes)
+        textos, (w, h) = plano["textos"], FORMATOS[plano["formato"]]
+        pedido = plano["prompt"]
         wf = {
             "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _ckpt()}},
             "2": {"class_type": "CLIPTextEncode", "inputs": {"text": pedido, "clip": ["1", 1]}},
-            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry, low quality, watermark, text, distorted", "clip": ["1", 1]}},
+            "3": {"class_type": "CLIPTextEncode", "inputs": {"text": (plano["evitar"] + ", " if plano["evitar"] else "") + "blurry, low quality, watermark, distorted, extra limbs, bad anatomy" + ("" if plano["no_objeto"] else ", text"), "clip": ["1", 1]}},
             "4": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
             "5": {"class_type": "KSampler", "inputs": {
                 "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
@@ -786,11 +997,7 @@ class Pipe:
             "6": {"class_type": "VAEDecode", "inputs": {"samples": ["5", 0], "vae": ["1", 2]}},
             "7": {"class_type": "SaveImage", "inputs": {"images": ["6", 0], "filename_prefix": "IA-Local"}},
         }
-        yield "A preparar o pedido e a gerar a imagem...\n\n"
-        original, textos = pedido, _textos_da_imagem(pedido)
-        pedido = _melhorar_pedido(pedido, "image", bool(textos or _COM_TEXTO.search(pedido)) and not _NUM_OBJETO.search(pedido))
-        wf["2"]["inputs"]["text"] = pedido
-        yield f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
+        yield (f"*Percebi: {plano['resumo']}*\n\n" if plano["resumo"] else "") + f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
         try:
             saida = None
@@ -807,24 +1014,20 @@ class Pipe:
         finally:
             _libertar_comfy()
 
-    def _imagem_flux(self, pedido: str):
+    def _imagem_flux(self, pedido: str, antes: list | None = None, plano: dict | None = None):
         caminho = Path.home() / "ComfyUI" / "workflows-ia" / "flux-schnell-gguf.json"
         if not caminho.exists():
             yield "O Flux nao esta instalado. Corre o instalador da IA Local e marca 'Imagens de alta qualidade (Flux.1 schnell)'."
             return
-        formato = "quadrado"
-        for f in FORMATOS:
-            if f in pedido.lower():
-                formato = f
-        w, h = FORMATOS[formato]
         wf = json.loads(caminho.read_text(encoding="utf-8"))
         yield "A preparar o pedido e a gerar a imagem com o Flux (cerca de 1 minuto)...\n\n"
-        original, textos = pedido, _textos_da_imagem(pedido)
-        pedido = _melhorar_pedido(pedido, "image (FLUX, natural-language sentence style)", bool(textos or _COM_TEXTO.search(pedido)) and not _NUM_OBJETO.search(pedido))
+        original, plano = pedido, plano or _plano_criar(pedido, antes)
+        textos, (w, h) = plano["textos"], FORMATOS[plano["formato"]]
+        pedido = plano["prompt"]
         wf["4"]["inputs"]["text"] = pedido
         wf["6"]["inputs"]["width"], wf["6"]["inputs"]["height"] = w, h
         wf["7"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
-        yield f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
+        yield (f"*Percebi: {plano['resumo']}*\n\n" if plano["resumo"] else "") + f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
         pausado, _ = _preparar_placa(20)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
         try:
@@ -858,11 +1061,31 @@ class Pipe:
             yield f"A editar {len(imagens)} imagem(ns) (1-3 minutos)...\n\n"
         else:
             yield "Sem imagem anexada: vou criar uma imagem nova a partir do texto (1-3 minutos)...\n\n"
+        # Primeiro o Qwen4 percebe o pedido (com os anteriores: "mais pequeno", "o outro"); sem resposta dele, valem as regras simples
+        novo = _plano_criar(pedido, _anteriores(msgs)) if not imagens else None
+        plano = _plano_editar(pedido, _anteriores(msgs), len(imagens)) if imagens else None
+        resumo = (plano or novo or {}).get("resumo") or ""
+        tam = FORMATOS[novo["formato"]] if novo else (1024, 1024)
+        if resumo:
+            yield f"*Percebi: {resumo}*\n\n"
         # Texto: num cartaz (titulo) o editor so apaga as letras erradas e o programa escreve as certas; numa camisola, placa, etc.
         # e o proprio editor que as desenha no sitio, com o texto exato em portugues
-        textos = _textos_da_imagem(pedido) if _COM_TEXTO.search(pedido) or _citados(pedido) else []
+        textos = [] if plano or novo else _textos_da_imagem(pedido) if _COM_TEXTO.search(pedido) or _citados(pedido) else []
         por_cima = bool(textos) and not _NUM_OBJETO.search(pedido)
-        if por_cima and imagens:
+        if novo:
+            textos, por_cima, pedido_en = novo["textos"], bool(novo["textos"]), novo["prompt"]
+        elif plano:
+            textos, por_cima, pedido_en = plano["textos"], bool(plano["textos"]), plano["instrucao"]
+            if plano["so_texto"]:
+                if len(imagens) == 1:
+                    png = _com_texto(_direita(imagens[0]), textos, pedido)   # so escrever um texto: por cima da original, sem a redesenhar
+                    pasta = Path.home() / "Imagens IA"
+                    pasta.mkdir(parents=True, exist_ok=True)
+                    (pasta / f"edicao-{time.strftime('%Y%m%d-%H%M%S')}.png").write_bytes(png)
+                    yield f"*Texto na imagem: {' / '.join(textos)}*\n\n![imagem](data:image/png;base64," + base64.b64encode(png).decode() + ")\n"
+                    return
+                pedido_en = "Combine the pictures into one single natural photo. " + _MANTER["combine"]
+        elif por_cima and imagens:
             cena, velho = _so_a_cena(pedido), bool(_TEXTO_VELHO.search(_ASPAS.sub(" ", pedido)))
             if len(imagens) == 1 and not cena and not velho:
                 # So escrever um texto na foto: escreve-se por cima da original, sem a redesenhar (imediato e a foto fica igual)
@@ -874,8 +1097,6 @@ class Pipe:
                 return
             pedido_en = ("Remove all text, letters, words and numbers from the image and fill those areas naturally with the surrounding background. " if velho else "")
             pedido_en += (_traduzir_edicao(cena).rstrip(" .") + ". " if cena else "") + "Keep everything else exactly the same. Do not add any text, letters or signs."
-        elif not imagens and not _NUM_OBJETO.search(pedido):
-            pedido_en = _melhorar_pedido(pedido, "image", bool(_COM_TEXTO.search(pedido)))   # imagem nova: descricao do desenho, sem letras
         else:
             pedido_en = _traduzir_edicao(pedido)
         yield f"*Instrucao usada: {pedido_en}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if por_cima else "")
@@ -885,7 +1106,7 @@ class Pipe:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
             nomes = [_carregar_comfy(b) for b in imagens]
-            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes, bool(re.search(r"\b(alta|m[aá]xima|mais|melhor) qualidade\b", pedido, re.IGNORECASE)))
+            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes, bool(re.search(r"\b(alta|m[aá]xima|mais|melhor) qualidade\b", pedido, re.IGNORECASE)), tam)
             saida = None
             for tipo, v in _executar(wf, 900, "A processar..."):
                 if tipo == "p":

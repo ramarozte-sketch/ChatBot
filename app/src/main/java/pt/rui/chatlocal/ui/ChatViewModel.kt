@@ -44,6 +44,7 @@ import pt.rui.chatlocal.data.Attachment
 import pt.rui.chatlocal.data.CLOUD_PREFIX
 import pt.rui.chatlocal.data.AUTO_MODEL
 import pt.rui.chatlocal.data.EDIT_MODEL
+import pt.rui.chatlocal.data.IMAGE_MODEL
 import pt.rui.chatlocal.data.Profile
 import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Conversation
@@ -1712,8 +1713,15 @@ class ChatViewModel(private val app: Application) {
                     realModel = EDIT_MODEL
                     updateAssistant(assistant.id) { it.copy(model = EDIT_MODEL) }
                 }
+                // Pedir uma imagem nova no chat normal: vai logo para o portatil com as palavras do utilizador. Antes o modelo de texto
+                // resumia-as numa descricao dele, e perdiam-se pormenores, o texto e o formato
+                val pedidoImagem = if (isCloud || aEditar.isNotEmpty()) "" else imagemNova(history, realModel)
+                if (pedidoImagem.isNotEmpty()) {
+                    if (!realModel.startsWith("ia_local_media.")) realModel = IMAGE_MODEL
+                    updateAssistant(assistant.id) { it.copy(model = realModel) }
+                }
                 // Conectores disponiveis (servidor MCP no portatil)
-                val tools: List<McpTool> = if (aEditar.isEmpty() && s.connectorsEnabled && _ui.value.connectors.any { it.enabled }) {
+                val tools: List<McpTool> = if (aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && _ui.value.connectors.any { it.enabled }) {
                     setStatus("A ligar aos conectores…")
                     val (list, failed) = loadTools()
                     setStatus(null)
@@ -1722,7 +1730,7 @@ class ChatViewModel(private val app: Application) {
                 } else emptyList()
                 // /imagem descricao: gera logo a imagem, sem passar pelo modelo de texto
                 val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
-                if (lastUser.startsWith("/imagem", ignoreCase = true)) {
+                if (pedidoImagem.isEmpty() && lastUser.startsWith("/imagem", ignoreCase = true)) {
                     val desc = lastUser.substringAfter(' ', "").trim()
                     // Com uma imagem anexada, /imagem <instrução> transforma essa imagem em vez de gerar uma nova
                     val anexo = history.lastOrNull { it.role == "user" }?.attachments?.firstOrNull { it.isImage }
@@ -1760,9 +1768,9 @@ class ChatViewModel(private val app: Application) {
                     synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
                     return@launch
                 }
-                val imageTool = aEditar.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
+                val imageTool = aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
-                val payload = if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
+                val payload = if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
                 val toolUses = mutableListOf<ToolUse>()
                 var viaProxy = true
                 var attempt = 0
@@ -2435,7 +2443,7 @@ class ChatViewModel(private val app: Application) {
         if (fotos.isNotEmpty()) return if (model.startsWith("ia_local_media.") || pedidoEditarImagem(txt)) fotos else emptyList()
         val anterior = history.lastOrNull { it.role == "assistant" } ?: return emptyList()
         val temImagem = anterior.images.isNotEmpty() || anterior.displayed().content.contains("](data:image/")
-        val continua = temImagem && !CRIAR_NOVA.containsMatchIn(txt) && pedidoEditarImagem(txt)
+        val continua = temImagem && !CRIAR_NOVA.containsMatchIn(txt) && !OUTRA_VEZ.containsMatchIn(txt) && (pedidoEditarImagem(txt) || (txt.length <= 120 && !txt.endsWith("?") && CORRECAO.containsMatchIn(txt)))
         return if (model == EDIT_MODEL || continua) listOfNotNull(ultimaImagem(history)) else emptyList()
     }
 
@@ -2459,21 +2467,48 @@ class ChatViewModel(private val app: Application) {
     }
 
     /** O editor so precisa da instrucao e das fotos (sem historico nem instrucoes de sistema). */
-    private fun editPayload(instrucao: String, fotos: List<Attachment>): JSONArray {
+    /** Pedido de uma imagem nova para o portatil, ou "" se a mensagem nao for isso. */
+    private fun imagemNova(history: List<Message>, model: String): String {
+        if (IMAGE_MODEL !in _ui.value.models || model == EDIT_MODEL || model == "ia_local_media.video") return ""
+        val user = history.lastOrNull { it.role == "user" } ?: return ""
+        if (user.attachments.isNotEmpty()) return ""
+        val t = user.content.trim()
+        if (model.startsWith("ia_local_media.")) return t.takeIf { !it.startsWith("/") }.orEmpty()
+        if (imageEngineFor() != ImageEngine.LOCAL) return ""
+        if (t.startsWith("/imagem", ignoreCase = true)) return t.substringAfter(' ', "").trim()
+        if (!_ui.value.settings.imagesInChat || t.length > 1500) return ""
+        val ultima = history.lastOrNull { it.role == "assistant" }
+        if (OUTRA_VEZ.containsMatchIn(t) && ultima != null && (ultima.images.isNotEmpty() || ultima.displayed().content.contains("](data:image/"))) return t
+        val n = QuickCommands.normalize(t)
+        // Um documento, uma pagina ou um jogo "com imagens" nao e um pedido de imagem
+        if (Regex("\\b(html|pagina|site|pdf|word|powerpoint|apresentacao|diapositivos|slides|excel|documento|relatorio|jogo|app|aplicacao|codigo|programa|svg|video|como (se )?(faz|cria|gera)\\w*|prompt)\\b").containsMatchIn(n)) return ""
+        return t.takeIf { Regex("^(ok |agora |entao |podes |consegues |quero que (me )?|preciso que (me )?)?(cri[ae]\\w*|faz\\w*|ger[ae]\\w*|desenh\\w*|quero|queria|preciso de|da me|mostra me|imagina|pinta\\w*|ilustra\\w*)( me)?( so| ai| la)?( (um|uma|o|a|outra|outro|mais uma|duas|umas))?( nova| novo| bonita| bonito| pequena| linda)? (imagem|imagens|foto|fotografia|desenho|ilustracao|cartaz|poster|convite|postal|logotipo|logo|icone|banner|capa|papel de parede|fundo de ecra|retrato|caricatura|pintura|miniatura)\\b").containsMatchIn(n) || Regex("^desenha( me)? ").containsMatchIn(n) }.orEmpty()
+    }
+
+    private fun editPayload(instrucao: String, fotos: List<Attachment>, history: List<Message>): JSONArray {
         val parts = JSONArray().put(JSONObject().put("type", "text").put("text", instrucao.trim()))
         fotos.forEach { f ->
             parts.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:${f.mime};base64,${f.base64}")))
         }
-        return JSONArray().put(JSONObject().put("role", "user").put("content", parts))
+        // Os pedidos anteriores (so o texto): sem eles "mais pequeno" ou "agora de noite" nao se percebiam
+        val out = JSONArray()
+        history.filter { it.role == "user" }.dropLast(1).takeLast(5).map { it.content.trim() }.filter { it.isNotBlank() }.forEach { q ->
+            out.put(JSONObject().put("role", "user").put("content", q.take(600)))
+            out.put(JSONObject().put("role", "assistant").put("content", "Feito."))
+        }
+        return out.put(JSONObject().put("role", "user").put("content", if (fotos.isEmpty()) instrucao.trim() else parts))
     }
 
     /** Com a imagem pronta, tira as linhas de andamento ("A processar... 42s", instrucao em ingles, pausa do Qwen4). */
     private fun limparProgresso(t: String): String = t.lines().filterNot { l ->
         val x = l.trim()
-        !x.startsWith("![") && (x.startsWith("A editar ") || x.startsWith("A processar") || x.startsWith("A gerar ") || x.startsWith("A preparar ") ||
+        !x.startsWith("![") && (x.startsWith("A editar ") || x.startsWith("A processar") || x.startsWith("A gerar ") || x.startsWith("A preparar ") || x.startsWith("A perceber ") ||
             x.startsWith("Sem imagem anexada") || x.startsWith("*Instrucao usada") || x.startsWith("*Desenho:") || x.startsWith("*Pedido usado") || x.startsWith("*(O Qwen4"))
     }.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
 
+    /** Depois de uma imagem: "agora de noite", "mais escuro", "sem o chapéu", "ficou grande demais", "não era esse". */
+    private val CORRECAO = Regex("(?i)^\\W*(agora|mas|mais|menos|sem|com|igual|s[oó]|ficou|est[aá] (muito|demasiado|t[aã]o)|falta|n[aã]o era|o outro|a outra pessoa|um pouco|quero (o|a|os|as|mais|menos|que))\\b")
+    private val OUTRA_VEZ = Regex("(?i)^\\W*(outra|mais uma|tenta (outra vez|de novo)|de novo|outra vez|outra vers[aã]o)\\W*$")
     private val CRIAR_NOVA = Regex("(?i)\\b(cria|criar|gera|gerar|desenha|desenhar|nova imagem|outra imagem|imagem nova|faz(er)? (um|uma|outra?)|make a|create|draw)\\b")
 
     /** Verdadeiro se o texto pede para ALTERAR a imagem anexada (e nao para a descrever ou analisar). */

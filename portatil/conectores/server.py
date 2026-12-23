@@ -1794,7 +1794,7 @@ def _modulo_imagens():
         esp = importlib.util.spec_from_file_location("ia_local_media", f)
         m = importlib.util.module_from_spec(esp)
         esp.loader.exec_module(m)
-        return m if hasattr(m, "_com_texto") else None
+        return m if hasattr(m, "_plano_criar") else None
     except Exception:
         return None
 
@@ -1810,18 +1810,22 @@ def gerar_imagem(descricao: str, formato: str = "quadrado", texto: str = "") -> 
         return "O ComfyUI nao esta a correr no portatil. Liga-o pela bandeja (icone Imagens) e tenta outra vez."
     w, h = FORMATOS_IMAGEM.get(formato, FORMATOS_IMAGEM["quadrado"])
     # O texto nao e desenhado pelo modelo (saia em ingles e com letras trocadas): escreve-se por cima, em portugues
-    mod, textos, original = _modulo_imagens(), [], descricao
+    mod, textos, original, evitar = _modulo_imagens(), [], descricao, ""
     if mod:
         try:
-            textos = [t.strip() for t in re.split(r"[\n|]", texto) if t.strip()][:3] or mod._textos_da_imagem(descricao)
-            if textos:
-                descricao = mod._melhorar_pedido(descricao, "image", True)
+            plano = mod._plano_criar(descricao)
+            textos = [t.strip() for t in re.split(r"[\n|]", texto) if t.strip()][:3] or plano["textos"]
+            descricao, evitar = plano["prompt"], plano["evitar"]
+            if textos and not plano["textos"]:
+                descricao = mod._sem_letras(descricao)
+            if formato == "quadrado":
+                w, h = FORMATOS_IMAGEM[plano["formato"]]
         except Exception:
             textos = []
     wf = {
         "1": {"class_type": "CheckpointLoaderSimple", "inputs": {"ckpt_name": _ckpt_imagem()}},
         "2": {"class_type": "CLIPTextEncode", "inputs": {"text": descricao, "clip": ["1", 1]}},
-        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": "blurry, low quality, watermark, text, distorted", "clip": ["1", 1]}},
+        "3": {"class_type": "CLIPTextEncode", "inputs": {"text": (evitar + ", " if evitar else "") + "blurry, low quality, watermark, text, distorted", "clip": ["1", 1]}},
         "4": {"class_type": "EmptyLatentImage", "inputs": {"width": w, "height": h, "batch_size": 1}},
         "5": {"class_type": "KSampler", "inputs": {
             "model": ["1", 0], "positive": ["2", 0], "negative": ["3", 0], "latent_image": ["4", 0],
