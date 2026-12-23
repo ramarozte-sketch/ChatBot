@@ -146,6 +146,12 @@ data class UiState(
     val streamingElsewhere: Boolean get() = streaming && !streamingHere
 }
 
+internal const val GPU_MSG = "a placa gráfica do portátil está cheia com outro trabalho. Espera um minuto e toca em ↻ para tentar outra vez."
+
+/** O motor do portatil fechou-se por falta de memoria na placa grafica? */
+internal fun gpuFull(msg: String): Boolean =
+    Regex("(?i)cuda error|cuda out of memory|out of memory|llama-server process has terminated|llama runner process has terminated|0xc0000409|requires more system memory").containsMatchIn(msg)
+
 /**
  * "Cerebro" da app. Vive na aplicacao (nao no ecra), por isso as respostas continuam
  * quando sais da app; o servico em primeiro plano impede o Android de a fechar.
@@ -1214,6 +1220,21 @@ class ChatViewModel(private val app: Application) {
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         var bmp = cr.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
             ?: throw IllegalStateException("imagem inválida")
+        // As camaras gravam a foto deitada e dizem a parte como a rodar: sem isto chegava de lado a IA
+        val turn = runCatching {
+            cr.openInputStream(uri)?.use { android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1) }
+        }.getOrNull() ?: 1
+        val mx = android.graphics.Matrix()
+        when (turn) {
+            2 -> mx.setScale(-1f, 1f)
+            3 -> mx.setRotate(180f)
+            4 -> mx.setScale(1f, -1f)
+            5 -> { mx.setRotate(90f); mx.postScale(-1f, 1f) }
+            6 -> mx.setRotate(90f)
+            7 -> { mx.setRotate(-90f); mx.postScale(-1f, 1f) }
+            8 -> mx.setRotate(-90f)
+        }
+        if (!mx.isIdentity) bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, mx, true)
         val scale = maxSide.toFloat() / maxOf(bmp.width, bmp.height)
         if (scale < 1f) {
             bmp = Bitmap.createScaledBitmap(bmp, (bmp.width * scale).toInt(), (bmp.height * scale).toInt(), true)
@@ -1875,6 +1896,12 @@ class ChatViewModel(private val app: Application) {
         return msg.content
     }
 
+    /** O portatil tem outro pedido a meio? Na duvida (nao se consegue saber), considera-se que sim. */
+    private suspend fun laptopIsBusy(): Boolean = runCatching {
+        val (base, key) = laptopTarget() ?: return true
+        JSONArray(laptop.call(base, key, "fila")).length() > 0
+    }.getOrDefault(true)
+
     private fun isConnectionError(e: Throwable): Boolean =
         e is ConnectException || e is SocketTimeoutException || e is UnknownHostException || e is NoRouteToHostException ||
             (e.cause?.let { isConnectionError(it) } ?: false)
@@ -1887,6 +1914,7 @@ class ChatViewModel(private val app: Application) {
         job = viewModelScope.launch {
             val text = StringBuilder()
             val think = StringBuilder()
+            var qwenPaused = false
             var lastUi = 0L
             var firstAt = 0L
             var usage = 0
@@ -2000,6 +2028,7 @@ class ChatViewModel(private val app: Application) {
                 var emptyRetry = false
                 var modelFallback = false
                 var modelRetry = false
+                var gpuTry = 0
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
@@ -2040,6 +2069,21 @@ class ChatViewModel(private val app: Application) {
                             viaProxy = false
                             continue
                         }
+                        // O Ollama fecha-se a arrancar quando a placa grafica esta cheia (depois de uma imagem, ou com o Qwen4 ligado):
+                        // primeiro larga-se o que o ComfyUI guarda; se nao chegar, o Qwen4 faz uma pausa ate ao fim desta resposta
+                        if (!isCloud && firstAt == 0L && gpuTry < 2 && !realModel.startsWith("ia_local_media.") && gpuFull(msg)) {
+                            gpuTry++
+                            setStatus("A libertar a placa gráfica do portátil…")
+                            val heavy = gpuTry == 2
+                            // Nunca se para o Qwen4 se for ele a responder, ou se estiver a tratar de outro pedido
+                            if (heavy && (realModel.startsWith("qwen4") || realModel.startsWith("ia_local_auto") || laptopIsBusy())) throw IOException(GPU_MSG)
+                            if (heavy) qwenPaused = true
+                            laptopAction(if (heavy) "gpu-pesado" else "gpu")
+                            delay(if (heavy) 5000 else 3000)
+                            setStatus(null)
+                            continue
+                        }
+                        if (gpuFull(msg)) throw IOException(GPU_MSG)
                         // O modelo escolhido nao esta disponivel agora (ex.: Qwen4 rapido do llama.cpp parado ou em pausa
                         // durante uma edicao de imagem): responde com o Automatico ou outro modelo local, em vez de dar erro
                         if (!isCloud && firstAt == 0L && !modelFallback && Regex("(?i)model .*(not found|was not found)|modelo .*n[aã]o encontrado").containsMatchIn(msg)) {
@@ -2154,6 +2198,7 @@ class ChatViewModel(private val app: Application) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
                 watcher.cancel()
+                if (qwenPaused) viewModelScope.launch { laptopAction("retomar-llama") }
                 _ui.update { it.copy(laptopBusy = null) }
                 val finalText = synchronized(text) { text.toString() }
                     .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
@@ -2269,8 +2314,12 @@ class ChatViewModel(private val app: Application) {
         val links = if (st.settings.autoReadLinks) {
             LINK_RE.findAll(user.content).map { it.value.trimEnd('.', ',', ')', ';', '!', '?') }.distinct().take(2).toList()
         } else emptyList()
-        val doSearch = st.settings.webSearch && worthSearching(user.content) && !cur.model.startsWith("ia_local_media.") &&
-            !(user.attachments.any { it.isImage } && pedidoEditarImagem(user.content))
+        // Fotografias e imagens nao precisam da web (atrasava, e mostrava sites de cartoes de Natal), a nao ser que se peca mesmo
+        val before = cur.messages.take(idx).lastOrNull { it.role == "assistant" }
+        val aboutPicture = user.attachments.any { it.isImage } || imagemNova(cur.messages.take(idx + 1), cur.model).isNotEmpty() ||
+            (before != null && (before.images.isNotEmpty() || before.displayed().content.contains("](data:image/")) && pedidoEditarImagem(user.content))
+        val asksWeb = Regex("(?i)\\b(pesquisa\\w*|na internet|na web|na net|online)\\b").containsMatchIn(user.content)
+        val doSearch = st.settings.webSearch && worthSearching(user.content) && !cur.model.startsWith("ia_local_media.") && (!aboutPicture || asksWeb)
         if (links.isEmpty() && !doSearch) return
 
         val ctx = StringBuilder()

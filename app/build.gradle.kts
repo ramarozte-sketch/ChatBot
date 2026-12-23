@@ -12,8 +12,8 @@ android {
         applicationId = "pt.rui.chatlocal"
         minSdk = 26
         targetSdk = 35
-        versionCode = 24
-        versionName = "6.1.1"
+        versionCode = 25
+        versionName = "6.1.2"
     }
 
     // Chave fixa: permite instalar versoes novas por cima das antigas

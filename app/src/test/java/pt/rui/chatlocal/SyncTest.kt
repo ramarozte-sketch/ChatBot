@@ -28,6 +28,7 @@ import pt.rui.chatlocal.ui.ChatViewModel
 
 /** A sincronizacao das conversas, com a app verdadeira contra um chat do portatil simulado (que junta o historico como o Open WebUI 0.14). */
 @RunWith(RobolectricTestRunner::class)
+@org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
 @Config(sdk = [34], application = Application::class)
 class SyncTest {
     private val app: Application get() = RuntimeEnvironment.getApplication()
@@ -36,6 +37,9 @@ class SyncTest {
     private val log = java.util.Collections.synchronizedList(mutableListOf<String>())
     private var clock = 1000L
     private var next = 1
+    /** Quantas vezes o Ollama falha por falta de memoria na placa antes de responder. */
+    private var gpuFails = 0
+    private var busy = "[]"
 
     private fun res(o: Any, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(o.toString())
 
@@ -48,6 +52,9 @@ class SyncTest {
                 val id = p.removePrefix("/api/v1/chats/").substringBefore('/').substringBefore('?')
                 when {
                     p == "/api/models" -> res(JSONObject("""{"data":[{"id":"qwen4-q4"}]}"""))
+                    p.startsWith("/estado/acao") -> res(JSONObject().put("resultado", "ok"))
+                    p.startsWith("/estado/fila") -> MockResponse().setHeader("Content-Type", "application/json").setBody(busy)
+                    p == "/api/chat/completions" && gpuFails > 0 -> { gpuFails--; res(JSONObject("""{"error":{"message":"llama-server process has terminated: exit status 0xc0000409: CUDA error: shared object initialization failed"}}"""), 500) }
                     p == "/api/chat/completions" -> {
                         if (JSONObject(request.body.readUtf8()).optBoolean("stream"))
                             MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"content\":\"resposta\"}}]}\n\ndata: [DONE]\n\n")
@@ -230,5 +237,40 @@ class SyncTest {
         until("as duas") { !vm.ui.value.streaming && vm.ui.value.conversations.size == 2 }
         vm.deleteChat(c.id); Store.flush()
         until("so uma") { vm.ui.value.conversations.size == 1 && Store(app).loadConversations().none { it.id == c.id } }
+    }
+
+    @Test
+    fun placaGraficaCheia() {
+        val url = server.url("/").toString().trimEnd('/')
+        Store(app).saveConnectors(listOf(pt.rui.chatlocal.data.Connector(name = "PC", url = "$url/mcp", auth = "k", builtIn = true)))
+        val vm = ChatViewModel(app)
+        fun ask(t: String): Message { vm.newChat(); vm.selectModel("qwen3.5:9b"); assertTrue(vm.send(t)); until("fim de $t") { !vm.ui.value.streaming }; return vm.ui.value.current!!.messages.last() }
+        fun actions() = synchronized(chats) { log.filter { "/estado/acao" in it }.map { it.substringAfter("a=").substringBefore('&') } }
+        gpuFails = 1
+        assertEquals("resposta", ask("um").content)
+        assertEquals(listOf("gpu"), actions())
+        gpuFails = 2
+        assertEquals("resposta", ask("dois").content)
+        until("qwen4 retomado") { actions() == listOf("gpu", "gpu", "gpu-pesado", "retomar-llama") }
+        // Outro pedido a meio no portatil: nao se para o Qwen4, e o erro percebe-se
+        gpuFails = 9; busy = """[{"id":"x"}]"""
+        val m = ask("tres")
+        assertTrue(m.error && "placa gráfica" in m.content && "CUDA" !in m.content)
+        assertEquals(1, actions().count { it == "gpu-pesado" })
+        gpuFails = 0
+    }
+
+    @Test
+    fun fotoDeitada() {
+        val b = android.graphics.Bitmap.createBitmap(40, 20, android.graphics.Bitmap.Config.ARGB_8888)
+        val f = java.io.File(app.cacheDir, "f.jpg"); f.outputStream().use { b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, it) }
+        android.media.ExifInterface(f.path).apply { setAttribute(android.media.ExifInterface.TAG_ORIENTATION, "6"); saveAttributes() }
+        val vm = ChatViewModel(app)
+        vm.addImage(android.net.Uri.fromFile(f))
+        until("anexo") { vm.ui.value.attachments.isNotEmpty() }
+        val d = android.util.Base64.decode(vm.ui.value.attachments.single().base64, 0)
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(d, 0, d.size, o)
+        assertEquals(20 to 40, o.outWidth to o.outHeight)
     }
 }
