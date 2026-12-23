@@ -48,6 +48,27 @@ P.conectores_guardar({'id':'chrome','campos':{'chrome_sites':'https://ramarozte-
 ok('sites',N._sites()==['ramarozte-sketch.github.io','exemplo.pt'] and not N.permitido('https://a.exemplo.pt/') and N.permitido('https://maexemplo.pt') and N.permitido('https://exemplo.pt.mau.com'),N._sites())
 ok('experimentar','pronto' in P.testar_conector('chrome'),'')
 P.conectores_guardar({'id':'chrome','ligado':False}); ok('desligado','desligado' in tool('chrome_abrir',url='app.html'))
+# codigo dos projetos: escrita e arranque
+import zipfile,io
+J="""<!doctype html><meta charset=utf-8><button onclick="jogar()">Jogar</button><div id=f style="display:none;width:90px;height:90px">FOGO</div>
+<script src="motor.js"></script><script>
+function jogar(){ document.getElementById('f').style.display='block'; }
+function disparar(){ if(motor){ let x=1; x++; } }
+document.getElementById('f').addEventListener('touchstart',()=>disparar());
+</script>"""
+ok('escrita boa',not N.erros_codigo('a.html',J)); x=N.erros_codigo('a.html',J.replace('x++; }','x++;')); ok('escrita partida','end of input' in x and 'function disparar' in x,x)
+ok('recusa partir',S._verificar_codigo('a.html',J.encode(),J.replace('x++; }','x++;'))[0].startswith('NAO gravei'))
+class Z:
+    status_code=200
+    def __init__(s,b): s.content=b
+def app(html):
+    b=io.BytesIO(); z=zipfile.ZipFile(b,'w')
+    for n,c in (('app/src/main/assets/j.html',html),('app/src/main/java/M.kt','w.loadUrl("file:///android_asset/j.html")'),('app/src/main/AndroidManifest.xml','landscape'),('.github/workflows/a.yml','- run: curl -fL https://unpkg.com/m.js -o app/src/main/assets/motor.js')): z.writestr('r-1/'+n,c)
+    z.close(); g,h=S._gh,S.httpx.get; S._gh=lambda *a,**k:Z(b.getvalue()); S.httpx.get=lambda *a,**k:Z(b'var motor=1')
+    try: return S._experimentar_projeto({'full_name':'r/x','size':9},'a')
+    finally: S._gh,S.httpx.get=g,h
+x=app(J); ok('app boa','sem erros' in x and '2 botoes' in x,x); x=app(J.replace('let x','const x')); ok('erro ao disparar','FOGO' in x and 'constant variable' in x and 'j.html, linha 4' in x,x)
+ok('pasta do teste volta a fechar',N.permitido('file:///C:/x/j.html' if os.name=='nt' else 'file:///tmp/j.html')!='')
 # comandos no portatil: programas deixados em segundo plano, perguntas e tempo esgotado
 win=os.name=='nt'
 def cmd(c,s): 

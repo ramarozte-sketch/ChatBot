@@ -582,6 +582,71 @@ def _ler_repo(repo: str, caminho: str, ref: str = "") -> tuple:
     return git, sha, dentro, (_abrir_zip(dados).read(dentro) if dentro else dados), dados
 
 
+def _verificar_codigo(caminho: str, antes: bytes, novo: str) -> tuple:
+    """(recusar, nota). So recusa o que estraga: um ficheiro que ja estava partido pode ser arranjado aos poucos."""
+    nav = getattr(pessoal, "navegador", None)
+    if not nav or not caminho.lower().endswith((".html", ".htm", ".js", ".mjs")):
+        return "", ""
+    try:
+        e = nav.erros_codigo(caminho, novo)
+        if not e:
+            return "", ""
+        if antes and nav.erros_codigo(caminho, antes.decode("utf-8", "replace")):
+            return "", f" ATENCAO: o ficheiro ainda tem um erro de escrita que o impede de funcionar ({e}). Corrige-o antes de compilar."
+        return f"NAO gravei: com esta alteracao o codigo deixava de funcionar. {e} Corrige o excerto e tenta outra vez.", ""
+    except Exception as x:
+        print("verificar codigo:", x)
+        return "", ""
+
+
+_CDN = re.compile(r"https://(?:cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com)/[^\s\"']+")
+
+
+def _experimentar_projeto(repo: dict, sha: str) -> str:
+    """Se a app for uma pagina dentro de um WebView, abre-a no Chrome do portatil: compilar nao apanha os erros de JavaScript."""
+    import zipfile
+    nav = getattr(pessoal, "navegador", None)
+    if not nav or int(repo.get("size") or 0) > 60_000:
+        return ""
+    try:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+            with zipfile.ZipFile(io.BytesIO(_gh("GET", f"/repos/{repo['full_name']}/zipball/{sha}").content)) as z:
+                nomes = [n for n in z.namelist() if not n.endswith("/")]
+                fonte = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if n.endswith((".kt", ".java")) and "/src/main/" in n)
+                m = re.search(r"file:///android_asset/([\w./-]+\.html?)", fonte)
+                pag = next((n for n in nomes if m and n.endswith("/src/main/assets/" + m[1])), "")
+                if not pag:
+                    return ""
+                base = pag[:pag.index("/src/main/assets/")] + "/src/main/assets/"
+                raiz = (Path(d) / "app").resolve()
+                for n in nomes:
+                    alvo = (raiz / n[len(base):]).resolve() if n.startswith(base) else None
+                    if alvo and raiz in alvo.parents:
+                        alvo.parent.mkdir(parents=True, exist_ok=True)
+                        alvo.write_bytes(z.read(n))
+                yml = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if "/.github/workflows/" in n)
+                man = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if n.endswith("/src/main/AndroidManifest.xml"))
+            # Ficheiros que so aparecem na compilacao (ex.: curl ... -o app/src/main/assets/three.min.js)
+            for linha in yml.splitlines():
+                u, o = _CDN.search(linha), re.search(r"/src/main/assets/([\w./-]+)", linha)
+                if u and o and ("curl" in linha or "wget" in linha):
+                    alvo = (raiz / o[1]).resolve()
+                    if raiz in alvo.parents and not alvo.exists():
+                        g = httpx.get(u[0], timeout=30, follow_redirects=True)
+                        if g.status_code == 200 and len(g.content) < 10_000_000:
+                            alvo.parent.mkdir(parents=True, exist_ok=True)
+                            alvo.write_bytes(g.content)
+            pontes = re.findall(r"addJavascriptInterface\([^\"]*\"(\w+)\"", fonte)   # so existem dentro do Android
+            n, erros = nav.experimentar_app(raiz, raiz / m[1], "landscape" in man.lower(), pontes)
+    except Exception as x:
+        print("experimentar projeto:", x)
+        return ""
+    if erros:
+        return (" ATENCAO: a app ainda NAO funciona, nao digas que esta pronta. Experimentei-a no Chrome do portatil e deu erro " + "; ".join(erros)
+                + ". Le essa zona com github_ler, corrige com github_editar e chama github_compilar outra vez.")
+    return f" Experimentei-a no Chrome do portatil: abriu e toquei em {n} botoes sem erros." if n else " Abri-a no Chrome do portatil sem erros."
+
+
 def _historico(tipo: str, alvo: dict, antes: bytes | None, depois: bytes, conversa: str | None = None) -> None:
     """Para se poder ver a diferenca e anular (pagina Alteracoes)."""
     if pessoal:
@@ -905,9 +970,12 @@ def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str
     if len(atual) > 3000 and len(conteudo) < len(atual) * 0.4:
         return (f"NAO gravei: o ficheiro atual tem {len(atual)} caracteres e o novo so {len(conteudo)}, por isso ia perder-se codigo. "
                 "Usa github_editar para mudar so as partes necessarias.")
+    recusa, nota = _verificar_codigo(dentro or git, atual if atual or not dentro else b"", conteudo)
+    if recusa:
+        return recusa
     c = _gravar_repo(repo, git, sha, dentro, conteudo.encode("utf-8"), dados, mensagem, ramo)
     _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual if atual or (sha and not dentro) else None, conteudo.encode("utf-8"))
-    return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''}. Para obter o APK com esta alteracao usa github_compilar."
+    return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''}. Para obter o APK com esta alteracao usa github_compilar." + nota
 
 
 def _trocar(texto: str, procurar: str, substituir: str) -> tuple:
@@ -959,9 +1027,12 @@ def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str
     if novo == texto.replace("\r\n", "\n"):
         return "Nada mudou: o texto novo e igual ao que la estava."
     final = (novo.replace("\n", "\r\n") if crlf else novo).encode("utf-8")
+    recusa, nota = _verificar_codigo(dentro or git, atual, novo)
+    if recusa:
+        return recusa
     c = _gravar_repo(repo, git, sha, dentro, final, dados, mensagem or f"Altera {(dentro or git).split('/')[-1]}", ramo)
     _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual, final)
-    return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''} alterado. Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK."
+    return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''} alterado. Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK." + nota
 
 
 _YAML_APK = """name: Compilar APK
@@ -1056,7 +1127,7 @@ def _compilar(projeto: str, espera: float, passo: float = 6) -> str:
             if not arts or any(not a.get("expired") for a in arts):
                 r = _obter_apk(nome, run)
                 if r.startswith("Aqui"):
-                    return "O codigo atual ja estava compilado. " + r
+                    return "O codigo atual ja estava compilado. " + r + _experimentar_projeto(repo, sha)
                 return r
         run = None   # cancelada, ou o APK ja foi apagado pelo GitHub: compila outra vez
     if run and run["status"] == "completed" and run.get("conclusion") == "failure" and (run.get("updated_at") or "") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1800)):
@@ -1072,7 +1143,7 @@ def _compilar(projeto: str, espera: float, passo: float = 6) -> str:
     if not run or run["status"] != "completed":
         return f"AINDA A COMPILAR no GitHub ({nome}). Chama github_compilar outra vez com o mesmo projeto para continuar a espera; nao digas que ja esta pronto."
     if run.get("conclusion") == "success":
-        return "Compilado com sucesso. " + _obter_apk(nome, run)
+        return "Compilado com sucesso. " + _obter_apk(nome, run) + _experimentar_projeto(repo, sha)
     if run.get("conclusion") == "failure":
         return (f"A COMPILACAO FALHOU ({nome}, commit {sha[:7]}). Corrige estes erros com github_editar e volta a chamar github_compilar; "
                 "nao entregues um APK antigo como se fosse o novo.\n" + _erros_run(nome, run["id"], 9000))

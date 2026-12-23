@@ -8,6 +8,8 @@ import ipaddress
 import json
 import os
 import re
+import subprocess
+import tempfile
 import threading
 import time
 import unicodedata
@@ -50,7 +52,7 @@ def permitido(url: str) -> str:
     if u.scheme == "file":
         p = unquote(u.path)
         p = Path(p.lstrip("/") if os.name == "nt" else p).resolve()
-        return "" if S.FICHEIROS_DIR.resolve() in p.parents else "so se abrem ficheiros criados nas conversas"
+        return "" if S.FICHEIROS_DIR.resolve() in p.parents or (_e.get("pasta") and _e["pasta"] in p.parents) else "so se abrem ficheiros criados nas conversas"
     if u.scheme not in ("http", "https") or not u.hostname:
         return "endereco invalido"
     h = u.hostname.lower().rstrip(".")
@@ -652,6 +654,173 @@ def chrome_testes_guardados(nome: str = "", apagar: bool = False) -> str:
                 P._gravar("chrome_testes.json", novo)
         saida.append(f"### {n}\n" + (rel if not ok or len(quais) == 1 else rel.split("\n", 1)[0]))
     return (f"{bons} de {len(quais[:20])} testes passaram.\n\n" if len(quais) > 1 else "") + "\n\n".join(saida)
+
+
+# ---------------------------------------------------------------- codigo dos projetos: ver se esta inteiro e se a app arranca
+def _node() -> str:
+    """O Playwright ja traz o Node: serve para ler JavaScript sem instalar mais nada."""
+    try:
+        import playwright
+        f = Path(playwright.__file__).parent / "driver" / ("node.exe" if os.name == "nt" else "node")
+        return str(f) if f.is_file() else ""
+    except Exception:
+        return ""
+
+
+def _le_js(codigo: str, modulo: bool = False) -> str:
+    """'' se o codigo se le bem; senao 'linha N: erro'."""
+    no = _node()
+    if not no:
+        return ""
+    with tempfile.TemporaryDirectory() as d:
+        f = Path(d) / ("x.mjs" if modulo else "x.cjs")
+        f.write_text(codigo, encoding="utf-8")
+        try:
+            q = subprocess.run([no, "--check", str(f)], capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20,
+                               stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        except (OSError, subprocess.TimeoutExpired):
+            return ""
+    m = re.search(r"^(\w*Error: .+)$", q.stderr, re.M)
+    if q.returncode == 0 or not m:
+        return ""
+    if not modulo and re.search(r"import statement|token 'export'|import\.meta|await is only valid", m[1]):
+        return _le_js(codigo, True)
+    n = re.search(r"x\.[cm]js:(\d+)", q.stderr)
+    return f"linha {n[1] if n else '?'}: {m[1]}"
+
+
+def _onde_abre(codigo: str) -> str:
+    """'Unexpected end of input' aponta sempre para o fim: procura a funcao que ficou por fechar."""
+    pos = [m.start() for m in re.finditer(r"^(?:async )?function \w+", codigo, re.M)]
+    a, b = 0, len(pos)
+    while a < b:   # a primeira funcao antes da qual o codigo ja nao fecha
+        m = (a + b) // 2
+        if "end of input" in _le_js(codigo[:pos[m]]):
+            b = m
+        else:
+            a = m + 1
+    if not a:
+        return ""
+    k = pos[a - 1]
+    return f" Falta fechar uma chaveta ou parenteses na {codigo[k:].split('(')[0].strip()} (comeca na linha {codigo.count(chr(10), 0, k) + 1})."
+
+
+def erros_codigo(nome: str, texto: str) -> str:
+    """Erros de escrita no JavaScript de um ficheiro .html ou .js. So le, nao corre nada."""
+    ext, zonas = Path(nome).suffix.lower(), []
+    if len(texto) > 3_000_000:
+        return ""
+    if ext in (".js", ".mjs"):
+        zonas = [(texto, ext == ".mjs")]
+    elif ext in (".html", ".htm"):
+        for m in re.finditer(r"<script\b([^>]*)>(.*?)(</script\s*>|\Z)", texto, re.S | re.I):
+            tipo = re.search(r"\btype\s*=\s*[\"']?([^\"'\s>]+)", m[1], re.I)
+            tipo = tipo[1].lower() if tipo else ""
+            if tipo not in ("", "module", "text/javascript", "application/javascript"):
+                continue
+            if not m[3]:
+                return f"linha {texto.count(chr(10), 0, m.start()) + 1}: falta o </script> desta zona (o ficheiro esta cortado)."
+            if re.search(r"\bsrc\s*=", m[1], re.I) or not m[2].strip():
+                continue
+            # Linhas vazias antes, para os numeros de linha serem os do ficheiro
+            zonas.append(("\n" * texto.count("\n", 0, m.start(2)) + m[2], tipo == "module"))
+    for z, mod in zonas:
+        if "{%" in z or "<?php" in z:
+            continue
+        e = _le_js(z, mod)
+        if e and not re.search(r"Unexpected token '<'", e):   # JSX
+            return e + (_onde_abre(z) if "end of input" in e else "")
+    return ""
+
+
+# Toma nota dos elementos com codigo ligado ao toque, que nao sao botoes de verdade
+_JS_TOQUES = """(() => {
+  const els = new Set(), a = EventTarget.prototype.addEventListener;
+  EventTarget.prototype.addEventListener = function (t, ...r) {
+    if (this instanceof Element && this !== document.body && this !== document.documentElement && ['touchstart', 'pointerdown', 'mousedown', 'click'].includes(t)) els.add(this);
+    return a.call(this, t, ...r);
+  };
+  window.__iaToques = () => [...els].filter(e => {
+    if (!e.isConnected || e.matches('button,a,input,select,textarea,canvas,[onclick]')) return false;
+    const r = e.getBoundingClientRect(), s = getComputedStyle(e), n = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+    return r.width > 8 && r.height > 8 && r.width * r.height < innerWidth * innerHeight / 3 && s.visibility !== 'hidden' && n && e.contains(n);
+  }).map(e => { const r = e.getBoundingClientRect(); return [(e.innerText || e.id || '').trim().slice(0, 40), r.x + r.width / 2, r.y + r.height / 2]; });
+})()"""
+
+
+def experimentar_app(pasta: Path, pagina: Path, deitado: bool, ignorar: list) -> tuple:
+    """Abre a pagina de uma app no Chrome e carrega nos botoes, como quem a comeca a usar. Devolve (quantos botoes, erros)."""
+    def f():
+        fim, feitos, erros = time.time() + 45, 0, []
+        _e["pasta"] = pasta.resolve()
+        try:
+            p = _nova_pagina("880x412" if deitado else "telemovel")
+            quando = ["ao abrir"]
+            p.add_init_script(_JS_TOQUES)
+
+            def erro(x):
+                m = re.search(r"([\w.-]+\.(?:html?|js)):(\d+)", str(getattr(x, "stack", "") or ""))
+                e = f"{quando[0]}: {str(x).splitlines()[0][:200]}" + (f" ({m[1]}, linha {m[2]})" if m else "")
+                if e not in erros and not any(re.search(r"\b" + re.escape(i) + r"\b", str(x)) for i in ignorar):
+                    erros.append(e)
+            p.on("pageerror", erro)
+
+            def abrir():
+                p.goto(pagina.resolve().as_uri(), wait_until="load", timeout=15000)
+                p.wait_for_timeout(500)
+                return _controlos_botoes(p)
+
+            def tocar(c):
+                loc = p.locator(f'[data-ia-n="{c["n"]}"]').first
+                if not loc.is_visible():
+                    return False
+                quando[0] = f"depois de tocar em \u00ab{c['nome'] or 'botao'}\u00bb"
+                loc.tap(timeout=1200)
+                return True
+            for i in range(min(4, len(abrir()))):
+                if erros or time.time() > fim:
+                    break
+                cs = abrir() if i else _controlos_botoes(p)
+                try:
+                    if i >= len(cs) or not tocar(cs[i]):
+                        continue
+                    feitos += 1
+                    p.wait_for_timeout(1500)
+                    # O que apareceu depois (disparar, saltar, trocar...)
+                    for c in _controlos_botoes(p)[:6]:
+                        if erros or time.time() > fim:
+                            break
+                        try:
+                            feitos += bool(tocar(c))
+                        except Exception:
+                            pass
+                        p.wait_for_timeout(250)
+                    # Botoes que so reagem ao dedo (FOGO, saltar...)
+                    for nome, x, y in p.evaluate("() => window.__iaToques ? window.__iaToques() : []")[:6]:
+                        if erros or time.time() > fim:
+                            break
+                        if _PERIGO.search(_norm(nome)):
+                            continue
+                        quando[0] = f"depois de tocar em \u00ab{nome or 'botao'}\u00bb"
+                        p.touchscreen.tap(x, y)
+                        feitos += 1
+                        p.wait_for_timeout(250)
+                    p.wait_for_timeout(2500 if deitado else 800)
+                except Exception:
+                    continue
+        finally:
+            _e["pasta"], _e["t"] = None, time.time()
+            try:
+                _e["ctx"].close()
+            except Exception:
+                pass
+            _e.update(ctx=None, pag=None)
+        return feitos, erros[:5]
+    return _fio.submit(f).result(120)
+
+
+def _controlos_botoes(p) -> list:
+    return [c for c in _controlos(p) if c["tipo"] == "botao" and not c["off"] and not _PERIGO.search(_norm(c["nome"]))]
 
 
 def experimentar() -> str:
