@@ -58,15 +58,16 @@ def bloqueios(nome):
     sh('logcat -c')
 def toque(p,w): sh('input tap %d %d'%p); time.sleep(w)
 sh(f'am force-stop {P}'); sh('logcat -c'); time.sleep(1)
-sh(f'am start -W -n {P}/.MainActivity'); time.sleep(3)
+sh('input keyevent 3'); time.sleep(8); sh(f'am start -W -n {P}/.MainActivity'); time.sleep(5)
 menu=(70,210)
 def volta(n):
     for k in range(n):
-        toque(menu,1.0); toque((400,1330+130*(k%4)),1.6)      # abrir uma conversa da lista
+        sh(f'cmd statusbar collapse; am start -n {P}/.MainActivity'); time.sleep(.6)
+        toque(menu,1.0); toque((400,rec+110+145*(k%4)),1.6)      # abrir uma conversa da lista
         for _ in range(3): sh('input swipe 500 700 500 1700 200'); time.sleep(.4)
         toque(menu,1.0); toque(defs,1.2); toque((400,700),.8); sh('input keyevent 4'); time.sleep(.6); sh('input keyevent 4'); time.sleep(.8)
         toque(menu,1.0); toque(imgs,1.2); sh('input keyevent 4'); time.sleep(.8)
-toque(menu,1.5); defs=find('Definições'); imgs=find('Imagens'); print('pontos',defs,imgs); shot('menu'); sh('input keyevent 4'); time.sleep(1)
+sh('cmd statusbar collapse'); toque(menu,1.5); defs=find('Definições'); imgs=find('Imagens'); rec=(find('Recentes') or (0,1230))[1]; print('pontos',defs,imgs,rec); shot('menu'); sh('input keyevent 4'); time.sleep(1)
 volta(4); bloqueios(tag+' a importar 30 conversas e a navegar')
 for _ in range(10):
     n=int(sh(f'ls /data/data/{P}/files/chats | wc -l') or 0)
@@ -76,7 +77,7 @@ print('CONVERSAS',n)
 sh(f'am force-stop {P}'); time.sleep(1); sh('logcat -c')
 print('ARRANQUE',tag,re.findall(r'TotalTime: \d+',sh(f'am start -W -n {P}/.MainActivity'))); time.sleep(4); bloqueios(tag+' abrir a app com as conversas')
 shot('chat'); volta(8); bloqueios(tag+' navegar com sincronizacao')
-toque(menu,1.5); shot('lista'); toque((400,1330),2.5); shot('conversa')
+toque(menu,1.5); shot('lista'); toque((400,rec+110),2.5); shot('conversa')
 sh('input swipe 500 700 500 1700 200'); time.sleep(2); shot('conversa2')
 l=sh('logcat -d'); print('ERROS',tag,'\n'.join(re.findall(r'.*(?:FATAL|E AndroidRuntime: |ANR in|E ChatLocal|W ChatLocal).*',l)[:30]) or 'nenhum')
 print('CONVERSAS',sh(f'ls /data/data/{P}/files/chats | grep -c json').strip())
