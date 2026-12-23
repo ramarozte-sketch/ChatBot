@@ -153,7 +153,7 @@ fun SettingsScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
                 when (page) {
-                    "portatil" -> LaptopPage(d, vm, st, onBack)
+                    "portatil" -> LaptopPage(d, vm, onBack)
                     "nuvem" -> CloudPage(d, vm)
                     "modelo" -> ModelPage(d, vm, st)
                     "memoria" -> MemoryPage(d, vm, st)
