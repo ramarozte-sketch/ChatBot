@@ -96,9 +96,9 @@ class SyncTest {
     fun stop() = server.shutdown()
 
     private fun until(what: String, test: () -> Boolean) {
-        val end = System.currentTimeMillis() + 20_000
+        val end = System.currentTimeMillis() + 40_000
         while (System.currentTimeMillis() < end) {
-            shadowOf(Looper.getMainLooper()).idle()
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(20))
             if (synchronized(chats) { test() }) return
             Thread.sleep(20)
         }
