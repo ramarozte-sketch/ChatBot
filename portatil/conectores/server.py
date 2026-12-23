@@ -2444,6 +2444,103 @@ def instalar_modelos(pedido: dict) -> str:
 
 
 
+# ----------------------------------------------------------------------
+# Modos de energia do Legion (os mesmos do Fn+Q) e do Windows. A funcao da Lenovo exige administrador: o instalador deixa quatro
+# tarefas do Windows com comandos fixos, que esta conta pode correr; aqui so se escolhe qual.
+# ----------------------------------------------------------------------
+_MODOS_ENERGIA = {"economico": ("Económico", 1, "961cc777-2547-4f9d-8174-7d86181b8a7a"), "equilibrado": ("Equilibrado", 2, "00000000-0000-0000-0000-000000000000"),
+                  "desempenho": ("Desempenho", 3, "ded574b5-45a0-4f42-8737-46345c09c238")}
+_ENERGIA_EST = Path(os.environ.get("ProgramData") or "C:/ProgramData") / "IA-Local-energia" / "estado.json"
+_energia_lido = {"t": 0.0}
+
+
+def _plano_windows(novo: str = "") -> str:
+    """Le (ou muda) o modo de energia do Windows. Devolve o GUID, ou '' se nao se souber."""
+    if os.name != "nt":
+        return ""
+    import ctypes
+    import uuid
+    try:
+        dll = ctypes.WinDLL("powrprof.dll")
+        if novo:
+            # O GUID vai por valor: em 64 bits o Windows recebe-o como ponteiro para os 16 bytes
+            dll.PowerSetActiveOverlayScheme(ctypes.byref((ctypes.c_ubyte * 16).from_buffer_copy(uuid.UUID(novo).bytes_le)))
+        b = (ctypes.c_ubyte * 16)()
+        return str(uuid.UUID(bytes_le=bytes(b))) if dll.PowerGetActualOverlayScheme(ctypes.byref(b)) == 0 else ""
+    except Exception:
+        return ""
+
+
+def _tarefa_energia(nome: str) -> bool:
+    if os.name != "nt":
+        return False
+    try:
+        return subprocess.run(["schtasks", "/run", "/tn", f"IA Local (energia {nome})"], capture_output=True, timeout=15, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _energia_ficheiro() -> dict:
+    try:
+        d = json.loads(_ENERGIA_EST.read_text(encoding="utf-8-sig"))
+        return {"modo": int(d.get("modo") or 0), "erro": str(d.get("erro") or ""), "quando": float(d.get("quando") or 0), "pedido": int(d.get("pedido") or 0)}
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def energia_estado(reler: bool = True) -> dict:
+    """Modo atual: o do Legion se se souber; senao o do Windows."""
+    if reler and time.time() - _energia_lido["t"] > 60:   # o Fn+Q pode te-lo mudado
+        _energia_lido["t"] = time.time()
+        t0 = time.time()
+        if _tarefa_energia("ler"):
+            while time.time() - t0 < 5 and _ENERGIA_EST.is_file() and _ENERGIA_EST.stat().st_mtime < t0 - 1:
+                time.sleep(0.25)
+    d, win = _energia_ficheiro(), _plano_windows()
+    legion = bool(d and d["modo"])
+    m = next((k for k, v in _MODOS_ENERGIA.items() if (v[1] == d["modo"] if legion else v[2] == win)), "")
+    r = {"modo": m, "nome": _MODOS_ENERGIA[m][0] if m else ("Personalizado" if legion else ""), "legion": legion, "a_corrente": _a_corrente()}
+    g = _cmd_out(["nvidia-smi", "--query-gpu=enforced.power.limit", "--format=csv,noheader,nounits"])
+    try:
+        r["placa_w"] = round(float(g.split()[0]))
+    except (ValueError, IndexError):
+        pass
+    return r
+
+
+def energia_mudar(modo: str) -> str:
+    import unicodedata
+    m = unicodedata.normalize("NFKD", str(modo or "").lower()).encode("ascii", "ignore").decode().strip()
+    m = next((k for k, ps in (("economico", ("econom", "silenc", "poup", "quiet", "eco")), ("equilibrado", ("equilib", "balanc", "normal", "autom")),
+                              ("desempenho", ("desemp", "perform", "maxim", "rapid", "turbo"))) if any(p in m for p in ps)), "")
+    if not m:
+        return "Modo desconhecido. Usa: economico, equilibrado ou desempenho."
+    if os.name != "nt":
+        raise RuntimeError("Os modos de energia so funcionam no Windows")
+    nome, valor, guid = _MODOS_ENERGIA[m]
+    if m == "desempenho" and not _a_corrente():
+        return "Nao mudei: o modo Desempenho so funciona com o portatil ligado a corrente. Liga o carregador e tenta outra vez."
+    t0, legion, porque = time.time(), False, ""
+    if _tarefa_energia(m):
+        while time.time() - t0 < 12:
+            time.sleep(0.3)
+            d = _energia_ficheiro()
+            if d and d["pedido"] == valor and _ENERGIA_EST.stat().st_mtime >= t0 - 1:
+                legion, porque = d["modo"] == valor, d["erro"]
+                break
+        else:
+            porque = "o portatil nao respondeu a tempo"
+    else:
+        porque = "falta a permissao: corre o instalador no portatil e aceita o pedido de administrador"
+    _energia_lido["t"] = time.time()
+    win = _plano_windows(guid) == guid
+    if legion:
+        return f"Modo {nome} ligado no portatil" + ("." if win else " (as ventoinhas e a potencia mudaram; o modo do Windows ficou como estava).")
+    if win:
+        return f"So mudei o modo do Windows para {nome}. O modo do Legion (Fn+Q) ficou como estava: {porque or 'o portatil recusou'}."
+    raise RuntimeError(f"Nao consegui mudar o modo de energia: {porque or 'o Windows recusou'}")
+
+
 def estado_portatil() -> dict:
     info: dict[str, Any] = {"servicos": {}}
     for k, v in _servicos().items():
@@ -2477,6 +2574,8 @@ def estado_portatil() -> dict:
         pass
     fs = _cmd_out([_tailscale(), "funnel", "status"])
     info["funnel"] = "https://" in fs
+    if os.name == "nt":
+        info["energia"] = energia_estado()
     return info
 
 
@@ -2685,6 +2784,17 @@ def pc_reiniciar_servico(servico: str) -> str:
 def pc_libertar_gpu() -> str:
     """Descarrega os modelos de texto e de imagem da memoria da placa grafica."""
     return libertar_gpu()
+
+
+@mcp.tool(title="PC: modo de energia", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
+def pc_modo_energia(modo: str = "") -> str:
+    """Muda o modo de energia do portatil (o mesmo do Fn+Q do Legion). modo = economico (silencioso, gasta menos), equilibrado ou desempenho (mais rapido a responder e a
+    criar imagens; mais ruido; so ligado a corrente). Vazio = diz so qual esta ligado. Usa-a para "poe o portatil em modo economico", "liga a performance"."""
+    if modo.strip():
+        return energia_mudar(modo)
+    e = energia_estado()
+    return (f"Modo atual: {e['nome'] or 'desconhecido'}" + ("" if e["legion"] else " (so o do Windows; o do Legion ainda nao esta disponivel)")
+            + (f". Limite da placa grafica: {e['placa_w']} W" if e.get("placa_w") else "") + ("." if e["a_corrente"] else ". O portatil esta na bateria."))
 
 
 @mcp.tool(title="PC: pôr o portátil a dormir", annotations=ACT)
@@ -3791,6 +3901,8 @@ class ChaveDeAcesso:
                     res = await asyncio.to_thread(libertar_gpu, True)
                 elif a == "retomar-llama":
                     res = retomar_llama()
+                elif a == "energia":
+                    res = await asyncio.to_thread(energia_mudar, sv)
                 elif a == "dormir":
                     res = dormir()
                 elif a == "atualizar":

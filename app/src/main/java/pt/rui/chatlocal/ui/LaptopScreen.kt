@@ -179,6 +179,31 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
                 }
             }
 
+            if (error == null) i?.optJSONObject("energia")?.let { e ->
+                Card {
+                    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("Modo de energia", style = MaterialTheme.typography.titleMedium)
+                        val atual = e.optString("modo")
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            listOf("economico" to "Económico", "equilibrado" to "Equilibrado", "desempenho" to "Desempenho").forEach { (id, nome) ->
+                                FilterChip(selected = atual == id, onClick = { act("energia", id) }, label = { Text(nome) })
+                            }
+                        }
+                        val w = e.optInt("placa_w")
+                        Text(
+                            when {
+                                !e.optBoolean("legion") -> "Só muda o modo do Windows. Para mudar também o do Legion (Fn+Q), corre o instalador no portátil e aceita o pedido de administrador."
+                                atual.isBlank() -> "Está num modo personalizado do Legion."
+                                atual == "economico" -> "Silencioso e gasta menos, mas as respostas e as imagens demoram mais."
+                                atual == "desempenho" -> "Mais rápido a responder e a criar imagens. Faz mais ruído."
+                                else -> "O portátil ajusta-se ao que está a fazer."
+                            } + (if (w > 0) " Placa gráfica até $w W." else "") + (if (!e.optBoolean("a_corrente", true)) " O Desempenho só funciona com o carregador ligado." else ""),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
             UpdateCard(upd, updError, onInstall = { confirmUpdate = true })
             Button(onClick = { showMonitor = true }, modifier = Modifier.fillMaxWidth()) { Text("Monitor IA Local (recursos e velocidade dos modelos)") }
             Button(

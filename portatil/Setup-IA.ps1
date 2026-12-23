@@ -1089,12 +1089,77 @@ if ($okGrande -and $modeloPrincipal -match '^qwen4') {
   else { Aviso "Nao consegui criar a variante afinada do Qwen4; fica com as definicoes por defeito." }
 }
 Ok "Modelo principal: $modeloPrincipal"
+# Modelo rapido na placa: por omissao o Ollama deixa camadas no processador (reserva ~1,9 GB da placa, sobretudo para ler imagens).
+# Mede tres formas (como esta; so os nucleos rapidos do processador; tudo na placa, com a leitura de imagens no processador) e fica com a melhor.
+function Medir-Ollama($modelo, $op) {
+  $o = @{ num_predict = 220; temperature = 0 }
+  foreach ($k in $op.Keys) { $o[$k] = $op[$k] }
+  $melhor = 0.0
+  foreach ($vez in 1, 2) {
+    $c = @{ model = $modelo; prompt = 'Explica em varios paragrafos como funciona a energia solar numa casa em Portugal.'; stream = $false; think = $false; keep_alive = '2m'; options = $o } | ConvertTo-Json -Depth 5
+    $r = Invoke-RestMethod 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json; charset=utf-8' -Body $c -TimeoutSec 240
+    if ([int]$r.eval_count -ge 60 -and [double]$r.eval_duration -gt 0) { $melhor = [Math]::Max($melhor, [int]$r.eval_count / ([double]$r.eval_duration / 1e9)) }
+  }
+  return [Math]::Round($melhor, 1)
+}
+function Largar-Ollama { try { foreach ($m in @((Invoke-RestMethod 'http://127.0.0.1:11434/api/ps' -TimeoutSec 5).models)) { Invoke-RestMethod 'http://127.0.0.1:11434/api/generate' -Method Post -ContentType 'application/json' -Body (@{ model = $m.name; keep_alive = 0 } | ConvertTo-Json) -TimeoutSec 30 | Out-Null } } catch { }; Start-Sleep -Seconds 3 }
+function Placa-Livre { try { return [int](((& nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits) | Select-Object -First 1).Trim()) } catch { return 0 } }
+function Reiniciar-Ollama { Parar-Ollama; Start-Process $ollama -ArgumentList 'serve' -WindowStyle Hidden; return (Esperar-Ollama 60) }
+function Definir-Mmproj($v) { [Environment]::SetEnvironmentVariable('LLAMA_ARG_MMPROJ_OFFLOAD', $v, 'User'); if ($v) { $env:LLAMA_ARG_MMPROJ_OFFLOAD = $v } else { Remove-Item Env:LLAMA_ARG_MMPROJ_OFFLOAD -ErrorAction SilentlyContinue } }
+function Afinar-Rapido {
+  $mR = [string]$escolha.rapido
+  if (-not $okRapido -or -not $mR -or $mR -match 'llamacpp') { return }
+  $fAf = Join-Path $HOME 'open-webui\ollama-afinado.json'
+  $nV = 'ia-placa-embed'   # (com "embed" no nome fica fora das listas de modelos para conversar)
+  $info = (Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 15).models
+  $dig = [string](@($info | Where-Object { $_.name -eq $mR })[0].digest)
+  $vOl = [string](Invoke-RestMethod 'http://127.0.0.1:11434/api/version' -TimeoutSec 5).version
+  $chave = "$mR|$dig|$vOl|$($escolha.contexto)|1"
+  try { $ant = Get-Content -LiteralPath $fAf -Raw -ErrorAction Stop | ConvertFrom-Json } catch { $ant = $null }
+  if ($ant -and $ant.chave -eq $chave -and (-not $ant.variante -or @($info | Where-Object { $_.name -like "$nV*" }))) { Ok "Modelo rapido ja afinado ($($ant.resumo))"; return }
+  Write-Host "  A medir a melhor forma de correr o $mR neste portatil (2 a 4 minutos)..."; Emitir 'INFO' "A medir a melhor forma de correr o $mR (2 a 4 minutos)"
+  $ctx = [int]$escolha.contexto; if ($ctx -lt 4096) { $ctx = 32768 }
+  Definir-Mmproj $null
+  if (-not (Reiniciar-Ollama)) { return }
+  $base = 0.0; $fios = 0.0; $placa = 0.0; $min = 0
+  $nP = 0; try { $cpu = @(Get-CimInstance Win32_Processor)[0]; $nP = [int]($cpu.NumberOfLogicalProcessors - $cpu.NumberOfCores) } catch { }   # so os nucleos rapidos tem dois fios
+  try { $base = Medir-Ollama $mR @{ num_ctx = $ctx } } catch { Write-Host "  medida base: $($_.Exception.Message)" }
+  if ($base -le 0) { Aviso "Nao consegui medir o $mR; fica como estava."; return }
+  if ($nP -ge 4 -and $nP -le 16) { try { $fios = Medir-Ollama $mR @{ num_ctx = $ctx; num_thread = $nP } } catch { Write-Host "  medida nucleos rapidos: $($_.Exception.Message)" } }
+  Largar-Ollama
+  Definir-Mmproj '0'
+  if (Reiniciar-Ollama) {
+    $l0 = Placa-Livre
+    try {
+      $placa = Medir-Ollama $mR @{ num_ctx = $ctx; num_gpu = 99 }
+      $l1 = Placa-Livre
+      $min = ($l0 - $l1) + 500
+      if ($l0 -le 0 -or $l1 -lt 350) { Write-Host "  tudo na placa: so sobravam $l1 MB, nao uso"; $placa = 0.0 }
+    } catch { Write-Host "  medida tudo na placa: $($_.Exception.Message)"; $placa = 0.0 }
+  }
+  $res = [ordered]@{ chave = $chave; modelo = $mR; variante = ''; opcoes = @{}; vram_min = 0; base = $base; nucleos_rapidos = $fios; placa = $placa; resumo = '' }
+  if ($placa -gt $base * 1.08 -and $placa -ge $fios) { $res.opcoes = [ordered]@{ num_gpu = 99 }; $res.vram_min = $min }
+  elseif ($fios -gt $base * 1.08) { $res.opcoes = [ordered]@{ num_thread = $nP } }
+  if ($res.opcoes.Count) {
+    $mfV = Join-Path $env:TEMP 'Modelfile-ia-placa'
+    Escrever-Utf8 $mfV ((@("FROM $mR", "PARAMETER num_ctx $ctx") + @($res.opcoes.Keys | ForEach-Object { "PARAMETER $_ $($res.opcoes[$_])" })) -join "`n")
+    & $ollama create $nV -f $mfV 2>&1 | Out-Host
+    if ($LASTEXITCODE -eq 0) { $res.variante = $nV } else { $res.opcoes = @{} }
+  }
+  $med = "como estava $base, so nucleos rapidos $fios, tudo na placa $placa tok/s"
+  $res.resumo = if ($res.opcoes.Contains('num_gpu')) { "tudo na placa; $med" } elseif ($res.opcoes.Contains('num_thread')) { "$nP nucleos rapidos; $med" } else { "fica como estava; $med" }
+  if (-not $res.opcoes.Contains('num_gpu')) { Definir-Mmproj $null; [void](Reiniciar-Ollama) } else { Largar-Ollama }
+  Escrever-Utf8 $fAf ($res | ConvertTo-Json -Depth 4)
+  Ok "Modelo rapido afinado: $($res.resumo)"
+}
+try { Afinar-Rapido } catch { Aviso "Afinacao do modelo rapido: $($_.Exception.Message). Fica como estava."; try { Definir-Mmproj $null; [void](Reiniciar-Ollama) } catch { } }
+
 
 # Opcional: remover do Ollama os modelos que nao foram escolhidos (so se tudo o que foi escolhido ficou instalado)
 if ((Resp 'removerModelos' $false) -and -not $SemModeloGrande -and $okRapido -and $okGrande) {
   try {
     $norm = { param($n) ([string]$n) -replace ':latest$', '' }
-    $manter = @(@($escolha.rapido, $escolha.grande, 'nomic-embed-text', $modeloPrincipal) + $(if ($modeloPrincipal -match '^qwen4' -and $modeloPrincipal -notmatch 'llamacpp') { @('qwen4-rapido') } else { @() }) + @($escolha.extras)) | Where-Object { $_ -and $_ -notmatch 'llamacpp' } | ForEach-Object { & $norm $_ }
+    $manter = @(@($escolha.rapido, $escolha.grande, 'nomic-embed-text', 'ia-placa-embed', $modeloPrincipal) + $(if ($modeloPrincipal -match '^qwen4' -and $modeloPrincipal -notmatch 'llamacpp') { @('qwen4-rapido') } else { @() }) + @($escolha.extras)) | Where-Object { $_ -and $_ -notmatch 'llamacpp' } | ForEach-Object { & $norm $_ }
     $tags = (Invoke-RestMethod 'http://127.0.0.1:11434/api/tags' -TimeoutSec 15).models
     $libertado = 0
     foreach ($t in $tags) {
@@ -2058,7 +2123,7 @@ if (Test-Path $lock) { try { if (Get-Process -Id ([int]((Get-Content $lock -Raw)
 $desl = @(); $fd = Join-Path $HOME 'IA-Local-desligado.txt'; if (Test-Path $fd) { $desl = @(Get-Content $fd) }
 $lad = $env:LOCALAPPDATA; if (-not $lad) { $lad = Join-Path $HOME 'AppData\Local' }
 # Variaveis da conta (pasta dos modelos, contexto...) tambem antes de alguem entrar na conta
-foreach ($v in 'OLLAMA_MODELS', 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_FLASH_ATTENTION', 'OLLAMA_KV_CACHE_TYPE', 'OLLAMA_KEEP_ALIVE', 'OLLAMA_HOST', 'OLLAMA_NUM_PARALLEL', 'OLLAMA_MAX_LOADED_MODELS') {
+foreach ($v in 'OLLAMA_MODELS', 'OLLAMA_CONTEXT_LENGTH', 'OLLAMA_FLASH_ATTENTION', 'OLLAMA_KV_CACHE_TYPE', 'OLLAMA_KEEP_ALIVE', 'OLLAMA_HOST', 'OLLAMA_NUM_PARALLEL', 'OLLAMA_MAX_LOADED_MODELS', 'LLAMA_ARG_MMPROJ_OFFLOAD') {
   $x = [Environment]::GetEnvironmentVariable($v, 'User'); if ($x) { Set-Item "env:$v" $x }
 }
 if (-not (Escuta 11434) -and ($desl -notcontains 'ollama')) {
@@ -2408,6 +2473,66 @@ if (-not (Get-ScheduledTask -TaskName '$tarefaNome' -ErrorAction SilentlyContinu
     Aviso "Nao foi possivel criar a tarefa de arranque (permissao recusada?). Depois de um reinicio tens de entrar na conta do Windows."
   }
 }
+# ---------------------------------------------------------------
+# Modos de energia (Economico, Equilibrado, Desempenho) a partir do telemovel e do chat. A funcao da Lenovo que o Fn+Q usa so aceita
+# administradores: ficam quatro tarefas so a pedido, cada uma com um comando fixo (nao recebem nada de fora), que a tua conta pode correr.
+$energiaBase = @'
+$ErrorActionPreference = 'Stop'
+$d = Join-Path $env:ProgramData 'IA-Local-energia'
+if (-not (Test-Path $d)) { New-Item -ItemType Directory -Force $d | Out-Null }
+& icacls.exe $d /inheritance:r /grant '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' | Out-Null
+$pedido = __MODO__
+$r = [ordered]@{ pedido = $pedido; modo = 0; erro = ''; quando = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() }
+try {
+  $g = Get-CimInstance -Namespace root\WMI -ClassName LENOVO_GAMEZONE_DATA | Select-Object -First 1
+  if (-not $g) { throw 'sem LENOVO_GAMEZONE_DATA' }
+  if ($pedido -gt 0) { Invoke-CimMethod -InputObject $g -MethodName SetSmartFanMode -Arguments @{ Data = [uint32]$pedido } | Out-Null }
+  for ($i = 0; $i -lt 12; $i++) {
+    $r.modo = [int](Invoke-CimMethod -InputObject $g -MethodName GetSmartFanMode).Data
+    if ($pedido -eq 0 -or $r.modo -eq $pedido) { break }
+    Start-Sleep -Milliseconds 250
+  }
+} catch { $r.erro = [string]$_.Exception.Message }
+$t = Join-Path $d 'estado.tmp'
+[IO.File]::WriteAllText($t, ($r | ConvertTo-Json -Compress))
+Move-Item $t (Join-Path $d 'estado.json') -Force
+'@
+$energiaMarcaT = Join-Path $HOME 'IA-Local-energia-tarefas.txt'
+$utilE = [Security.Principal.WindowsIdentity]::GetCurrent().Name -replace "'", "''"
+$linhasE = @("`$sid = (New-Object Security.Principal.NTAccount('$utilE')).Translate([Security.Principal.SecurityIdentifier]).Value", '$svc = New-Object -ComObject Schedule.Service; $svc.Connect()', '$falhas = 0')
+foreach ($par in @(@('ler', 0), @('economico', 1), @('equilibrado', 2), @('desempenho', 3))) {
+  $b64E = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($energiaBase.Replace('__MODO__', "$($par[1])")))
+  $nT = "IA Local (energia $($par[0]))"
+  $linhasE += @"
+`$a = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -EncodedCommand $b64E'
+`$p = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -LogonType ServiceAccount -RunLevel Highest
+`$s = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 1)
+Register-ScheduledTask -TaskName '$nT' -Action `$a -Principal `$p -Settings `$s -Force | Out-Null
+try {
+  `$tk = `$svc.GetFolder('\').GetTask('$nT'); `$sd = `$tk.GetSecurityDescriptor(4)
+  if (`$sd -notmatch [regex]::Escape(`$sid)) { `$tk.SetSecurityDescriptor(`$sd + "(A;;GRGX;;;`$sid)", 0) }
+} catch { `$falhas++ }
+if (-not (Get-ScheduledTask -TaskName '$nT' -ErrorAction SilentlyContinue)) { `$falhas++ }
+"@
+}
+$linhasE += 'exit $falhas'
+$energiaScript = $linhasE -join "`r`n"
+$energiaHash = [BitConverter]::ToString([Security.Cryptography.SHA1]::Create().ComputeHash([Text.Encoding]::UTF8.GetBytes($energiaScript))) -replace '-', ''
+$marcaE = if (Test-Path $energiaMarcaT) { ([IO.File]::ReadAllText($energiaMarcaT)).Trim() } else { '' }
+if ($marcaE -eq $energiaHash) { Ok "Modos de energia prontos (Economico, Equilibrado, Desempenho)" }
+else {
+  # O comando nao cabe na linha de comandos do pedido de administrador (limite do Windows): vai por um ficheiro, conferido pelo seu hash
+  $fE = Join-Path $env:TEMP ('ia-energia-' + [Guid]::NewGuid().ToString('N') + '.ps1')
+  Escrever-Utf8 $fE $energiaScript
+  $hE = (Get-FileHash -LiteralPath $fE -Algorithm SHA256).Hash
+  $cmdE = "`$c = [IO.File]::ReadAllBytes('$($fE -replace "'", "''")'); `$h = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash(`$c)) -replace '-', ''; if (`$h -ne '$hE') { exit 9 }; & ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString(`$c).TrimStart([char]0xFEFF)))"
+  if (Executar-Admin $cmdE) {
+    Escrever-Utf8 $energiaMarcaT $energiaHash
+    Ok "Modos de energia prontos (Economico, Equilibrado, Desempenho): muda-os na app ou pede no chat"
+  } else { Aviso "Os modos de energia ficaram por ligar (permissao de administrador recusada ou sem ninguem no portatil). Corre o instalador no portatil e aceita o pedido." }
+  Remove-Item -LiteralPath $fE -Force -ErrorAction SilentlyContinue
+}
+
 # Servicos que ficaram a correr na sessao 0 (o Windows nao deixou para-los no inicio): fecha-os agora, para arrancarem
 # na tua sessao com o codigo novo (e para o "Desligar tudo" do Painel os conseguir fechar)
 $sessao0 = @(foreach ($pt in 8080, 8188, 8765, 8081, 11434) { Get-NetTCPConnection -LocalPort $pt -State Listen -ErrorAction SilentlyContinue | Where-Object { (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).SessionId -eq 0 } })

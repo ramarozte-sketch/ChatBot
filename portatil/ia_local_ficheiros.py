@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.2
+version: 7.3
 """
 import asyncio
 import difflib
@@ -682,6 +682,22 @@ def _ram_livre_mb() -> int:
         return int(m.livre >> 20) if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(m)) else 0
     except Exception:
         return 0
+
+
+def _opcoes_afinadas(modelo: str) -> dict:
+    """Opcoes com que este modelo do Ollama anda mais depressa neste portatil (medidas pelo instalador), se agora couberem na placa."""
+    try:
+        d = json.loads((Path.home() / "open-webui" / "ollama-afinado.json").read_text(encoding="utf-8-sig"))
+        op = {k: int(v) for k, v in (d.get("opcoes") or {}).items() if k in ("num_gpu", "num_thread")}
+        if d.get("modelo") != modelo or not op or not int(d.get("vram_min") or 0):
+            return op if d.get("modelo") == modelo else {}
+        ps = httpx.get("http://127.0.0.1:11434/api/ps", timeout=4).json().get("models") or []
+        s = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=6,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        livre = int(s.split()[0]) + sum(int(m.get("size_vram") or 0) for m in ps) // 1048576
+        return op if livre >= int(d["vram_min"]) else {}
+    except Exception:
+        return {}
 
 
 async def _dar_ram() -> None:
@@ -2354,6 +2370,8 @@ class Filter:
             # Contexto suficiente nos modelos Ollama (por omissao 4k-8k: "the prompt is longer than the context length" ao analisar projetos)
             op = body.get("options") if isinstance(body.get("options"), dict) else {}
             op.setdefault("num_ctx", 32768)
+            for k, v in (await asyncio.to_thread(_opcoes_afinadas, str(body.get("model") or ""))).items():
+                op.setdefault(k, v)
             body["options"] = op
             if body.get("messages"):
                 body["messages"], _ = _caber(list(body["messages"]), max(4000, int(op.get("num_ctx") or 32768) * 6 // 10), None, _chat_id(body))

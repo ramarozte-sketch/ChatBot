@@ -48,6 +48,14 @@ object QuickCommands {
         apkProject(n)?.let { return tool("github_apk", "Ir buscar o APK de $it", "projeto" to it) }
         if (n.isEmpty() || n.length > 80) return null
         fun r(p: String) = Regex("^$p$").matchEntire(n)
+        // "poe o portatil em modo economico", "liga o modo desempenho", "modo performance"
+        r("(?:(?:poe|mete|liga|ligar|ativa|muda|passa|coloca) )?(?:o (?:portatil|pc|computador) (?:em|no|para|para o) )?(?:(?:o|em|no|para|para o) )?modo (?:de )?(economico|economia|silencioso|poupanca|equilibrado|normal|desempenho|performance|turbo)(?: (?:no|do) (?:portatil|pc|computador))?")
+            // Sem dizer "portatil", so as palavras que nao podem ser outra coisa
+            ?.takeIf { it.groupValues[1] in setOf("economico", "desempenho", "performance") || Regex("\\b(portatil|pc|computador)\\b").containsMatchIn(n) }
+            ?.let { m ->
+                val modo = when (m.groupValues[1]) { "equilibrado", "normal" -> "equilibrado"; "desempenho", "performance", "turbo" -> "desempenho"; else -> "economico" }
+                return tool("pc_modo_energia", "Pôr o portátil em modo $modo", "modo" to modo)
+            }
         r("(tranca|trancar|fecha|fechar) $CARRO")?.let { return tool("tesla_trancas", "Trancar o carro", "trancar" to true) }
         r("(destranca|destrancar|abre|abrir) $CARRO")?.let { return tool("tesla_trancas", "Destrancar o carro", "trancar" to false) }
         r("(liga|ligar|poe|mete) $CLIMA( do carro| no carro)?( a| para| nos)? ?(\\d{2})?( graus)?")?.let { m ->

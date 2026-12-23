@@ -2,11 +2,12 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 2.0
+version: 2.1
 """
 import json
 import re
 import threading
+import time
 from pathlib import Path
 
 import httpx
@@ -122,6 +123,49 @@ def _modelos_instalados() -> list:
     return [m for m in r if "embed" not in m["name"].lower()]
 
 
+def _vram_livre_mb() -> int:
+    try:
+        import subprocess
+        s = subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=6,
+                           creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+        return int(s.split()[0])
+    except Exception:
+        return 0
+
+
+def _afinado(modelo: str) -> str:
+    """A forma mais rapida de correr este modelo, medida pelo instalador (ex.: todo na placa), se agora couber. Senao, o proprio modelo."""
+    try:
+        d = json.loads((Path.home() / "open-webui" / "ollama-afinado.json").read_text(encoding="utf-8-sig"))
+        v = d.get("variante") or ""
+        if not v or d.get("modelo") != modelo:
+            return modelo
+        ps = httpx.get(f"{OLLAMA}/api/ps", timeout=4).json().get("models") or []
+        if any(str(m.get("name")).startswith(v) for m in ps) or not int(d.get("vram_min") or 0):
+            return v
+        livre = _vram_livre_mb() + sum(int(m.get("size_vram") or 0) for m in ps) // 1048576   # o que o Ollama tem carregado sai para dar lugar
+        return v if livre >= int(d["vram_min"]) else modelo
+    except Exception:
+        return modelo
+
+
+def _pausar_qwen4() -> None:
+    """Num projeto do GitHub trabalha o modelo rapido; os dois nao cabem na placa, por isso o Qwen4 espera (volta sozinho depois)."""
+    f = Path.home() / "IA-Local-pausa-llama.txt"
+    try:
+        if httpx.get(f"{LLAMA}/health", timeout=3).status_code == 200:
+            c = json.loads((Path.home() / "conectores" / "config.json").read_text(encoding="utf-8-sig"))
+            httpx.post(f"http://127.0.0.1:{c.get('porta') or 8765}/estado/acao", params={"a": "gpu-pesado"}, headers={"Authorization": f"Bearer {c.get('token')}"}, timeout=60)
+    except Exception:
+        pass
+    try:
+        ate = time.time() + 15 * 60
+        if f.exists() and float(f.read_text(encoding="utf-8").strip() or 0) < ate:
+            f.write_text(str(int(ate)), encoding="utf-8")
+    except Exception:
+        pass
+
+
 def _escolher_modelos(instalados: list) -> tuple:
     """(rapido, grande): do ficheiro de configuracao se existirem no Ollama; senao pelo tamanho."""
     nomes = {m["name"] for m in instalados}
@@ -132,7 +176,7 @@ def _escolher_modelos(instalados: list) -> tuple:
     g = str(cfg.get("grande") or "")
     if g.startswith("llamacpp:"):
         try:
-            if httpx.get(f"{LLAMA}/health", timeout=2).status_code == 200:
+            if httpx.get(f"{LLAMA}/health", timeout=5).status_code == 200:   # a meio de um pedido demora mais a responder
                 grande = g.split(":", 1)[1]
         except Exception:
             pass
@@ -194,12 +238,19 @@ class Pipe:
         texto = re.split(r"\n\n\[(?:Resultados de uma pesquisa na web|Pesquisa na web feita agora|Codigo do projeto |Conteudo lido do portatil|Partes antigas desta conversa|Instrucoes para esta resposta)", _texto(ultima), maxsplit=1)[0]
         com_pasta = "\n\n[Conteudo lido do portatil" in _texto(ultima)   # pasta do disco lida pelo filtro
         pref = str(getattr(self.valves, "preferir", "auto")).lower()
+        github = "[Isto faz-se no projeto do GitHub" in _texto(ultima)   # marca do filtro
+        parado = str(_config().get("grande") or "").startswith("llamacpp:") and grande == rapido
         if pref == "grande":
             escolhido, motivo = grande, "grande"
         elif pref == "rapido":
             escolhido, motivo = rapido, "rapido"
         elif _tem_imagem(ultima):
             escolhido, motivo = rapido, "rapido (ve imagens)"
+        elif github and any(m["name"] == rapido for m in instalados):
+            # Nos projetos do GitHub usa melhor as ferramentas; o Qwen4 insistia em comandos no portatil
+            escolhido, motivo = rapido, "projeto do GitHub"
+            if grande != rapido:
+                _pausar_qwen4()
         elif com_pasta or body.get("tools") or len(texto) > 350 or CODE_HINT.search(texto):
             escolhido, motivo = grande, "grande"
         elif grande in ("qwen4-q4", "qwen4-gsq"):
@@ -208,6 +259,8 @@ class Pipe:
             escolhido, motivo = grande, "rapido, resposta direta"
         else:
             escolhido, motivo = rapido, "rapido"
+        if parado and motivo == "grande":
+            motivo = "o Qwen4 esta parado"
         simples = motivo.startswith("rapido") and not _tem_imagem(ultima) and len(texto) <= 350 and not CODE_HINT.search(texto)
         return self._responder(body, escolhido, motivo, simples)
 
@@ -236,9 +289,10 @@ class Pipe:
                     httpx.post(f"{OLLAMA}/api/generate", json={"model": m.get("name"), "keep_alive": 0}, timeout=10)
             except Exception:
                 pass
+        motor = modelo if llama else _afinado(modelo)
         # Modelos que so raciocinam e nao escrevem resposta: repete uma vez sem raciocinio
         for tentativa in (0, 1):
-            pedido = {"model": modelo, "messages": msgs, "stream": True}
+            pedido = {"model": motor, "messages": msgs, "stream": True}
             for k in ("temperature", "top_p", "max_tokens", "stop", "seed", "presence_penalty", "frequency_penalty",
                       *(("chat_template_kwargs", "reasoning_effort", "reasoning_budget_tokens") if llama else ()),
                       *(("tools", "tool_choice") if tentativa == 0 else ())):
@@ -263,6 +317,14 @@ class Pipe:
             escreveu = False
             pensando = False
             try:
+                if motor != modelo:
+                    # Carrega ja a forma afinada: se a placa entretanto encheu, usa a normal em vez de falhar a resposta
+                    try:
+                        if httpx.post(f"{OLLAMA}/api/generate", json={"model": motor}, timeout=120).status_code != 200:
+                            raise RuntimeError("nao carregou")
+                    except Exception as e:
+                        print(f"[ia_local_auto] {motor}: {e}; uso {modelo}", flush=True)
+                        motor = pedido["model"] = modelo
                 with httpx.Client(timeout=httpx.Timeout(600, connect=10)) as cliente, _registada(cliente).stream("POST", url, json=pedido) as r:
                     if r.status_code != 200:
                         yield f"O Ollama respondeu {r.status_code}: {r.read().decode('utf-8', 'ignore')[:300]}"
