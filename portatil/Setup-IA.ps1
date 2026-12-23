@@ -122,7 +122,7 @@ function Escrever-Utf8($caminho, $texto) {
   [IO.File]::WriteAllText($caminho, $texto, (New-Object Text.UTF8Encoding $false))
 }
 
-function Descarregar($url, $destino) {
+function Descarregar($url, $destino, $chave = '') {
   # Download com progresso e retoma (se for interrompido, continua de onde parou)
   $nome = Split-Path $destino -Leaf
   for ($tent = 1; $tent -le 3; $tent++) {
@@ -135,6 +135,7 @@ function Descarregar($url, $destino) {
       $ja = 0L
       if (Test-Path $destino) { $ja = (Get-Item $destino).Length }
       $req = New-Object System.Net.Http.HttpRequestMessage 'GET', $url
+      if ($chave) { $req.Headers.Authorization = New-Object System.Net.Http.Headers.AuthenticationHeaderValue('Bearer', $chave) }   # o .NET nao a envia ao servidor para onde e redirecionado
       if ($ja -gt 0) { $req.Headers.Range = New-Object System.Net.Http.Headers.RangeHeaderValue($ja, $null) }
       $res = $cli.SendAsync($req, [System.Net.Http.HttpCompletionOption]::ResponseHeadersRead).Result
       if ([int]$res.StatusCode -eq 416) { $cli.Dispose(); return $true }   # ja estava completo
@@ -162,6 +163,7 @@ function Descarregar($url, $destino) {
     }
   }
   # Ultimo recurso: curl
+  if ($chave) { return $false }   # a chave nao pode ficar na linha de comando
   & curl.exe -L --fail --retry 3 -C - -o $destino $url
   return ($LASTEXITCODE -eq 0 -and (Test-Path $destino))
 }
@@ -458,7 +460,7 @@ if (-not $SemConectores) {
     $resp.github_token = Perguntar "Token do GitHub"
   }
 }
-foreach ($k in 'tessie_token', 'growatt_user', 'growatt_password', 'bravia_ip', 'bravia_psk', 'smartthings_token', 'github_token') {
+foreach ($k in 'tessie_token', 'growatt_user', 'growatt_password', 'bravia_ip', 'bravia_psk', 'smartthings_token', 'github_token', 'hf_token') {
   $v = Resp $k ''
   if ($v) { $resp[$k] = [string]$v }
 }
@@ -474,6 +476,7 @@ if (-not $SemTailscale) {
 }
 $querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segundo modelo de imagens, fotorrealista (RealVisXL, ~7 GB)?" $true))
 $querFlux = [bool](Resp 'flux' (PerguntarSimNao "Instalar tambem o Flux.1 schnell (imagens de muito melhor qualidade e que percebem melhor o pedido, ~12 GB; mais lento)?" $false))
+$querFlux3 = [bool](Resp 'flux3' (PerguntarSimNao "Instalar o FLUX 3 Image Klein (cria e edita imagens; o melhor para 8 GB, ~11 GB; pede uma conta gratuita no Hugging Face)?" (Test-Path (Join-Path $HOME 'ComfyUI\workflows-ia\flux3-klein.json'))))
 $querQwenEdit = [bool](Resp 'qwenedit' (PerguntarSimNao "Instalar tambem o editor de imagens Qwen-Image-Edit 2511 (equivalente aberto ao Nano Banana: edita fotos por instrucoes, ~24 GB; 1-3 min por imagem)?" $false))
 $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de videos Wan 2.2 TI2V-5B (~18 GB; lento numa placa de 8 GB)?" $false))
 # Basalt por defeito nas placas RTX 50 (Blackwell): mais rapido que o llama.cpp com a mesma qualidade (60-140 tok/s vs 20-40);
@@ -1398,6 +1401,94 @@ if ($querFlux -and $okImagens) {
   } else { Aviso "Falhou algum ficheiro do Flux. Volta a correr o instalador para retomar." }
 }
 
+# Atualiza o nucleo do ComfyUI sem mexer nos modelos, extensoes e imagens
+function Atualizar-ComfyUI($para) {
+  Write-Host "  A atualizar o ComfyUI (versao antiga sem suporte para $para)..."
+  $zipU = Join-Path $env:TEMP 'comfyui-upd.zip'
+  if (Descarregar 'https://github.com/comfyanonymous/ComfyUI/archive/refs/heads/master.zip' $zipU) {
+    $tmpU = Join-Path $env:TEMP 'comfyui-upd-extr'
+    Remove-Item $tmpU -Recurse -Force -ErrorAction SilentlyContinue
+    Expand-Archive $zipU -DestinationPath $tmpU -Force
+    $srcU = (Get-ChildItem $tmpU -Directory | Select-Object -First 1).FullName
+    # copia tudo menos os dados do utilizador (modelos, extensoes, ambiente Python, entradas/saidas)
+    Get-ChildItem -LiteralPath $srcU -Force | Where-Object { $_.Name -notin @('models', 'custom_nodes', 'venv', 'input', 'output', 'user', 'workflows-ia') } | ForEach-Object {
+      Copy-Item -LiteralPath $_.FullName -Destination $comfyDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Remove-Item $zipU, $tmpU -Recurse -Force -ErrorAction SilentlyContinue
+    & $pyComfy -m pip install -r (Join-Path $comfyDir 'requirements.txt') | Out-Host
+    Ok "ComfyUI atualizado"
+  } else { Aviso "Nao foi possivel atualizar o ComfyUI; $para pode falhar." }
+}
+
+# Estado de um ficheiro do Hugging Face: codigo HTTP e tamanho (sem o descarregar)
+function Estado-HF($url, $chave) {
+  try {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    $rq = [Net.HttpWebRequest]::Create($url)
+    $rq.Method = 'HEAD'; $rq.AllowAutoRedirect = $false; $rq.Timeout = 30000; $rq.UserAgent = 'IA-Local'
+    if ($chave) { $rq.Headers['Authorization'] = "Bearer $chave" }
+    $rs = $null
+    try { $rs = $rq.GetResponse() } catch [Net.WebException] { $rs = $_.Exception.Response; if (-not $rs) { return @{ codigo = 0; tamanho = 0L } } }
+    $c = [int]$rs.StatusCode; $t = 0L
+    if ($rs.Headers['X-Linked-Size']) { $t = [long]$rs.Headers['X-Linked-Size'] } elseif ($c -eq 200) { $t = [long]$rs.ContentLength }
+    $rs.Close()
+    return @{ codigo = $c; tamanho = $t }
+  } catch { return @{ codigo = 0; tamanho = 0L } }
+}
+
+# FLUX 3 Image Klein (int8) no ComfyUI: cria e edita com o mesmo modelo. O repositorio so abre depois de a licenca ser aceite na conta do Hugging Face
+if ($querFlux3 -and $okImagens) {
+  Write-Host "  A instalar o FLUX 3 Image Klein (~11 GB)..."
+  $hf = [string]$resp.hf_token
+  if (-not $hf) { $hf = Atual 'hf_token' }
+  $f3Pag = 'https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy'
+  $f3Fich = @(
+    @{ url = "$f3Pag/resolve/main/diffusion_models/flux3-image-klein-int8-convrot.safetensors"; pasta = 'models\diffusion_models'; nome = 'flux3-image-klein-int8-convrot.safetensors' },
+    @{ url = "$f3Pag/resolve/main/text_encoders/qwen3vl_4b_int8_convrot.safetensors"; pasta = 'models\text_encoders'; nome = 'qwen3vl_4b_int8_convrot.safetensors' },
+    @{ url = "$f3Pag/resolve/main/vae/flux2-vae.safetensors"; pasta = 'models\vae'; nome = 'flux2-vae.safetensors' }
+  )
+  $f3Wf = Join-Path $comfyDir 'workflows-ia\flux3-klein.json'
+  $f3Tem = (Test-Path $f3Wf) -and -not @($f3Fich | Where-Object { -not (Test-Path (Join-Path $comfyDir (Join-Path $_.pasta $_.nome))) }).Count
+  if ($f3Tem) { Ok "FLUX 3 Image Klein ja instalado" }
+  else {
+    $est = Estado-HF $f3Fich[0].url $hf
+    if ($hf -and $est.codigo -eq 403) {
+      # Token certo, mas a licenca ainda nao foi aceite: abre a pagina e espera
+      Write-Host "  Falta aceitar a licenca do FLUX 3: no browser que abriu, entra na tua conta e carrega em 'Agree'. Espero no maximo 5 minutos..."
+      Start-Process $f3Pag
+      for ($i = 0; $i -lt 60 -and $est.codigo -eq 403; $i++) { Start-Sleep -Seconds 5; $est = Estado-HF $f3Fich[0].url $hf }
+    }
+    $f3Ok = $est.codigo -in 200, 301, 302, 303, 307, 308
+    if (-not $f3Ok) {
+      if (-not $hf) { Aviso "FLUX 3 por instalar: falta o token do Hugging Face. Corre outra vez o instalador e cola-o no campo 'Hugging Face (FLUX 3)'." }
+      elseif ($est.codigo -eq 401) { Aviso "FLUX 3 por instalar: o Hugging Face nao aceitou o token. Cria outro (tipo Read) em https://huggingface.co/settings/tokens e corre outra vez o instalador." }
+      elseif ($est.codigo -eq 403) { Aviso "FLUX 3 por instalar: a licenca ainda nao foi aceite em $f3Pag (ou o token nao pode ler repositorios com licenca). Corre outra vez o instalador depois." }
+      else { Aviso "FLUX 3 por instalar: o Hugging Face nao respondeu (codigo $($est.codigo)). Corre outra vez o instalador para retomar." }
+    } else {
+      # Precisa do ComfyUI 0.41 ou mais recente
+      if (-not (Select-String -Path (Join-Path $comfyDir 'comfy\supported_models.py') -Pattern 'class Flux3' -Quiet -ErrorAction SilentlyContinue)) { Atualizar-ComfyUI 'FLUX 3' }
+      foreach ($f in $f3Fich) {
+        $dir3 = Join-Path $comfyDir $f.pasta
+        New-Item -ItemType Directory -Force $dir3 | Out-Null
+        $dest3 = Join-Path $dir3 $f.nome
+        $tam3 = (Estado-HF $f.url $hf).tamanho
+        # O tamanho e conferido: um download interrompido retoma onde ficou em vez de contar como completo
+        if ((Test-Path $dest3) -and $tam3 -gt 0 -and (Get-Item $dest3).Length -gt $tam3) { Remove-Item $dest3 -Force }
+        if (-not (Test-Path $dest3) -or ($tam3 -gt 0 -and (Get-Item $dest3).Length -ne $tam3)) {
+          if (-not (Descarregar $f.url $dest3 $hf)) { $f3Ok = $false }
+          elseif ($tam3 -gt 0 -and (Get-Item $dest3).Length -ne $tam3) { $f3Ok = $false }
+        }
+      }
+      if ($f3Ok) {
+        New-Item -ItemType Directory -Force (Split-Path $f3Wf) | Out-Null
+        $cfg3 = @{ unet = $f3Fich[0].nome; clip = $f3Fich[1].nome; vae = $f3Fich[2].nome } | ConvertTo-Json
+        [IO.File]::WriteAllText($f3Wf, $cfg3, (New-Object Text.UTF8Encoding($false)))
+        Ok "FLUX 3 Image Klein pronto: 'FLUX 3 (criar e editar imagens)' no seletor de modelos"
+      } else { Aviso "Falhou algum ficheiro do FLUX 3. Volta a correr o instalador para retomar." }
+    }
+  }
+}
+
 # Qwen-Image-Edit 2511 (GGUF Q4_K_S + Lightning 4 passos) no ComfyUI: editar fotos a partir de instrucoes (equivalente aberto ao Nano Banana)
 if ($querQwenEdit -and $okImagens) {
   Write-Host "  A instalar o editor de imagens Qwen-Image-Edit 2511 (~24 GB)..."
@@ -1417,21 +1508,7 @@ if ($querQwenEdit -and $okImagens) {
   if ($qeOk) { & $pyComfy -m pip install --upgrade gguf | Out-Host }
   # O Qwen-Image-Edit precisa de um ComfyUI recente (no TextEncodeQwenImageEditPlus): se faltar, atualiza o nucleo do ComfyUI
   if (-not (Select-String -Path (Join-Path $comfyDir 'comfy_extras\*.py') -Pattern 'TextEncodeQwenImageEditPlus' -Quiet -ErrorAction SilentlyContinue)) {
-    Write-Host "  A atualizar o ComfyUI (versao antiga sem suporte ao Qwen-Image-Edit)..."
-    $zipU = Join-Path $env:TEMP 'comfyui-upd.zip'
-    if (Descarregar 'https://github.com/comfyanonymous/ComfyUI/archive/refs/heads/master.zip' $zipU) {
-      $tmpU = Join-Path $env:TEMP 'comfyui-upd-extr'
-      Remove-Item $tmpU -Recurse -Force -ErrorAction SilentlyContinue
-      Expand-Archive $zipU -DestinationPath $tmpU -Force
-      $srcU = (Get-ChildItem $tmpU -Directory | Select-Object -First 1).FullName
-      # copia tudo menos os dados do utilizador (modelos, extensoes, ambiente Python, entradas/saidas)
-      Get-ChildItem -LiteralPath $srcU -Force | Where-Object { $_.Name -notin @('models', 'custom_nodes', 'venv', 'input', 'output', 'user', 'workflows-ia') } | ForEach-Object {
-        Copy-Item -LiteralPath $_.FullName -Destination $comfyDir -Recurse -Force -ErrorAction SilentlyContinue
-      }
-      Remove-Item $zipU, $tmpU -Recurse -Force -ErrorAction SilentlyContinue
-      & $pyComfy -m pip install -r (Join-Path $comfyDir 'requirements.txt') | Out-Host
-      Ok "ComfyUI atualizado"
-    } else { Aviso "Nao foi possivel atualizar o ComfyUI; o editor de imagens pode falhar." }
+    Atualizar-ComfyUI 'Qwen-Image-Edit'
   }
   # nome exacto do ficheiro Q4_K_S (pergunta ao Hugging Face; se falhar usa o nome habitual)
   $qeGguf = 'qwen-image-edit-2511-Q4_K_S.gguf'
@@ -1567,6 +1644,7 @@ if ($SemConectores) {
       smartthings_refresh_token = ''
       soundbar_device_id = ''
       github_token = [string]$resp.github_token
+      hf_token = [string]$resp.hf_token
       permitir_executar = $permitirExecutar
       aceitar_acoes_web = $(if ([bool](Resp 'acoesWebAuto' $false)) { 'auto' } else { 'manual' })
     }

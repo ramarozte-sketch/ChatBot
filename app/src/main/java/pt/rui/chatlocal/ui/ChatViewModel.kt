@@ -44,6 +44,7 @@ import pt.rui.chatlocal.data.Attachment
 import pt.rui.chatlocal.data.CLOUD_PREFIX
 import pt.rui.chatlocal.data.AUTO_MODEL
 import pt.rui.chatlocal.data.EDIT_MODEL
+import pt.rui.chatlocal.data.FLUX3_MODEL
 import pt.rui.chatlocal.data.IMAGE_MODEL
 import pt.rui.chatlocal.data.Profile
 import pt.rui.chatlocal.data.Connector
@@ -1710,8 +1711,9 @@ class ChatViewModel(private val app: Application) {
                 // mesmo que o modelo escolhido seja o Flux, que so cria imagens novas e ignorava a foto
                 val aEditar = if (isCloud) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
                 if (aEditar.isNotEmpty()) {
-                    realModel = EDIT_MODEL
-                    updateAssistant(assistant.id) { it.copy(model = EDIT_MODEL) }
+                    // O FLUX 3, se estiver instalado; o Qwen-Image-Edit quando e escolhido no seletor
+                    if (realModel != EDIT_MODEL && FLUX3_MODEL in _ui.value.models) realModel = FLUX3_MODEL else realModel = EDIT_MODEL
+                    updateAssistant(assistant.id) { it.copy(model = realModel) }
                 }
                 // Pedir uma imagem nova no chat normal: vai logo para o portatil com as palavras do utilizador. Antes o modelo de texto
                 // resumia-as numa descricao dele, e perdiam-se pormenores, o texto e o formato
@@ -2435,7 +2437,7 @@ class ChatViewModel(private val app: Application) {
 
     /** Fotos a enviar ao editor do portatil: as anexadas agora ou, a continuar a edicao, a ultima imagem da conversa. Vazio = nao e edicao. */
     private fun imagensAEditar(history: List<Message>, model: String): List<Attachment> {
-        if (EDIT_MODEL !in _ui.value.models) return emptyList()
+        if (EDIT_MODEL !in _ui.value.models && FLUX3_MODEL !in _ui.value.models) return emptyList()
         val user = history.lastOrNull { it.role == "user" } ?: return emptyList()
         val txt = user.content.trim()
         if (txt.isBlank() || txt.startsWith("/") || model == "ia_local_media.video") return emptyList()

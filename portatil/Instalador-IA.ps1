@@ -367,6 +367,7 @@ Atualizar-Rec
 $func = [ordered]@{
   imagens  = @{ t = 'Imagens no portátil'; d = 'ComfyUI com o modelo DreamShaper XL (~10 GB). Gratuito, privado, sem limites.'; v = $true }
   realvis  = @{ t = 'Modelo de imagens fotorrealista'; d = 'RealVisXL V5 Lightning (~7 GB), para fotografias realistas.'; v = $true }
+  flux3    = @{ t = 'FLUX 3 Image Klein: criar e editar imagens (recomendado)'; d = 'O melhor modelo de imagens para uma placa de 8 GB (~11 GB). Cria e edita fotos. Pede uma conta gratuita no Hugging Face: aceitas a licença uma vez e colas um token na página seguinte.'; v = $true }
   flux     = @{ t = 'Imagens de alta qualidade (Flux.1 schnell)'; d = 'Percebe muito melhor o pedido e desenha melhor animais, mãos e texto (~12 GB). Mais lento (cerca de 1 minuto por imagem).'; v = $false }
   qwenedit = @{ t = 'Editor de imagens estilo Nano Banana (Qwen-Image-Edit 2511)'; d = 'O melhor modelo aberto para editar fotos e criar imagens a partir de instruções (muda o fundo, a roupa, o estilo, junta fotos; escreve texto). ~24 GB. Demora 1-3 minutos por imagem numa placa de 8 GB.'; v = $false }
   video    = @{ t = 'Gerador de vídeos (Wan 2.2 5B)'; d = 'Vídeos curtos a partir de texto, no ComfyUI (~18 GB). Lento numa placa de 8 GB.'; v = $false }
@@ -447,7 +448,7 @@ $btPastaDefeito.Add_Click({ $script:pastaCentral = ''; $tbPastaAtual.Text = 'Por
 
 function Atualizar-Func {
   $semGpu = (VramSel) -lt 6
-  $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.flux.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.qwenedit.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
+  $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.flux.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.qwenedit.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.flux3.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
   # Video: independente, mas precisa do ComfyUI (que fica ativo automaticamente)
   $cbFunc.video.IsEnabled = -not $semGpu
   # Basalt: so placas NVIDIA Blackwell (RTX 50)
@@ -461,7 +462,7 @@ function Atualizar-Func {
   if (-not $cbFunc.flashnext.IsEnabled) { $cbFunc.flashnext.IsChecked = $false }
   if ([bool]$cbFunc.video.IsChecked -and -not $semGpu) { $cbFunc.imagens.IsChecked = $true; $cbFunc.imagens.IsEnabled = $false }
   elseif (-not $semGpu) { $cbFunc.imagens.IsEnabled = $true }
-  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.flux.IsChecked = $false; $cbFunc.qwenedit.IsChecked = $false; $cbFunc.video.IsChecked = $false }
+  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.flux.IsChecked = $false; $cbFunc.flux3.IsChecked = $false; $cbFunc.qwenedit.IsChecked = $false; $cbFunc.video.IsChecked = $false }
   $con = [bool]$cbFunc.conect.IsChecked
   foreach ($k in 'whisper', 'repos', 'executar', 'acoesauto') { $cbFunc[$k].IsEnabled = $con }
   $cbFunc.funnel.IsEnabled = [bool]$cbFunc.tailscale.IsChecked
@@ -512,7 +513,7 @@ function Atualizar-Total {
   if ($r) { (E 'adRapido').Text = "$($catalogo[$r].desc). $(Adequacao $catalogo[$r].gb $ram $vram)." }
   $sel = @($g, $r) + @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked }) | Where-Object { $_ } | Select-Object -Unique
   $gb = 0.3; foreach ($m in $sel) { $gb += $catalogo[$m].gb }
-  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.flux.IsChecked) { $gb += 12 }; if ($cbFunc.qwenedit.IsChecked) { $gb += 24 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
+  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.flux.IsChecked) { $gb += 12 }; if ($cbFunc.flux3.IsChecked) { $gb += 11 }; if ($cbFunc.qwenedit.IsChecked) { $gb += 24 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
   $gb += 6  # Python, Open WebUI, PyTorch
   (E 'totalDl').Text = "Espaço necessário (aproximado): $([math]::Round($gb)) GB · livre: $disco GB" + $(if ($gb -gt $disco) { '  —  ESPAÇO INSUFICIENTE' } else { '' })
 }
@@ -554,6 +555,7 @@ Campo 'bravia_ip' 'TV Sony: IP' 'ex.: 192.168.1.40' (Ja 'bravia_ip')
 Campo 'bravia_psk' 'TV Sony: chave' 'Controlo IP › chave pré-partilhada' (Ja 'bravia_psk') $true
 Campo 'smartthings_token' 'Soundbar (SmartThings)' 'account.smartthings.com/tokens' (Ja 'smartthings_token') $true
 Campo 'github_token' 'GitHub' 'github.com › Settings › Tokens (Contents, Actions, Workflows: Read and write)' (Ja 'github_token') $true
+Campo 'hf_token' 'Hugging Face (FLUX 3)' 'huggingface.co › Settings › Access Tokens (Read)' (Ja 'hf_token') $true
 
 # ---------------------------------------------------------------- Pagina 4: instalacao
 $etapas = @(
@@ -674,11 +676,21 @@ function Comecar {
       return
     }
   }
+  # FLUX 3: precisa de um token do Hugging Face (e da licenca aceite nessa conta). Sem ele, pergunta antes de comecar
+  if ([bool]$cbFunc.flux3.IsChecked -and [bool]$cbFunc.imagens.IsChecked -and -not (Ja 'hf_token') -and -not $campos['hf_token'].Password.Trim() -and -not (Test-Path (Join-Path $HOME 'ComfyUI\workflows-ia\flux3-klein.json'))) {
+    $rHf = [Windows.MessageBox]::Show("O FLUX 3 precisa de uma conta gratuita no Hugging Face.`n`nSim: abro as duas páginas. Na primeira aceitas a licença; na segunda crias um token do tipo Read e cola-lo no campo 'Hugging Face (FLUX 3)', na página da conta e dos conectores.`nNão: instalo tudo o resto e o FLUX 3 fica para depois.", 'IA Local', 'YesNo', 'Question')
+    if ($rHf -eq 'Yes') {
+      Start-Process 'https://huggingface.co/black-forest-labs/flux-3-image-klein-comfy'
+      Start-Process 'https://huggingface.co/settings/tokens/new?tokenType=read'
+      return
+    }
+    $cbFunc.flux3.IsChecked = $false
+  }
   $g = Modelo-De (E 'cbGrande').SelectedItem; $r = Modelo-De (E 'cbRapido').SelectedItem
   $ex = @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked -and $_ -ne $g -and $_ -ne $r })
   $resp = [ordered]@{
     ram = RamSel; vram = VramSel; pasta = $script:pastaCentral
-    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; flux = [bool]$cbFunc.flux.IsChecked; qwenedit = [bool]$cbFunc.qwenedit.IsChecked; video = [bool]$cbFunc.video.IsChecked
+    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; flux = [bool]$cbFunc.flux.IsChecked; flux3 = [bool]$cbFunc.flux3.IsChecked -and [bool]$cbFunc.imagens.IsChecked; qwenedit = [bool]$cbFunc.qwenedit.IsChecked; video = [bool]$cbFunc.video.IsChecked
     semConectores = -not [bool]$cbFunc.conect.IsChecked; whisper = [bool]$cbFunc.whisper.IsChecked; repos = [bool]$cbFunc.repos.IsChecked
     permitirExecutar = [bool]$cbFunc.executar.IsChecked
     removerModelos = [bool]$cbFunc.limpar.IsChecked

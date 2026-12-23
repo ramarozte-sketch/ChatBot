@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 3.0
+version: 3.1
 """
 import base64
 import json
@@ -925,13 +925,53 @@ def _fluxo_qwen_edit(cfg: dict, pedido: str, nomes: list, lento: bool = False, t
     return wf
 
 
+def _flux3() -> dict | None:
+    """Ficheiros do FLUX 3 Image Klein, se estiver instalado (cria e edita com o mesmo modelo)."""
+    try:
+        base = Path.home() / "ComfyUI"
+        cfg = json.loads((base / "workflows-ia" / "flux3-klein.json").read_text(encoding="utf-8-sig"))
+        return cfg if (base / "models" / "diffusion_models" / cfg["unet"]).is_file() else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _fluxo_flux3(cfg: dict, pedido: str, nomes: list, tam: tuple = (1024, 1024)) -> dict:
+    """Fluxo oficial do FLUX 3 Image Klein destilado (16 passos, cfg 1). As fotos sao referidas no pedido como <ref_image_0>, <ref_image_1>..."""
+    if nomes:
+        pedido = re.sub(r"\b(?:Picture|Image|Photo) ([1-9])\b", lambda m: f"<ref_image_{int(m.group(1)) - 1}>", pedido)
+        if "<ref_image_" not in pedido:
+            pedido = "Edit <ref_image_0>. " + pedido
+    pedido = re.sub(r"([()])", r"\\\1", pedido)   # no ComfyUI os parenteses dao peso as palavras
+    wf = {
+        "1": {"class_type": "UNETLoader", "inputs": {"unet_name": cfg["unet"], "weight_dtype": "default"}},
+        "2": {"class_type": "CLIPLoader", "inputs": {"clip_name": cfg["clip"], "type": "flux3", "device": "default"}},
+        "3": {"class_type": "VAELoader", "inputs": {"vae_name": cfg["vae"]}},
+        "4": {"class_type": "CLIPTextEncode", "inputs": {"text": pedido, "clip": ["2", 0]}},
+        "5": {"class_type": "ConditioningZeroOut", "inputs": {"conditioning": ["4", 0]}},
+    }
+    pos, neg, lat = ["4", 0], ["5", 0], ["6", 0]
+    if nomes:
+        wf["6"] = {"class_type": "ReferenceMultiLatent", "inputs": {"positive": pos, "negative": neg, "vae": ["3", 0], "resolution": "resize", "resolution.megapixels": 1.0}}
+        for i, n in enumerate(nomes[:3]):
+            wf[f"1{i}"] = {"class_type": "LoadImage", "inputs": {"image": n}}
+            wf["6"]["inputs"][f"images.image{i}"] = [f"1{i}", 0]
+        pos, neg, lat = ["6", 0], ["6", 1], ["6", 2]
+    else:
+        wf["6"] = {"class_type": "EmptyFlux2LatentImage", "inputs": {"width": tam[0], "height": tam[1], "batch_size": 1}}
+    wf["7"] = {"class_type": "KSampler", "inputs": {"model": ["1", 0], "positive": pos, "negative": neg, "latent_image": lat, "seed": secrets.randbelow(2**31 - 1) + 1,
+                                                    "steps": 16, "cfg": 1.0, "sampler_name": "euler", "scheduler": "simple", "denoise": 1.0}}
+    wf["8"] = {"class_type": "VAEDecode", "inputs": {"samples": ["7", 0], "vae": ["3", 0]}}
+    wf["9"] = {"class_type": "SaveImage", "inputs": {"images": ["8", 0], "filename_prefix": "IA-Local-Flux3"}}
+    return wf
+
+
 class Pipe:
     def __init__(self):
         self.id = "ia_local_media"
         self.name = "IA Local: "
 
     def pipes(self):
-        return [
+        return ([{"id": "flux3", "name": "FLUX 3 (criar e editar imagens)"}] if _flux3() else []) + [
             {"id": "imagem_auto", "name": "Imagem (automatica: escolhe a melhor para o pedido)"},
             {"id": "imagem", "name": "Imagem (rapida)"},
             {"id": "imagem_flux", "name": "Imagem Flux (melhor qualidade, ~1 min)"},
@@ -961,10 +1001,14 @@ class Pipe:
         ult = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
         tem_foto = isinstance(ult.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in ult["content"])
         if modelo.endswith("editar") or tem_foto:   # com uma foto na mensagem e para a editar: os outros modelos ignoravam-na
-            return self._editar(pedido, msgs, body)
+            f3 = _flux3()   # "Editar imagem" continua a usar o Qwen-Image-Edit, para se poderem comparar os dois
+            qwen = (Path.home() / "ComfyUI" / "workflows-ia" / "qwen-edit.json").exists()
+            return self._editar(pedido, msgs, body, f3 if f3 and (not modelo.endswith("editar") or not qwen) else None)
         antes = _anteriores(msgs)
         if modelo.endswith("imagem_flux"):
             return self._imagem_flux(pedido, antes)
+        if modelo.endswith("flux3") and _flux3():
+            return self._imagem_flux(pedido, antes, None, _flux3())
         if modelo.endswith("imagem_auto"):
             return self._imagem_auto(pedido, antes)
         return self._imagem(pedido, antes)
@@ -975,8 +1019,9 @@ class Pipe:
         plano = _plano_criar(pedido, antes)
         rapido = re.search(r"\b(r[aá]pid[oa]|depressa)\b", pedido, re.IGNORECASE)
         melhor = re.search(r"\b(alta|m[aá]xima|mais|melhor|boa) qualidade\b|\bflux\b", pedido, re.IGNORECASE)
-        if (Path.home() / "ComfyUI" / "workflows-ia" / "flux-schnell-gguf.json").exists() and (melhor or plano["complexo"] and not rapido):
-            yield from self._imagem_flux(pedido, antes, plano)
+        f3 = _flux3()
+        if (f3 or (Path.home() / "ComfyUI" / "workflows-ia" / "flux-schnell-gguf.json").exists()) and (melhor or plano["complexo"] and not rapido):
+            yield from self._imagem_flux(pedido, antes, plano, f3)
         else:
             yield from self._imagem(pedido, antes, plano)
 
@@ -1014,19 +1059,22 @@ class Pipe:
         finally:
             _libertar_comfy()
 
-    def _imagem_flux(self, pedido: str, antes: list | None = None, plano: dict | None = None):
+    def _imagem_flux(self, pedido: str, antes: list | None = None, plano: dict | None = None, f3: dict | None = None):
         caminho = Path.home() / "ComfyUI" / "workflows-ia" / "flux-schnell-gguf.json"
-        if not caminho.exists():
+        if not f3 and not caminho.exists():
             yield "O Flux nao esta instalado. Corre o instalador da IA Local e marca 'Imagens de alta qualidade (Flux.1 schnell)'."
             return
-        wf = json.loads(caminho.read_text(encoding="utf-8"))
-        yield "A preparar o pedido e a gerar a imagem com o Flux (cerca de 1 minuto)...\n\n"
+        yield f"A preparar o pedido e a gerar a imagem com o {'FLUX 3' if f3 else 'Flux'} (cerca de 1 minuto)...\n\n"
         original, plano = pedido, plano or _plano_criar(pedido, antes)
         textos, (w, h) = plano["textos"], FORMATOS[plano["formato"]]
         pedido = plano["prompt"]
-        wf["4"]["inputs"]["text"] = pedido
-        wf["6"]["inputs"]["width"], wf["6"]["inputs"]["height"] = w, h
-        wf["7"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
+        if f3:
+            wf = _fluxo_flux3(f3, pedido, [], (w, h))
+        else:
+            wf = json.loads(caminho.read_text(encoding="utf-8"))
+            wf["4"]["inputs"]["text"] = pedido
+            wf["6"]["inputs"]["width"], wf["6"]["inputs"]["height"] = w, h
+            wf["7"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
         yield (f"*Percebi: {plano['resumo']}*\n\n" if plano["resumo"] else "") + f"*Desenho: {pedido}*\n\n" + (f"*Texto na imagem: {' / '.join(textos)}*\n\n" if textos else "")
         _libertar_texto()
         pausado, _ = _preparar_placa(20)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
@@ -1050,12 +1098,12 @@ class Pipe:
             _libertar_comfy()
             _retomar_qwen(pausado)
 
-    def _editar(self, pedido: str, msgs: list, body: dict):
+    def _editar(self, pedido: str, msgs: list, body: dict, f3: dict | None = None):
         cfg_p = Path.home() / "ComfyUI" / "workflows-ia" / "qwen-edit.json"
-        if not cfg_p.exists():
+        if not f3 and not cfg_p.exists():
             yield "O editor de imagens nao esta instalado. Corre o instalador da IA Local e marca 'Editor de imagens (Qwen-Image-Edit)'."
             return
-        cfg = json.loads(cfg_p.read_text(encoding="utf-8-sig"))
+        cfg = {} if f3 else json.loads(cfg_p.read_text(encoding="utf-8-sig"))
         imagens = _imagens_anexadas(body, msgs) or _imagens_da_conversa(msgs)
         if imagens:
             yield f"A editar {len(imagens)} imagem(ns) (1-3 minutos)...\n\n"
@@ -1106,7 +1154,7 @@ class Pipe:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
             nomes = [_carregar_comfy(b) for b in imagens]
-            wf = _fluxo_qwen_edit(cfg, pedido_en, nomes, bool(re.search(r"\b(alta|m[aá]xima|mais|melhor) qualidade\b", pedido, re.IGNORECASE)), tam)
+            wf = _fluxo_flux3(f3, pedido_en, nomes, tam) if f3 else _fluxo_qwen_edit(cfg, pedido_en, nomes, bool(re.search(r"\b(alta|m[aá]xima|mais|melhor) qualidade\b", pedido, re.IGNORECASE)), tam)
             saida = None
             for tipo, v in _executar(wf, 900, "A processar..."):
                 if tipo == "p":
