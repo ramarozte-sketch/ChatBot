@@ -2357,7 +2357,7 @@ _CATALOGO = [
     ('qwen3.6:27b', 18.0, 'Qwen 3.6 27B (denso) — o mais forte em código; ideal com placa de 24 GB'),
     ('qwen3.8:27b', 18.0, 'Qwen 3.8 27B (denso) — o mais inteligente em ferramentas e código; mais lento que o 35B MoE numa placa de 8 GB'),
     ('qwen4:35b-a3b', 36.0, 'Qwen 4 35B (MoE, 4 bits) — EXPERIMENTAL, lançado a 4/12/2026; precisa do Ollama 0.40.21 ou mais recente; muito grande para 8 GB de placa + 32 GB de RAM, será lento'),
-    ('llamacpp:qwen4-q4', 32.0, "Qwen 4 35B em 4 bits (UD-IQ4_XS da Unsloth) com llama.cpp — o do artigo da XDA: mais assertivo que o comprimido e ~40 tok/s numa placa de 8 GB com a cache de especialistas; ~32 GB de download; motor próprio (porta 8081)"),
+    ('llamacpp:qwen4-q4', 32.0, "Qwen 4 35B em 4 bits — o mais assertivo; motor próprio (porta 8081): Basalt nas placas RTX 50 (~39 GB), llama.cpp nas outras (~32 GB)"),
     ('llamacpp:qwen4-gsq', 38.0, 'Qwen 4 35B comprimido (IQ3_XXS) com llama.cpp — EXPERIMENTAL; 15,5 GB + tabela n-gram (22 a 41 GB); motor próprio (porta 8081) em vez do Ollama; os especialistas ficam na RAM'),
     ('qwen3.6:27b-coding-mxfp8', 31.0, 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar'),
     ('qwen3.6:35b-a3b-coding-mxfp8', 38.0, 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar'),
@@ -2827,8 +2827,10 @@ def _llama_alias() -> str:
             if ids:
                 _ALIAS["v"] = ids[0]
         except Exception:
-            q4 = Path.home() / "IA-Local-llamacpp" / "modelos-q4"
-            _ALIAS["v"] = "qwen4-q4" if q4.is_dir() and any(q4.glob("*.gguf")) else "qwen4-gsq"
+            # So e o comprimido se for esse o unico instalado (com o Basalt ja nao ha ficheiros do qwen4-q4 no llama.cpp)
+            base = Path.home() / "IA-Local-llamacpp"
+            so_gsq = any(base.glob("modelos/*.gguf")) and not any(base.glob("modelos-q4/*.gguf"))
+            _ALIAS["v"] = "qwen4-gsq" if so_gsq and not any((Path.home() / "IA-Local-basalt" / "modelos").glob("*.basalt")) else "qwen4-q4"
     return _ALIAS["v"]
 # llama.cpp: "prompt eval time = X ms / N tokens", "eval time = X ms / N tokens", "total time = X ms" (versoes novas e antigas,
 # com ou sem o prefixo "srv print_timing: id 0 | task 5 |"; as tres podem vir na mesma linha)

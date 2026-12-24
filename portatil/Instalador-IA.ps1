@@ -31,7 +31,7 @@ $catalogo = [ordered]@{
   'qwen3.6:27b'     = @{ gb = 18; desc = 'Qwen 3.6 27B (denso) — o mais forte em código; ideal com placa de 24 GB' }
   'qwen3.8:27b'     = @{ gb = 18; desc = 'Qwen 3.8 27B (denso) — o mais inteligente em ferramentas e código; mais lento que o 35B MoE numa placa de 8 GB' }
   'qwen4:35b-a3b' = @{ gb = 36; desc = 'Qwen 4 35B (MoE, 4 bits) — EXPERIMENTAL, lançado a 4/12/2026; precisa do Ollama 0.40.21 ou mais recente; muito grande para 8 GB de placa + 32 GB de RAM, será lento' }
-  'llamacpp:qwen4-q4' = @{ gb = 32; desc = 'Qwen 4 35B em 4 bits (UD-IQ4_XS da Unsloth) com llama.cpp — o do artigo da XDA: mais assertivo que o comprimido e ~40 tok/s numa placa de 8 GB com a cache de especialistas; ~32 GB de download; motor próprio (porta 8081)' }
+  'llamacpp:qwen4-q4' = @{ gb = 32; desc = 'Qwen 4 35B em 4 bits — o mais assertivo; motor próprio (porta 8081): Basalt nas placas RTX 50 (~39 GB), llama.cpp nas outras (~32 GB)' }
   'llamacpp:qwen4-gsq' = @{ gb = 38; desc = 'Qwen 4 35B comprimido (IQ3_XXS) com llama.cpp — EXPERIMENTAL; 15,5 GB + tabela n-gram (22 a 41 GB); motor próprio (porta 8081) em vez do Ollama; os especialistas ficam na RAM' }
   'qwen3.6:27b-coding-mxfp8'     = @{ gb = 31; desc = 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar' }
   'qwen3.6:35b-a3b-coding-mxfp8' = @{ gb = 38; desc = 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar' }
@@ -371,13 +371,13 @@ $func = [ordered]@{
   flux     = @{ t = 'Imagens de alta qualidade (Flux.1 schnell)'; d = 'Percebe muito melhor o pedido e desenha melhor animais, mãos e texto (~12 GB). Mais lento (cerca de 1 minuto por imagem).'; v = $false }
   qwenedit = @{ t = 'Editor de imagens estilo Nano Banana (Qwen-Image-Edit 2511)'; d = 'O melhor modelo aberto para editar fotos e criar imagens a partir de instruções (muda o fundo, a roupa, o estilo, junta fotos; escreve texto). ~24 GB. Demora 1-3 minutos por imagem numa placa de 8 GB.'; v = $false }
   video    = @{ t = 'Gerador de vídeos (Wan 2.2 5B)'; d = 'Vídeos curtos a partir de texto, no ComfyUI (~18 GB). Lento numa placa de 8 GB.'; v = $false }
-  basalt   = @{ t = 'Motor Basalt para o Qwen4 (recomendado)'; d = 'Motor feito para placas RTX 50: a mesma resposta 2-3x mais depressa que o llama.cpp (60-140 tok/s). Mais ~39 GB de download. Usa o mesmo nome (qwen4-q4); se não arrancar, fica o llama.cpp.'; v = $true }
+  basalt   = @{ t = 'Motor Basalt para o Qwen4 (recomendado)'; d = 'Motor feito para placas RTX 50: a mesma resposta 2-3x mais depressa que o llama.cpp (60-140 tok/s). Mais ~39 GB de download. Usa o mesmo nome (qwen4-q4) e não instala cópia de reserva: se não arrancar, responde o modelo rápido.'; v = $true }
   contexto128 = @{ t = 'Contexto maior no Qwen4 (128 mil tokens)'; d = 'Cabem documentos e código muito longos sem cortes. A memória da placa só é ocupada à medida que a conversa cresce. Sem isto são 64 mil tokens.'; v = $true }
   flashnext = @{ t = 'Modelo maior Qwen3.8-Flash-Next (176B, precisa de 96 GB de RAM)'; d = 'Mais forte que o Qwen4-35B em várias tarefas, mas é enorme: 66 GB de download na versão mais pequena (acima de 120 GB de RAM: a versão NVFP4, quase igual ao original). Só fica disponível com RAM suficiente. Aparece no seletor como qwen3.8-flash-next.'; v = $false }
   conect   = @{ t = 'Conectores e voz natural'; d = 'Tesla, solar, TV, soundbar, GitHub e ficheiros do portátil; voz portuguesa (Piper).'; v = $true }
   whisper  = @{ t = 'Ditado pelo portátil (Whisper)'; d = 'Transcrição de voz mais precisa em português de Portugal (~0,5 GB).'; v = $true }
   repos    = @{ t = 'Copiar os teus projetos do GitHub'; d = 'A IA passa a conhecer o código das tuas apps (precisa do token do GitHub).'; v = $true }
-  limpar   = @{ t = 'Apagar os modelos do Ollama que não escolhi'; d = 'Depois de instalar, remove do Ollama os modelos que não selecionaste (liberta disco e RAM). Mantém sempre o modelo de anexos (nomic-embed-text). Recomendado.'; v = $true }
+  limpar   = @{ t = 'Apagar os modelos do Ollama que não escolhi'; d = 'Depois de instalar, remove do Ollama os modelos que não selecionaste (liberta disco e RAM) e, com o motor Basalt, os ficheiros antigos do Qwen4 de reserva (~32 GB). Mantém sempre o modelo de anexos (nomic-embed-text). Recomendado.'; v = $true }
   executar = @{ t = 'Deixar a IA executar comandos no portátil'; d = 'Compilar, correr scripts, git… Pede sempre a tua confirmação no telemóvel.'; v = $true }
   acoesauto = @{ t = 'Aceitar ações automaticamente no chat do PC'; d = 'Desligado (manual): no chat web a IA pede a tua autorização antes de trancar o carro, ligar a TV ou escrever ficheiros. Ligado (automático): faz sem perguntar. Na app do telemóvel escolhes nas Definições.'; v = $false }
   tailscale= @{ t = 'Acesso fora de casa (Tailscale)'; d = 'Liga o telemóvel ao portátil em qualquer lado, de forma segura.'; v = $true }
@@ -512,7 +512,7 @@ function Atualizar-Total {
   if ($g) { (E 'adGrande').Text = "$($catalogo[$g].desc). $(Adequacao $catalogo[$g].gb $ram $vram)." }
   if ($r) { (E 'adRapido').Text = "$($catalogo[$r].desc). $(Adequacao $catalogo[$r].gb $ram $vram)." }
   $sel = @($g, $r) + @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked }) | Where-Object { $_ } | Select-Object -Unique
-  $gb = 0.3; foreach ($m in $sel) { $gb += $catalogo[$m].gb }
+  $gb = 0.3; foreach ($m in $sel) { $gb += $(if ($m -eq 'llamacpp:qwen4-q4' -and $cbFunc.basalt.IsChecked) { 39 } else { $catalogo[$m].gb }) }   # com o Basalt descarrega-se so o modelo dele
   if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.flux.IsChecked) { $gb += 12 }; if ($cbFunc.flux3.IsChecked) { $gb += 11 }; if ($cbFunc.qwenedit.IsChecked) { $gb += 24 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
   $gb += 6  # Python, Open WebUI, PyTorch
   (E 'totalDl').Text = "Espaço necessário (aproximado): $([math]::Round($gb)) GB · livre: $disco GB" + $(if ($gb -gt $disco) { '  —  ESPAÇO INSUFICIENTE' } else { '' })
