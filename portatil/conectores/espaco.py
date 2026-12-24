@@ -74,7 +74,7 @@ class Medir:
         self.regras, self.avisar = regras_, avisar or (lambda n: None)
         self.cats: dict = {}
         self.maiores: list = []
-        self.n = self.recusadas = 0
+        self.n = self.recusadas = self.sxs = 0
 
     def pasta(self, caminho: str, cat: str, nivel: int = 0):
         """(bytes, filhos grandes) de uma pasta."""
@@ -101,6 +101,8 @@ class Medir:
                         c = self.regras.get(_n(x.path)) or ("caches" if x.name.lower() == "$recycle.bin" else cat)
                         t, f = self.pasta(x.path, c, nivel + 1)
                         total += t
+                        if x.name.lower() == "winsxs":
+                            self.sxs += t
                         if t >= MIN_PASTA and nivel < NIVEIS:
                             filhos.append({"n": x.name, "b": t, "c": c, "f": f})
                         continue
@@ -172,10 +174,15 @@ def medir(raizes: list | None = None, regras_: dict | None = None) -> dict:
         b, filhos = m.pasta(raiz, "outros")
         usado = total - livre
         cats = dict(m.cats)
-        # O que o Windows nao deixa ler (pontos de restauro, outras contas). Ao contrario, as ligacoes do WinSxS contam a mais no Windows
+        # Falta: o que o Windows nao deixa ler (pontos de restauro, outras contas). A mais: os ficheiros do WinSxS sao quase todos ligacoes
+        # para os do System32, e ha programas comprimidos pelo Windows; primeiro desconta-se o WinSxS, o resto por igual
         falta = usado - sum(cats.values())
         if falta < 0:
-            cats["sistema"] = max(0, cats.get("sistema", 0) + falta)
+            tira = min(-falta, m.sxs, cats.get("sistema", 0))
+            cats["sistema"] = cats.get("sistema", 0) - tira
+            soma = sum(cats.values())
+            if soma > usado:
+                cats = {k: v * usado // soma for k, v in cats.items()}
         ds.append({"raiz": raiz, "total": total, "livre": livre, "categorias": {k: v for k, v in cats.items() if v > 0}, "nao_medido": max(0, falta), "pastas": filhos,
                    "maiores": [{"p": p, "b": x, "c": c, "t": q} for x, p, c, q in sorted(m.maiores, reverse=True)[:25]], "ficheiros": m.n, "recusadas": m.recusadas})
     d = {"quando": time.time(), "demorou_s": round(time.time() - t0), "discos": ds}
