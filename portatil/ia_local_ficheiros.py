@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.4
+version: 7.5
 """
 import asyncio
 import difflib
@@ -802,6 +802,15 @@ def _pede_imagem(msgs: list) -> bool:
     ant = msgs[i - 1] if i and msgs[i - 1].get("role") == "assistant" else {}
     tem = re.search(r"!\[[^\]]*\]\((data:image/|[^)]*/api/v1/files/)", _texto(ant)) or any(str(f.get("type")) == "image" for f in ant.get("files") or [] if isinstance(f, dict))
     return bool(tem) and len(t) <= 400 and bool(_IMG_MUDA.search(n)) and not _IMG_PERGUNTA.search(n)
+
+
+def _repo_da_conversa(chat: str) -> str:
+    """O repositorio em que esta conversa tem trabalhado (os conectores guardam-no a cada alteracao)."""
+    try:
+        r = json.loads((Path.home() / "IA-Local-registos" / "repos-conversas.json").read_text(encoding="utf-8")).get(_pasta_chat(chat)) if chat else ""
+        return f"\n[O projeto desta conversa e o repositorio {r}. Le, altera e compila nesse; so mudas para outro se o pedido o disser pelo nome.]" if r else ""
+    except Exception:
+        return ""
 
 
 def _tarefa_da_app(body: dict, request) -> bool:
@@ -2469,7 +2478,7 @@ class Filter:
             if u0 and not tem_anexos and not alvo.get("agora") and _e_repo(txt0, [_pedido_limpo(_texto(m)) for m in msgs0 if m.get("role") == "user" and m is not u0], tem_meu):
                 if not body.get("tools"):   # a app do telemovel ja manda as suas ferramentas
                     body["tool_ids"] = list(dict.fromkeys(list(body.get("tool_ids") or []) + [self.valves.ferramenta_id]))
-                _juntar_instrucao(u0, DICA_REPO)
+                _juntar_instrucao(u0, DICA_REPO + _repo_da_conversa(_chat_id(body)))
                 body["messages"] = msgs0
                 _log("pedido: projeto do GitHub (conectores)")
                 return body

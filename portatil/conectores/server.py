@@ -1008,6 +1008,7 @@ def github_criar_repositorio(nome: str, descricao: str = "", publico: bool = Fal
                     "'Administration' (ou 'Repository creation') em Read and write, com 'All repositories'. Nao ponhas o projeto dentro de outro repositorio.")
         raise
     cheio, ramo = rep["full_name"], rep.get("default_branch") or "main"
+    _lembrar_repo(cheio)   # daqui para a frente a conversa trabalha neste
     fim = f"Repositorio {cheio} criado ({'publico' if publico else 'privado'}): https://github.com/{cheio}. "
     if origem:
         for k in range(5):   # acabado de criar, o ramo demora uns segundos a aparecer
@@ -1024,6 +1025,95 @@ def github_criar_repositorio(nome: str, descricao: str = "", publico: bool = Fal
     return fim + f"Escreve la os ficheiros com github_escrever (repositorio '{n}'). Numa app Android cria tambem .github/workflows/apk.yml com este conteudo:\n" + _YAML_APK
 
 
+# Em que repositorio cada conversa tem estado a trabalhar. O modelo trocava-os: escreveu um jogo dentro do repositorio de outro, e
+# continuava a mexer na copia antiga depois de o projeto ja ter um so dele.
+_REPOS_CONVERSA = Path.home() / "IA-Local-registos" / "repos-conversas.json"
+_trinco_repos = threading.Lock()
+_PASTAS_COMUNS = {"app", "src", "gradle", "docs", "portatil", "assets", "public", "server", "client", "web", "android", "lib", "test", "tests", "scripts", "tools"}
+
+
+def _repos_conversas() -> dict:
+    try:
+        d = json.loads(_REPOS_CONVERSA.read_text(encoding="utf-8"))
+        return d if isinstance(d, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _lembrar_repo(repo: str) -> None:
+    conversa = _contexto_conversa()[0]
+    if conversa.startswith("geral-"):
+        return
+    with _trinco_repos:
+        d = _repos_conversas()
+        d.pop(conversa, None)
+        d[conversa] = repo
+        try:
+            _REPOS_CONVERSA.parent.mkdir(parents=True, exist_ok=True)
+            tmp = _REPOS_CONVERSA.with_suffix(".tmp")
+            tmp.write_text(json.dumps(dict(list(d.items())[-300:]), ensure_ascii=False, indent=0), encoding="utf-8")
+            tmp.replace(_REPOS_CONVERSA)
+        except OSError:
+            pass
+
+
+def _repo_para_escrever(repositorio: str) -> tuple:
+    """(repositorio, recusa). Para gravar, o nome tem de ser mesmo o de um repositorio: "parecido" serve para ler, nao para escrever."""
+    r = re.sub(r"^(https?://)?github\.com/", "", str(repositorio or "").strip().strip("/")).removesuffix(".git")
+    achado = _achar_repo(r)["full_name"]
+    if _simples(achado.split("/")[-1]) != _simples(r.split("/")[-1]):
+        return "", (f"NAO gravei: nao ha nenhum repositorio chamado '{r}'. O mais parecido e {achado}: se e esse, repete com o nome completo; "
+                    f"se o projeto e novo, cria-o com github_criar_repositorio(nome='{r.split('/')[-1]}').")
+    return achado, ""
+
+
+def _repo_proprio(repo: str, git: str) -> str:
+    """Se a pasta onde se vai mexer (Raspadinha/voltflip/...) ja tem um repositorio com o nome dela, devolve-o."""
+    pasta = git.split("/")[0] if "/" in git else ""
+    if len(_simples(pasta)) < 4 or pasta.startswith(".") or pasta.lower() in _PASTAS_COMUNS or _simples(pasta) == _simples(repo.split("/")[-1]):
+        return ""
+    try:
+        repos = _gh("GET", "/user/repos", params={"per_page": 100, "sort": "pushed"}).json()
+    except (RuntimeError, httpx.HTTPError):
+        return ""
+    return next((r["full_name"] for r in repos if _simples(r["name"]) == _simples(pasta) and r["full_name"] != repo), "")
+
+
+def _repo_errado(repo: str, git: str, mudar: bool) -> str:
+    """Razao para nao gravar aqui, ou "" se esta tudo bem."""
+    if proprio := _repo_proprio(repo, git):
+        return (f"NAO gravei: a pasta {git.split('/')[0]} de {repo} e a copia antiga de um projeto que ja tem repositorio proprio, {proprio}. "
+                f"Trabalha nesse: repositorio='{proprio}', caminho='{git.split('/', 1)[1]}'.")
+    antes = _repos_conversas().get(_contexto_conversa()[0], "")
+    if antes and antes != repo and not mudar:
+        return (f"NAO gravei: nesta conversa o projeto tem sido {antes}, e isto ia para {repo}. Se foi engano, repete com repositorio='{antes}'. "
+                "So se o Rui pediu agora para mexer no outro, repete com mudar_de_repositorio=true.")
+    return ""
+
+
+def _outro_projeto(repo: str, ramo: str, sha: str) -> str:
+    """O ultimo commit so mexeu num projeto que esta numa pasta: o GitHub ignora a compilacao que la esteja dentro, e o APK que sai e o do
+    projeto da raiz (foi assim que um pinball foi entregue como raspadinha)."""
+    try:
+        cam = [p for p, _, _ in _arvore(repo, ramo)]
+        pastas = {p.split("/")[0] for p in cam if re.fullmatch(r"[^/]+/settings\.gradle(\.kts)?", p)}
+        if not pastas or any(re.fullmatch(r"settings\.gradle(\.kts)?", p) for p in cam):
+            return ""
+        mexidos = {f["filename"].split("/")[0] if "/" in f["filename"] else "" for f in _gh("GET", f"/repos/{repo}/commits/{sha}").json().get("files") or []}
+        if len(mexidos) != 1 or not mexidos <= pastas:
+            return ""
+        pasta = mexidos.pop()
+        yml = "\n".join(_gh_bytes(repo, p, ramo).decode("utf-8", "replace") for p in cam if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p))
+    except (RuntimeError, httpx.HTTPError):
+        return ""
+    if pasta in yml or "settings.gradle" in yml and ".zip" not in yml:
+        return ""
+    if proprio := _repo_proprio(repo, pasta + "/x"):
+        return f"NAO COMPILEI: o projeto {pasta} ja tem repositorio proprio, {proprio}. Usa github_compilar com projeto='{proprio}'."
+    return (f"NAO COMPILEI: a ultima alteracao foi na pasta {pasta} de {repo}, mas a compilacao deste repositorio e de outro projeto e o APK nao era o do {pasta}. "
+            f"Passa-o para um repositorio so dele com github_criar_repositorio(nome='{pasta}', copiar_de='{repo.split('/')[-1]}/{pasta}') e compila esse.")
+
+
 def _projeto_estranho(repo: str, git: str, ramo: str) -> str:
     """Um projeto novo a nascer numa pasta de um repositorio que ja e de outra coisa."""
     if "/" not in git or not re.fullmatch(r"(settings\.gradle(\.kts)?|package\.json|pubspec\.yaml|gradle\.properties)", git.split("/")[-1]):
@@ -1037,11 +1127,15 @@ def _projeto_estranho(repo: str, git: str, ramo: str) -> str:
 
 
 @mcp.tool(title="GitHub: escrever ficheiro", annotations=ACT)
-def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str, ramo: str = "", mesmo_nesta_pasta: bool = False) -> str:
+def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str, ramo: str = "", mesmo_nesta_pasta: bool = False, mudar_de_repositorio: bool = False) -> str:
     """Cria um ficheiro NOVO (ou substitui um pequeno por inteiro) num projeto do GitHub e faz commit. Para alterar um ficheiro que ja existe
     usa github_editar. Um projeto novo leva um repositorio novo (github_criar_repositorio). Aceita caminhos dentro de um .zip do repositorio. Depois das alteracoes, github_compilar compila e entrega o APK."""
-    repo = _nome_repo(repositorio)
+    repo, recusa = _repo_para_escrever(repositorio)
+    if recusa:
+        return recusa
     git, dentro = _partir(caminho)
+    if recusa := _repo_errado(repo, git, mudar_de_repositorio):
+        return recusa
     if not dentro and not mesmo_nesta_pasta and (estranho := _projeto_estranho(repo, git, ramo)):
         return estranho
     sha, atual, dados = "", b"", b""
@@ -1068,6 +1162,7 @@ def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str
     if recusa:
         return recusa
     c = _gravar_repo(repo, git, sha, dentro, conteudo.encode("utf-8"), dados, mensagem, ramo)
+    _lembrar_repo(repo)
     _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual if atual or (sha and not dentro) else None, conteudo.encode("utf-8"))
     return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''}. Para obter o APK com esta alteracao usa github_compilar." + nota
 
@@ -1104,12 +1199,16 @@ def _trocar(texto: str, procurar: str, substituir: str) -> tuple:
 
 
 @mcp.tool(title="GitHub: alterar código", annotations=ACT)
-def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str, mensagem: str = "", ramo: str = "") -> str:
+def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str, mensagem: str = "", ramo: str = "", mudar_de_repositorio: bool = False) -> str:
     """Altera o codigo de um projeto do GitHub: troca um excerto por outro num ficheiro e faz commit (tambem dentro de um .zip).
     procurar = excerto EXATO e unico do ficheiro (le-o antes com github_ler); substituir = o texto que fica no lugar dele.
     Uma chamada por cada zona a mudar. No fim de todas as alteracoes usa github_compilar, que compila e entrega o APK."""
-    repo = _nome_repo(repositorio)
+    repo, recusa = _repo_para_escrever(repositorio)
+    if recusa:
+        return recusa
     git, sha, dentro, atual, dados = _ler_repo(repo, caminho, ramo)
+    if recusa := _repo_errado(repo, git, mudar_de_repositorio):
+        return recusa
     try:
         texto = atual.decode("utf-8")
     except UnicodeDecodeError:
@@ -1125,6 +1224,7 @@ def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str
     if recusa:
         return recusa
     c = _gravar_repo(repo, git, sha, dentro, final, dados, mensagem or f"Altera {(dentro or git).split('/')[-1]}", ramo)
+    _lembrar_repo(repo)
     _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual, final)
     return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''} alterado. Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK." + nota
 
@@ -1186,6 +1286,8 @@ def _compilar(projeto: str, espera: float, passo: float = 6) -> str:
     if falta := _falta_kotlin(nome, ramo):
         return falta
     sha = _gh("GET", f"/repos/{nome}/commits/{ramo}").json()["sha"]
+    if outro := _outro_projeto(nome, ramo, sha):
+        return outro
     eh_apk = re.compile(r"apk|android|build|compil", re.I)
 
     def procurar(evento: str = "", desde: str = "") -> dict | None:
@@ -1222,7 +1324,7 @@ def _compilar(projeto: str, espera: float, passo: float = 6) -> str:
             if not arts or any(not a.get("expired") for a in arts):
                 r = _obter_apk(nome, run)
                 if r.startswith("Aqui"):
-                    return "O codigo atual ja estava compilado. " + r + _experimentar_projeto(repo, sha)
+                    return f"O codigo atual de {nome} (commit {sha[:7]}) ja estava compilado. " + r + _experimentar_projeto(repo, sha)
                 return r
         run = None   # cancelada, ou o APK ja foi apagado pelo GitHub: compila outra vez
     if run and run["status"] == "completed" and run.get("conclusion") == "failure" and (run.get("updated_at") or "") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1800)):
@@ -1238,7 +1340,7 @@ def _compilar(projeto: str, espera: float, passo: float = 6) -> str:
     if not run or run["status"] != "completed":
         return f"AINDA A COMPILAR no GitHub ({nome}). Chama github_compilar outra vez com o mesmo projeto para continuar a espera; nao digas que ja esta pronto."
     if run.get("conclusion") == "success":
-        return "Compilado com sucesso. " + _obter_apk(nome, run) + _experimentar_projeto(repo, sha)
+        return f"Compilado com sucesso: {nome}, commit {sha[:7]}. " + _obter_apk(nome, run) + _experimentar_projeto(repo, sha)
     if run.get("conclusion") == "failure":
         return (f"A COMPILACAO FALHOU ({nome}, commit {sha[:7]}). Corrige estes erros com github_editar e volta a chamar github_compilar; "
                 "nao entregues um APK antigo como se fosse o novo.\n" + _erros_run(nome, run["id"], 9000))
