@@ -1671,6 +1671,12 @@ if ($SemConectores) {
   elseif (Test-Path $navLocal) { Remove-Item "$navDest.novo" -ErrorAction SilentlyContinue; Copy-Item $navLocal $navDest -Force; Ok "navegador.py copiado" }
   elseif (-not (Test-Path $navDest)) { Aviso "Nao encontrei o navegador.py: ficam a faltar os testes no Chrome." }
 
+  # Espaco em disco (pagina e app)
+  $espDest = Join-Path $conDir 'espaco.py'; $espLocal = Join-Path $aqui 'conectores\espaco.py'
+  if (Descarregar "$repoRaw/conectores/espaco.py" "$espDest.novo") { Move-Item "$espDest.novo" $espDest -Force; Ok "espaco.py atualizado do GitHub" }
+  elseif (Test-Path $espLocal) { Remove-Item "$espDest.novo" -ErrorAction SilentlyContinue; Copy-Item $espLocal $espDest -Force; Ok "espaco.py copiado" }
+  elseif (-not (Test-Path $espDest)) { Aviso "Nao encontrei o espaco.py: fica a faltar a pagina do espaco em disco." }
+
   $pyCon = Join-Path $conDir 'venv\Scripts\python.exe'
   if (-not (Test-Path $pyCon)) { & $base -m venv (Join-Path $conDir 'venv') | Out-Host }
   & $pyCon -m pip install --upgrade pip | Out-Host
@@ -1817,6 +1823,7 @@ New-Item -ItemType Directory -Force $pastaAtalhos | Out-Null
 try {
   $tokM = [string](Get-Content (Join-Path $HOME 'conectores\config.json') -Raw | ConvertFrom-Json).token
   if ($tokM) { [IO.File]::WriteAllText((Join-Path $pastaAtalhos 'Monitor IA Local.url'), "[InternetShortcut]`r`nURL=http://localhost:8765/estado/monitor?k=$tokM`r`n", (New-Object Text.UTF8Encoding($false))) }
+  if ($tokM) { [IO.File]::WriteAllText((Join-Path $pastaAtalhos 'Espaco em disco.url'), "[InternetShortcut]`r`nURL=http://localhost:8765/estado/disco-pagina?k=$tokM`r`n", (New-Object Text.UTF8Encoding($false))) }
   if ($tokM) { [IO.File]::WriteAllText((Join-Path $pastaAtalhos 'Ficheiros gerados pela IA.url'), "[InternetShortcut]`r`nURL=http://localhost:8765/estado/aba-ficheiros?k=$tokM`r`n", (New-Object Text.UTF8Encoding($false))) }
 } catch { }
 foreach ($n in 'IA Local.lnk','Painel IA Local.lnk','Configurar conectores.lnk','Diagnostico IA Local.lnk','Reparar IA Local.lnk','IA Local - dados.txt','Ligar telemovel.png') {
@@ -3319,6 +3326,8 @@ try {
     if (Test-Path $pesOrig) { Copy-Item $pesOrig (Join-Path $repDir 'conectores\pessoal.py') -Force }
     $navOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\navegador.py'
     if (Test-Path $navOrig) { Copy-Item $navOrig (Join-Path $repDir 'conectores\navegador.py') -Force }
+    $espOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\espaco.py'
+    if (Test-Path $espOrig) { Copy-Item $espOrig (Join-Path $repDir 'conectores\espaco.py') -Force }
   }
   $rep = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $pastaAtalhos 'Reparar IA Local.lnk'))
   $rep.TargetPath = 'powershell.exe'

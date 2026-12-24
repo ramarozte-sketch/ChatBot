@@ -112,6 +112,24 @@ class ScreensTest {
     }
 
     @Test
+    fun espacoEmDisco() {
+        val g = 1_000_000_000L
+        val c = PhoneStorage.split(used = 200 * g, appCode = 30 * g, appData = 50 * g, appCache = 10 * g, ext = 90 * g, audio = 2 * g, video = 40 * g, image = 25 * g, extApp = 8 * g)
+        assertEquals(listOf(70, 25, 38, 10, 40, 2, 15).map { it * g }, c.values.toList())   // apps, fotos, sistema, caches, videos, audio, outros
+        assertEquals(200 * g, c.values.sum())
+        assertEquals("1,02 TB", pt.rui.chatlocal.ui.diskSize(1_020_000_000_000)); assertEquals("7,4 GB", pt.rui.chatlocal.ui.diskSize(7_400_000_000))
+        val i = PhoneStorage.Info(256 * g, 56 * g, true, c, listOf(PhoneStorage.App("a", "WhatsApp", 21 * g, 900_000_000), PhoneStorage.App("b", "Jogo com um nome bastante comprido para uma linha", 14 * g, 0), PhoneStorage.App("c", "YouTube", 3 * g, 2 * g)))
+        assertEquals(3, PhoneStorage.toJson(i).getJSONArray("apps").length())
+        shot("disco-telemovel") { androidx.compose.foundation.layout.Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { pt.rui.chatlocal.ui.PhoneDisk(i) } }
+        shot("disco-sem-acesso") { Column(Modifier.padding(16.dp)) { pt.rui.chatlocal.ui.PhoneDisk(i.copy(access = false, cats = mapOf("outros" to 200 * g))) } }
+        val d = JSONObject("""{"quando":1798100000,"discos":[{"raiz":"C:\\","total":1023000000000,"livre":212000000000,"nao_medido":31000000000,
+            "categorias":{"ia":214000000000,"ia_prog":48000000000,"apps":236000000000,"pessoais":151000000000,"sistema":62000000000,"caches":38000000000,"outros":31000000000},
+            "pastas":[{"n":"ChatBotIA","b":262000000000,"c":"ia_prog","f":[{"n":"IA-Local","b":262000000000,"c":"ia_prog","f":[]}]},{"n":"Users","b":290000000000,"c":"outros","f":[]}],
+            "maiores":[{"p":"C:\\ChatBotIA\\IA-Local\\modelos-q4\\qwen4.basalt","b":36000000000,"c":"ia","t":1}]}]}""")
+        shot("disco-portatil") { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { pt.rui.chatlocal.ui.LaptopDisk(d) } }
+    }
+
+    @Test
     fun lembretes() = runBlocking {
         val s = Settings()
         val names = PhoneTools.tools(app, s).map { it.name }

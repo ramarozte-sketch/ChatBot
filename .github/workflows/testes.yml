@@ -112,3 +112,5 @@ jobs:
           & portatil/testes/testar_energia.ps1
           python portatil/testes/testar_energia.py
           exit $LASTEXITCODE
+      - name: Espaco em disco
+        run: python portatil/testes/testar_espaco.py

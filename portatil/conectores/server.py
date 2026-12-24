@@ -94,6 +94,11 @@ try:
 except Exception as _e_pessoal:   # sem ele o resto dos conectores continua a funcionar
     pessoal = None
     print("pessoal.py nao carregado:", _e_pessoal)
+try:
+    import espaco    # para onde vai o espaco em disco
+except Exception as _e_espaco:
+    espaco = None
+    print("espaco.py nao carregado:", _e_espaco)
 _ESPERA_MIN_S = 6      # uma repeticao imediata do modelo nao conta como autorizacao do utilizador
 _VALIDADE_S = 300
 
@@ -3571,11 +3576,11 @@ th:first-child,td:first-child{text-align:left}.ring{width:130px;height:130px;mar
   <div class="s" id="cx" style="text-align:center"></div></div>
  <div class="c"><div class="t">Pedidos recentes</div><table><thead><tr><th>Hora</th><th>Modelo</th><th>Pedido</th><th>Saída</th><th>Tok/s</th><th>1.º token</th><th>Duração</th></tr></thead><tbody id="tb"></tbody></table></div>
 </div>
-<div class="c"><div class="t"><span>A trabalhar agora</span><span><a style="color:inherit" id="lat">ver e parar</a> · <a style="color:inherit" id="lal">alterações</a> · <a style="color:inherit" id="lde">conectores</a> · <a style="color:inherit" id="lno">notas</a></span></div><div id="fila">livre</div></div>
+<div class="c"><div class="t"><span>A trabalhar agora</span><span><a style="color:inherit" id="lat">ver e parar</a> · <a style="color:inherit" id="lal">alterações</a> · <a style="color:inherit" id="lde">conectores</a> · <a style="color:inherit" id="ldi">espaço em disco</a> · <a style="color:inherit" id="lno">notas</a></span></div><div id="fila">livre</div></div>
 <script>
 let SEL='';const K=new URLSearchParams(location.search).get('k')||'';const H={cpu:[],mem:[],gpu:[],t:[],w:[],v:[]};
 const $=id=>document.getElementById(id);
-[['lat','atividade'],['lal','alteracoes'],['lde','definicoes'],['lno','notas']].forEach(([i,u])=>$(i).href='/estado/'+u+'?k='+encodeURIComponent(K));
+[['lat','atividade'],['lal','alteracoes'],['lde','definicoes'],['ldi','disco-pagina'],['lno','notas']].forEach(([i,u])=>$(i).href='/estado/'+u+'?k='+encodeURIComponent(K));
 const fl=()=>fetch('/estado/fila?k='+encodeURIComponent(K)).then(r=>r.json()).then(L=>{const e=$('fila');e.textContent=L.map(p=>(p.pedido||'Pedido')+' ('+p.fase+')').join('  ·  ')||'livre'}).catch(()=>{});fl();setInterval(fl,3000);
 const gb=b=>(b/1073741824).toFixed(1),mb=b=>b>=1048576?(b/1048576).toFixed(1)+' MB/s':(b/1024).toFixed(0)+' KB/s';
 function sp(id,a,cor,max){const s=$(id);if(!a.length){s.innerHTML='';return}const w=300,h=70,m=max||Math.max(1,...a),pts=a.map((v,i)=>(i/(Math.max(1,a.length-1))*w).toFixed(1)+','+(h-3-(v/m)*(h-8)).toFixed(1));
@@ -3659,6 +3664,9 @@ class ChaveDeAcesso:
                 return
             novo_codigo()  # cada codigo so serve uma vez
             await self._resp(send, 200, dados.encode())
+            return
+        if espaco and path.rstrip("/").endswith("/estado/disco-pagina") and scope.get("method") == "GET":
+            await self._resp(send, 200, espaco.PAGINA.encode(), b"text/html; charset=utf-8")
             return
         if path.rstrip("/").endswith("/estado/monitor") and scope.get("method") == "GET":
             await self._resp(send, 200, MONITOR_HTML.encode(), b"text/html; charset=utf-8")
@@ -3764,6 +3772,22 @@ class ChaveDeAcesso:
                 await self._resp(send, 200, json.dumps({"resultado": res}, ensure_ascii=False).encode())
             except Exception as e:
                 await self._resp(send, 500, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
+            return
+        if espaco and path.rstrip("/").endswith("/estado/disco") and scope.get("method") == "GET":
+            await self._resp(send, 200, json.dumps(await asyncio.to_thread(espaco.estado), ensure_ascii=False).encode())
+            return
+        if espaco and path.rstrip("/").endswith("/estado/disco-telemovel") and scope.get("method") == "POST":
+            body = b""
+            while True:
+                msg = await receive()
+                body += msg.get("body", b"")
+                if not msg.get("more_body") or len(body) > 200_000:
+                    break
+            try:
+                await asyncio.to_thread(espaco.guardar_telemovel, json.loads(body or b"{}"))
+                await self._resp(send, 200, b'{"ok": true}')
+            except Exception as e:
+                await self._resp(send, 400, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
             return
         if path.rstrip("/").endswith("/estado/ficheiro-criar") and scope.get("method") == "POST":
             body = b""
@@ -3901,6 +3925,8 @@ class ChaveDeAcesso:
                     res = await asyncio.to_thread(libertar_gpu, True)
                 elif a == "retomar-llama":
                     res = retomar_llama()
+                elif a == "disco" and espaco:
+                    res = await asyncio.to_thread(espaco.comecar)
                 elif a == "energia":
                     res = await asyncio.to_thread(energia_mudar, sv)
                 elif a == "dormir":

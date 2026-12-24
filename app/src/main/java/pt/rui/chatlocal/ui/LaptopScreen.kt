@@ -51,6 +51,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var showModels by remember { mutableStateOf(false) }
     var showFiles by remember { mutableStateOf(false) }
     var showMonitor by remember { mutableStateOf(false) }
+    var showDisk by remember { mutableStateOf(false) }
     var page by remember { mutableStateOf<Pair<String, String>?>(null) }
 
     suspend fun load() {
@@ -205,6 +206,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
             }
 
             UpdateCard(upd, updError, onInstall = { confirmUpdate = true })
+            Button(onClick = { showDisk = true }, modifier = Modifier.fillMaxWidth()) { Text("Espaço em disco (portátil e telemóvel)") }
             Button(onClick = { showMonitor = true }, modifier = Modifier.fillMaxWidth()) { Text("Monitor IA Local (recursos e velocidade dos modelos)") }
             Button(
                 onClick = {
@@ -275,6 +277,7 @@ fun LaptopScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     if (showLogs) LogsDialog(vm, onClose = { showLogs = false })
     if (showFiles) FilesDialog(vm, null) { showFiles = false }
     if (showMonitor) MonitorDialog(vm) { showMonitor = false }
+    if (showDisk) DiskDialog(vm) { showDisk = false }
     page?.let { (t, p) -> LaptopPageDialog(vm, t, p) { page = null } }
     if (showModels) modelsInfo?.let { info ->
         ModelsDialog(

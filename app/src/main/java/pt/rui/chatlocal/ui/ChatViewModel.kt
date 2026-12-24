@@ -1525,6 +1525,15 @@ class ChatViewModel(private val app: Application) {
         laptop.action(base, key, action, service)
     }
 
+    /** Espaco em disco do portatil (medido la; ver espaco.py). */
+    suspend fun laptopDisk(): Result<JSONObject> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        JSONObject(laptop.call(base, key, "disco"))
+    }
+
+    /** O resumo do telemovel, para a pagina do portatil mostrar os dois. Sem portatil, nao faz falta. */
+    suspend fun sendPhoneStorage(info: JSONObject) { safely { laptopPost("disco-telemovel", info) } }
+
     suspend fun laptopFiles(): Result<org.json.JSONArray> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.files(base, key)
