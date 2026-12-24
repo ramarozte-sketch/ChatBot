@@ -130,3 +130,5 @@ jobs:
           exit $LASTEXITCODE
       - name: Espaco em disco
         run: python portatil/testes/testar_espaco.py
+      - name: Revisao por etapas
+        run: python portatil/testes/testar_revisao.py

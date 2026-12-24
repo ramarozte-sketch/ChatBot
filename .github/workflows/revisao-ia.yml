@@ -1,16 +1,19 @@
-name: Teste revisao
+name: Revisao IA
 # Posto pela IA local: instala o APK ja compilado num telemovel virtual, usa-o e ve se se fecha. So corre quando a revisao o pede.
-on: { push: { branches: [v3], paths: ['.github/workflows/zz-teste-revisao.yml'] } }
+on:
+  workflow_dispatch:
+    inputs:
+      compilacao: { description: "Numero da compilacao com o APK", required: true }
+      id: { description: "Identificador da revisao", required: true }
+run-name: Revisao ${{ inputs.id }}
 permissions: { contents: read, actions: read }
 jobs:
   usar:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
-    strategy: { fail-fast: false, matrix: { f: ["", "1"] } }
-    env: { FALHAR: "${{ matrix.f }}" }
     steps:
       - name: Ir buscar o APK
-        env: { GH_TOKEN: "${{ github.token }}", R: "${{ github.repository }}", C: "51628789980" }
+        env: { GH_TOKEN: "${{ github.token }}", R: "${{ github.repository }}", C: "${{ inputs.compilacao }}" }
         run: |
           mkdir -p d r; gh run download "$C" -R "$R" -D d || true
           A=$(find d -name '*.apk' | grep -iE 'universal|x86_64' | head -1); A=${A:-$(find d -name '*.apk' | grep -i debug | head -1)}; A=${A:-$(find d -name '*.apk' | head -1)}
@@ -75,4 +78,4 @@ jobs:
           rm -f r/*.png; cat r/resultado.txt
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "revisao-ia${{ matrix.f }}", path: r, retention-days: 7 }
+        with: { name: revisao-ia, path: r, retention-days: 7 }

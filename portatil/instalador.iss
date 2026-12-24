@@ -60,6 +60,7 @@ Source: "conectores\server.py"; DestDir: "{app}\conectores"; Flags: ignoreversio
 Source: "conectores\pessoal.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
 Source: "conectores\navegador.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
 Source: "conectores\espaco.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
+Source: "conectores\revisao.py"; DestDir: "{app}\conectores"; Flags: ignoreversion
 Source: "marca\chatbot-ia.ico"; DestDir: "{app}\marca"; Flags: ignoreversion
 Source: "marca\chatbot-ia-orbe.png"; DestDir: "{app}\marca"; Flags: ignoreversion
 Source: "marca\aplicar_marca.py"; DestDir: "{app}\marca"; Flags: ignoreversion

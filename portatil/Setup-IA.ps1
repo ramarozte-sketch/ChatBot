@@ -1694,6 +1694,12 @@ if ($SemConectores) {
   elseif (Test-Path $navLocal) { Remove-Item "$navDest.novo" -ErrorAction SilentlyContinue; Copy-Item $navLocal $navDest -Force; Ok "navegador.py copiado" }
   elseif (-not (Test-Path $navDest)) { Aviso "Nao encontrei o navegador.py: ficam a faltar os testes no Chrome." }
 
+  # Revisao completa de projetos, por etapas
+  $revDest = Join-Path $conDir 'revisao.py'; $revLocal = Join-Path $aqui 'conectores\revisao.py'
+  if (Descarregar "$repoRaw/conectores/revisao.py" "$revDest.novo") { Move-Item "$revDest.novo" $revDest -Force; Ok "revisao.py atualizado do GitHub" }
+  elseif (Test-Path $revLocal) { Remove-Item "$revDest.novo" -ErrorAction SilentlyContinue; Copy-Item $revLocal $revDest -Force; Ok "revisao.py copiado" }
+  elseif (-not (Test-Path $revDest)) { Aviso "Nao encontrei o revisao.py: fica a faltar a revisao de projetos por etapas." }
+
   # Espaco em disco (pagina e app)
   $espDest = Join-Path $conDir 'espaco.py'; $espLocal = Join-Path $aqui 'conectores\espaco.py'
   if (Descarregar "$repoRaw/conectores/espaco.py" "$espDest.novo") { Move-Item "$espDest.novo" $espDest -Force; Ok "espaco.py atualizado do GitHub" }
@@ -1915,7 +1921,7 @@ set ENABLE_TAGS_GENERATION=False
 set ENABLE_AUTOCOMPLETE_GENERATION=False
 set ENABLE_FOLLOW_UP_GENERATION=True
 rem Por omissao o chat deixava uma ferramenta ser chamada 1024 vezes seguidas no mesmo pedido
-set CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=40
+set CHAT_RESPONSE_MAX_TOOL_CALL_ITERATIONS=60
 set ENABLE_SEARCH_QUERY_GENERATION=False
 set ENABLE_RETRIEVAL_QUERY_GENERATION=False
 set AIOHTTP_CLIENT_TIMEOUT_MODEL_LIST=15
@@ -3367,6 +3373,8 @@ try {
     if (Test-Path $pesOrig) { Copy-Item $pesOrig (Join-Path $repDir 'conectores\pessoal.py') -Force }
     $navOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\navegador.py'
     if (Test-Path $navOrig) { Copy-Item $navOrig (Join-Path $repDir 'conectores\navegador.py') -Force }
+    $revOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\revisao.py'
+    if (Test-Path $revOrig) { Copy-Item $revOrig (Join-Path $repDir 'conectores\revisao.py') -Force }
     $espOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\espaco.py'
     if (Test-Path $espOrig) { Copy-Item $espOrig (Join-Path $repDir 'conectores\espaco.py') -Force }
   }

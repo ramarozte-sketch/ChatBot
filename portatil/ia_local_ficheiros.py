@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.5
+version: 7.6
 """
 import asyncio
 import difflib
@@ -72,8 +72,11 @@ DICA_ZIP = ("[Para entregar ficheiros que ja existem no portatil usa a ferrament
             "ficheiro, e com o caminho vazio junta os ficheiros desta conversa. O caminho e o da pasta onde os criaste ou de que se tem falado. Nao escrevas os ficheiros no chat nem digas que nao consegues enviar um zip.]")
 DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Se e um projeto NOVO, comeca por github_criar_repositorio e escreve tudo nesse; nunca o ponhas dentro do repositorio de outro projeto. Senao: 1) github_listar para ver os ficheiros "
              "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que "
-             "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
+             "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez; 5) num projeto novo, numa alteracao grande, ou se pedirem para rever ou para nao ter erros: github_rever, que verifica por etapas; corrige o que ela apontar e volta a chama-la com o passo indicado ate dizer REVISAO COMPLETA. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
 
+
+# "faz uma revisao completa ao codigo", "garante que o jogo nao tem erros": num projeto do GitHub e a revisao por etapas
+REVER = re.compile(r"\b(rev[eê]r?|revis[aã]o|revisa|verifica\w*|garant\w*|testa\w*|valida\w*)\b.{0,80}\b(c[oó]digo|projeto|app|jogo|etapas?|erros?|bugs?|funciona)\b", re.IGNORECASE | re.DOTALL)
 
 SO_CONTINUA = re.compile(r"^\W*(ent[aã]o\W+|ok\W+|sim\W+)?(continua|continuar|prossegue|avan[cç]a|segue)(\s+(o trabalho|com isso|por favor|a[ií]))?\W*$", re.IGNORECASE)
 
@@ -2475,7 +2478,8 @@ class Filter:
                     antes = next((_texto(m) for m in reversed(msgs0) if m.get("role") == "assistant"), "")
                     if len(antes) > 80:
                         txt0 += "\n\n[A tua resposta anterior, a que o pedido se pode referir:]\n" + antes[:4000]
-            if u0 and not tem_anexos and not alvo.get("agora") and _e_repo(txt0, [_pedido_limpo(_texto(m)) for m in msgs0 if m.get("role") == "user" and m is not u0], tem_meu):
+            if u0 and not tem_anexos and not alvo.get("agora") and (_e_repo(txt0, [_pedido_limpo(_texto(m)) for m in msgs0 if m.get("role") == "user" and m is not u0], tem_meu)
+                                                                               or REVER.search(txt0) and not PERGUNTA.search(txt0) and _repo_da_conversa(_chat_id(body))):
                 if not body.get("tools"):   # a app do telemovel ja manda as suas ferramentas
                     body["tool_ids"] = list(dict.fromkeys(list(body.get("tool_ids") or []) + [self.valves.ferramenta_id]))
                 _juntar_instrucao(u0, DICA_REPO + _repo_da_conversa(_chat_id(body)))
