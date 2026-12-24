@@ -775,10 +775,12 @@ def t_desligar(res):
 @teste("imagem", "Gerar uma imagem no ComfyUI pelo chat", rapido=False)
 def t_imagem(res):
     m = next((x for x in MODELOS if x.startswith("ia_local_media.imagem")), None)
+    if m and "ia_local_auto.auto" in MODELOS:
+        m = "ia_local_auto.auto"   # como se pede no dia a dia: o Automatico tem de passar o pedido ao gerador de imagens
     if not m:
         res["detalhe"] = "modelo de imagem nao disponivel no chat"
         return "saltado"
-    txt, dur = perguntar(m, [{"role": "user", "content": "um gato laranja a dormir ao sol, fotografia"}], timeout=600)
+    txt, dur = perguntar(m, [{"role": "user", "content": "Quero uma imagem de um gato laranja a dormir ao sol, fotografia"}], timeout=600)
     res["dados"].update({"modelo": m, "resposta": txt[:300], "segundos": round(dur, 1)})
     assert re.search(r"!\[|\.png|\.jpg|/files/|data:image", txt), "Resposta sem imagem: " + txt[:200]
 

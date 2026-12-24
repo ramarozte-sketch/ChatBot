@@ -746,7 +746,12 @@ function Fim {
 }
 (E 'bChat').Add_Click({ Start-Process 'http://localhost:8080' })
 (E 'bPainel').Add_Click({ $p = Join-Path $HOME 'open-webui\Painel-IA.ps1'; if (Test-Path $p) { Start-Process powershell -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-STA', '-File', "`"$p`"" } })
-(E 'bLog').Add_Click({ Start-Process notepad.exe (Join-Path $HOME 'setup-ia.log') })
+# (se uma instalacao antiga ficou presa com o registo aberto, a nova escreve num ficheiro proprio: abre o mais recente)
+(E 'bLog').Add_Click({
+  $l = @(Get-Item (Join-Path $HOME 'setup-ia.log') -ErrorAction SilentlyContinue) + @(Get-ChildItem (Join-Path $HOME 'IA-Local-registos') -Filter 'setup-ia-*.log' -ErrorAction SilentlyContinue)
+  $l = $l | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+  if ($l) { Start-Process notepad.exe "`"$($l.FullName)`"" }
+})
 
 # ---------------------------------------------------------------- Cancelar e reverter
 function Cancelar-Reverter {

@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.3
+version: 7.4
 """
 import asyncio
 import difflib
@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 import urllib.request
 import uuid
@@ -761,6 +762,46 @@ def _guardar_versao(chat: str, nome: str, texto: str) -> None:
             f.unlink()
     except Exception as e:
         _log(f"nao guardei a versao anterior: {e}")
+
+
+_IMG_COISA = (r"(imagem|imagens|foto|fotos|fotografia|desenho|ilustracao|cartaz|poster|convite|postal|logotipo|logo|icone|banner|capa|papel de parede|"
+              r"fundo de ecra|retrato|caricatura|pintura|miniatura|avatar|autocolante|sticker)")
+_IMG_PEDE = re.compile(r"^(ola |oi |bom dia |boa tarde |boa noite |ok |agora |entao |por favor |podes |podias |consegues |quero que (me )?|preciso que (me )?|gostava (que (me )?|de )|gostaria (que (me )?|de ))*"
+                       r"(cri[ae]\w*|faz\w*|faca\w*|ger[ae]\w*|desenh\w*|quero|queria|ter|ver|preciso de|da me|mostra me|imagina|pinta\w*|ilustra\w*)( me)?( so| ai| la| agora)?( (um|uma|o|a|outra|outro|mais uma|mais um|duas|umas|uns))?"
+                       r"( nova| novo| bonita| bonito| pequena| pequeno| grande| linda| lindo| simples| gira| giro| boa| bom)* " + _IMG_COISA + r"\b|^desenha( me)? ")
+_IMG_NAO = re.compile(r"\b(html|css|pagina web|pdf|word|docx|powerpoint|pptx|diapositivos|slides|excel|codigo|svg|canvas|video|animacao|prompt|docker|iso|github|repositorio|pasta|ficheiros?|como (se )?(faz|cria|gera)\w*|"
+                      r"e (tambem )?(um|uma) (pagina|site|app|jogo|documento|relatorio|programa|texto|historia))\b")
+_IMG_MUDA = re.compile(r"^(ok |agora |mas |por favor |podes |quero que )*(mais|menos|sem|com|falta|ficou|igual|de noite|de dia|outra vez|de novo|mais uma$|outra( versao| imagem)?$|tenta de novo|tenta outra vez|"
+                       r"(adicion|acrescent|coloc|remov|tir|retir|apag|elimin|mud|alter|troc|substitu|corrig|melhor|aument|diminu|escur|clare|junt|decor|pint|ilumin|insir|inser)\w*|(poe|por|mete|meter|escreve)( me| lhe)?|faz (com que|mais|menos))\b")
+_IMG_PERGUNTA = re.compile(r"\b(descreve|analisa|explica|identifica|quantos|quantas|traduz|resume|diz me|porque|o que (e|ves)|que horas|obrigad\w*)\b")
+
+
+def _sem_acentos(t: str) -> str:
+    t = "".join(c for c in unicodedata.normalize("NFD", t.lower()) if not unicodedata.combining(c))
+    return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+def _pede_imagem(msgs: list) -> bool:
+    """O utilizador quer uma imagem ("quero uma imagem de um postal de natal") ou mudar a que a IA acabou de desenhar ("poe neve").
+    Os modelos de texto respondiam que nao sabem fazer imagens, com o gerador instalado ao lado. Fotos anexadas ficam de fora."""
+    i = max((k for k, m in enumerate(msgs) if m.get("role") == "user"), default=-1)
+    if i < 0 or i != len(msgs) - 1:   # (a meio de uma ferramenta a ultima mensagem nao e do utilizador)
+        return False
+    for m in msgs:
+        if m.get("role") == "user" and (isinstance(m.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in m["content"])
+                                        or any(str(f.get("type")) == "image" for f in m.get("files") or [] if isinstance(f, dict))):
+            return False
+    t = _texto(msgs[i]).strip()
+    if not t or len(t) > 1500 or t.startswith(("/", "###")) or "```" in t:
+        return False
+    n = _sem_acentos(t)
+    if _IMG_NAO.search(n):
+        return False
+    if _IMG_PEDE.search(n):
+        return True
+    ant = msgs[i - 1] if i and msgs[i - 1].get("role") == "assistant" else {}
+    tem = re.search(r"!\[[^\]]*\]\((data:image/|[^)]*/api/v1/files/)", _texto(ant)) or any(str(f.get("type")) == "image" for f in ant.get("files") or [] if isinstance(f, dict))
+    return bool(tem) and len(t) <= 400 and bool(_IMG_MUDA.search(n)) and not _IMG_PERGUNTA.search(n)
 
 
 def _tarefa_da_app(body: dict, request) -> bool:
@@ -1655,6 +1696,7 @@ class Filter:
         linhas_minimas: int = 15
         ferramenta_id: str = "server:mcp:conectores_rui"
         pesquisa_quando_pedida: bool = True   # pesquisa na web sem o botao quando o pedido o diz ou e sobre algo atual
+        imagens_no_chat: bool = True          # "quero uma imagem de..." vai para o gerador de imagens, seja qual for o modelo de texto
         contexto_projetos: bool = True        # junta o codigo da app de que falas (Cockpit, SolarCharge, Kiko...)
 
     def __init__(self):
@@ -2204,6 +2246,13 @@ class Filter:
             return await self._inlet(body, __user__, __event_emitter__, __request__)
         u = next((m for m in reversed(body.get("messages") or []) if m.get("role") == "user"), None)
         cab = str(__request__.headers.get("x-ia-local-conversa") or "") if __request__ is not None else ""
+        # (no telemovel e a app que decide, conforme as definicoes dela)
+        if self.valves.imagens_no_chat and not cab and not (body.get("metadata") or {}).get("task") and (Path.home() / "ComfyUI" / "main.py").exists() and _pede_imagem(body.get("messages") or []):
+            _log(f"pedido de imagem: passa de {body.get('model')} para o gerador de imagens")
+            body["model"] = "ia_local_media.imagem_auto"
+            for k in ("tools", "tool_choice"):
+                body.pop(k, None)
+            return body
         chat = str((body.get("metadata") or {}).get("chat_id") or body.get("chat_id") or "")
         d = {"id": uuid.uuid4().hex[:16], "t": time.time(), "pid": os.getpid(), "pedido": re.sub(r"\s+", " ", _pedido_limpo(_texto(u)))[:90] if u else "",
              "origem": "telemovel" if cab else "portatil", "conversa": cab or chat}
