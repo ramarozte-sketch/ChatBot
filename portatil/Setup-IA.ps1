@@ -41,7 +41,13 @@ param(
 $ErrorActionPreference = 'Continue'
 $ProgressPreference = 'SilentlyContinue'
 $log = Join-Path $HOME 'setup-ia.log'
-Start-Transcript -Path $log -Append | Out-Null
+# Se uma instalacao anterior ficou presa com o registo aberto, esta escrevia para lado nenhum: usa entao um ficheiro proprio
+try { $fsL = [IO.File]::Open($log, 'Append', 'Write', 'Read'); $fsL.Close(); Start-Transcript -Path $log -Append -ErrorAction Stop | Out-Null }
+catch {
+  $log = Join-Path $HOME ('IA-Local-registos\setup-ia-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.log')
+  New-Item -ItemType Directory -Force (Split-Path $log) | Out-Null
+  try { Start-Transcript -Path $log -Append -ErrorAction Stop | Out-Null } catch { }
+}
 $aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $repoRaw = 'https://raw.githubusercontent.com/ramarozte-sketch/ChatBot/main/portatil'
 
@@ -410,10 +416,12 @@ if ($vram -lt 6 -and -not $SemImagens) {
 }
 
 # Palavras-passe e chaves ficam cifradas com o DPAPI do Windows (so este utilizador as le)
-function Proteger($t) { if (-not $t) { return '' }; return (ConvertFrom-SecureString (ConvertTo-SecureString ([string]$t) -AsPlainText -Force)) }
+function Proteger($t) { if (-not $t) { return '' }; try { return (ConvertFrom-SecureString (ConvertTo-SecureString ([string]$t) -AsPlainText -Force) -ErrorAction Stop) } catch { return '' } }
+# Nunca troca um segredo guardado por nada: sem sessao do Windows aberta o DPAPI falha, e a palavra-passe e a chave ficavam em branco
+function Proteger-Ou($novo, $antigo) { $c = Proteger $novo; if ($c) { return $c }; return [string]$antigo }
 function Desproteger($t) {
   if (-not $t) { return '' }
-  try { $s = ConvertTo-SecureString $t; return [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) } catch { return '' }
+  try { $s = ConvertTo-SecureString $t -ErrorAction Stop; return [Runtime.InteropServices.Marshal]::PtrToStringAuto([Runtime.InteropServices.Marshal]::SecureStringToBSTR($s)) } catch { return '' }
 }
 $dadosPath = Join-Path $HOME 'open-webui\dados-ia-local.json'
 $dados = $null
@@ -2197,6 +2205,13 @@ $cfg = Join-Path $HOME 'conectores\config.json'
 if (Test-Path $cfg) {
   (Get-Content $cfg -Raw) -replace '("(token|[a-z_]*token|[a-z_]*password|[a-z_]*secret|[a-z_]*psk|email_[a-z_]*|local)"\s*:\s*")[^"]*"', '$1***"' -replace '("local_coord"\s*:\s*)\[[^\]]*\]', '$1"***"' | Set-Content -Encoding UTF8 (Join-Path $tmp 'config-conectores.json')
 }
+Guardar 'instalacao.txt' {
+  "Versao instalada: $((Get-Content (Join-Path $HOME 'IA-Local-versao.txt') -Raw))"
+  "Ultima instalacao: $((Get-Item (Join-Path $HOME 'IA-Local-versao.txt')).LastWriteTime)"
+  try { $d = Get-Content (Join-Path $HOME 'open-webui\dados-ia-local.json') -Raw | ConvertFrom-Json; "Guardados: palavra-passe=$([bool]$d.password_dpapi) chave API=$([bool]$d.api_key_dpapi)" } catch { 'sem dados' }
+  "Qwen4 de reserva no disco: $(Test-Path (Join-Path $HOME 'IA-Local-llamacpp\modelos-q4'))"
+  Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Select-Object ProcessId, SessionId, CreationDate, @{n='Script';e={ [regex]::Match([string]$_.CommandLine, '[\w-]+\.ps1').Value }} | Format-Table -AutoSize
+}
 Guardar 'servicos.txt' {
   foreach ($u in 'http://127.0.0.1:11434/api/version','http://127.0.0.1:8080/health','http://127.0.0.1:8188/system_stats','http://127.0.0.1:8765/estado','http://127.0.0.1:8081/health') {
     try { $r = Invoke-WebRequest $u -UseBasicParsing -TimeoutSec 8; "OK   $u ($($r.StatusCode))" } catch { "FALHA $u : $($_.Exception.Message)" }
@@ -2620,9 +2635,11 @@ function Ler-ChavesGuardadas {
     if (Test-Path $dat) { $l += [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String((Get-Content $dat -Raw).Trim()), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)) }
   } catch { }
   try {
-    $dj = Get-Content (Join-Path $webDir 'dados-ia-local.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($dj.api_key_dpapi) { $ss = ConvertTo-SecureString $dj.api_key_dpapi; $l += [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)) }
+    $dj = Get-Content (Join-Path $webDir 'dados-ia-local.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+    if ($dj.api_key_dpapi) { $ss = ConvertTo-SecureString $dj.api_key_dpapi -ErrorAction Stop; $l += [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)) }
   } catch { }
+  # A da ligacao do telemovel (nao depende do DPAPI: serve quando a instalacao corre sem sessao aberta)
+  try { $l += [string](Get-Content (Join-Path $conDir 'ligacao.json') -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json).key } catch { }
   # Chave colada a mao (chave-api.txt): passa a ficar cifrada e o ficheiro de texto e apagado
   try {
     $txtK = Join-Path $webDir 'chave-api.txt'
@@ -2645,47 +2662,46 @@ if (-not $owOk) {
 } else {
   Ok "Open WebUI a correr"
   $tokenOw = $null
-  $corpo = @{ name = $owNome; email = $owEmail; password = $owPass } | ConvertTo-Json
-  try {
-    $r = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/signup' -Method Post -ContentType 'application/json' -Body $corpo
-    $tokenOw = $r.token
-    Ok "Conta de administrador criada ($owEmail)"
-  } catch {
+  # Sem palavra-passe legivel (instalacao pedida pelo telemovel sem sessao do Windows aberta: o DPAPI nao decifra nada) nem se tenta
+  if ($owPass) {
+    $corpo = @{ name = $owNome; email = $owEmail; password = $owPass } | ConvertTo-Json
     try {
-      $r = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/signin' -Method Post -ContentType 'application/json' `
-        -Body (@{ email = $owEmail; password = $owPass } | ConvertTo-Json)
+      $r = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/signup' -Method Post -ContentType 'application/json' -Body $corpo
       $tokenOw = $r.token
-      if ($tokenOw) { Ok "Sessao iniciada ($owEmail)" }
-      else {
-        # Com a verificacao em dois passos ligada, entrar com a palavra-passe pede o codigo do telemovel: o instalador usa
-        # entao a chave API guardada neste portatil (cifrada so para a tua conta do Windows)
-        foreach ($g in @(Ler-ChavesGuardadas)) {
-          try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $tokenOw = $g; break } catch { }
+      if ($tokenOw) { Ok "Conta de administrador criada ($owEmail)" }
+    } catch {
+      try {
+        $r = Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/signin' -Method Post -ContentType 'application/json' `
+          -Body (@{ email = $owEmail; password = $owPass } | ConvertTo-Json)
+        $tokenOw = $r.token
+        if ($tokenOw) { Ok "Sessao iniciada ($owEmail)" }
+      } catch { Write-Host "  A palavra-passe guardada nao serve; a usar a chave API do instalador" -ForegroundColor DarkGray }
+    }
+  }
+  if (-not $tokenOw) {
+    # Verificacao em dois passos, palavra-passe mudada ou perdida: usa a chave API guardada neste portatil. Antes isto so se
+    # fazia com a verificacao em dois passos; se a entrada desse erro, o chat ficava por atualizar em todas as instalacoes
+    foreach ($g in @(Ler-ChavesGuardadas)) {
+      try { Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $g" } -TimeoutSec 15 | Out-Null; $tokenOw = $g; break } catch { }
+    }
+    if (-not $tokenOw) {
+      # Sem chave guardada: o instalador cria uma chave API nova diretamente na base de dados do chat (as chaves que
+      # ja existem, como a da app do telemovel, continuam a valer). Fica guardada cifrada para as proximas vezes.
+      try {
+        $pyChave = Join-Path $webDir 'criar_chave_api.py'
+        if (-not (Descarregar "$repoRaw/criar_chave_api.py" $pyChave)) { Copy-Item (Join-Path $aqui 'criar_chave_api.py') $pyChave -Force }
+        # Erros visiveis (antes iam para o lado): ficam no registo do instalador para o diagnostico
+        $saidaChave = & $pyWeb $pyChave (Join-Path $webDir 'data\webui.db') $owEmail 2>&1
+        $kNova = ([string]($saidaChave | Where-Object { $_ -match '^sk-' } | Select-Object -Last 1)).Trim()
+        if (-not $kNova) { Aviso ("Nao consegui criar a chave API diretamente no chat: " + (($saidaChave | Select-Object -Last 2) -join ' | ')) }
+        if ($kNova -match '^sk-[A-Za-z0-9_-]{16,}$') {
+          Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $kNova" } -TimeoutSec 15 | Out-Null
+          $tokenOw = $kNova
         }
-        if (-not $tokenOw) {
-          # Sem chave guardada: o instalador cria uma chave API nova diretamente na base de dados do chat (as chaves que
-          # ja existem, como a da app do telemovel, continuam a valer). Fica guardada cifrada para as proximas vezes.
-          try {
-            $pyChave = Join-Path $webDir 'criar_chave_api.py'
-            if (-not (Descarregar "$repoRaw/criar_chave_api.py" $pyChave)) { Copy-Item (Join-Path $aqui 'criar_chave_api.py') $pyChave -Force }
-            # Erros visiveis (antes iam para o lado): ficam no registo do instalador para o diagnostico
-            $saidaChave = & $pyWeb $pyChave (Join-Path $webDir 'data\webui.db') $owEmail 2>&1
-            $kNova = ([string]($saidaChave | Where-Object { $_ -match '^sk-' } | Select-Object -Last 1)).Trim()
-            if (-not $kNova) { Aviso ("Nao consegui criar a chave API diretamente no chat: " + (($saidaChave | Select-Object -Last 2) -join ' | ')) }
-            if ($kNova -match '^sk-[A-Za-z0-9_-]{16,}$') {
-              Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/users/user/settings' -Headers @{ Authorization = "Bearer $kNova" } -TimeoutSec 15 | Out-Null
-              $tokenOw = $kNova
-              $apiKey = $kNova
-              Add-Type -AssemblyName System.Security
-              $cifra = [Security.Cryptography.ProtectedData]::Protect([Text.Encoding]::UTF8.GetBytes($kNova), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)
-              [IO.File]::WriteAllText((Join-Path $webDir 'chave-api.dat'), [Convert]::ToBase64String($cifra))
-            }
-          } catch { Aviso ("Chave API do instalador: " + $_.Exception.Message) }
-        }
-        if ($tokenOw) { Ok "Sessao iniciada com a chave API do instalador (a verificacao em dois passos esta ligada)" }
-        else { Aviso "A conta tem verificacao em dois passos e nao ha chave API guardada que funcione: a configuracao do chat fica como estava. Para resolver: no chat web, Definicoes > Conta > Chaves API > criar, e cola a chave no ficheiro 'chave-api.txt' na pasta open-webui; depois corre o instalador outra vez." }
-      }
-    } catch { Aviso "Nao consegui criar nem entrar na conta do Open WebUI. Se ja tinhas uma conta com outros dados, apaga a pasta open-webui\data e corre de novo." }
+      } catch { Aviso ("Chave API do instalador: " + $_.Exception.Message) }
+    }
+    if ($tokenOw) { Ok "Sessao iniciada com a chave API do instalador" }
+    else { Aviso "Nao consegui entrar no chat e nao ha chave API guardada que funcione: a configuracao do chat fica como estava. Para resolver: no chat web, Definicoes > Conta > Chaves API > criar, e cola a chave no ficheiro 'chave-api.txt' na pasta open-webui; depois corre o instalador outra vez." }
   }
   if ($tokenOw) {
     $h = @{ Authorization = "Bearer $tokenOw" }
@@ -2697,16 +2713,8 @@ if (-not $owOk) {
     try { $apiKey = [string](Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Headers $h).api_key } catch { $apiKey = '' }
     if (-not (Chave-Boa $apiKey)) {
       $apiKey = ''
-      $guardadas = @()
-      try {
-        Add-Type -AssemblyName System.Security
-        $dat = Join-Path $webDir 'chave-api.dat'
-        if (Test-Path $dat) { $guardadas += [Text.Encoding]::UTF8.GetString([Security.Cryptography.ProtectedData]::Unprotect([Convert]::FromBase64String((Get-Content $dat -Raw).Trim()), $null, [Security.Cryptography.DataProtectionScope]::CurrentUser)) }
-      } catch { }
-      try {
-        $dj = Get-Content (Join-Path $webDir 'dados-ia-local.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-        if ($dj.api_key_dpapi) { $ss = ConvertTo-SecureString $dj.api_key_dpapi; $guardadas += [Runtime.InteropServices.Marshal]::PtrToStringBSTR([Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)) }
-      } catch { }
+      # A chave com que o instalador entrou serve; criar outra pela API anulava a que a app do telemovel usa
+      $guardadas = @($tokenOw) + @(Ler-ChavesGuardadas)
       foreach ($g in $guardadas) { if ((Chave-Boa $g) -and (Chave-Funciona $g)) { $apiKey = $g; break } }
       if (-not $apiKey) {
         try { $apiKey = [string](Invoke-RestMethod 'http://127.0.0.1:8080/api/v1/auths/api_key' -Method Post -Headers $h).api_key } catch { }
@@ -3313,9 +3321,9 @@ try {
 if ($okConectores -and $tokenConectores) { $qr.ck = $tokenConectores }
 $qrTexto = ($qr | ConvertTo-Json -Compress)
 # O mesmo conteudo serve para ligar o telemovel com o codigo de 6 digitos (Painel IA Local)
-if ($okConectores) { try { Escrever-Utf8 (Join-Path $conDir 'ligacao.json') $qrTexto; Ok "Ligacao por codigo preparada (ve o codigo no Painel IA Local)" } catch { } }
+if ($okConectores -and ($apiKey -or -not (Test-Path (Join-Path $conDir 'ligacao.json')))) { try { Escrever-Utf8 (Join-Path $conDir 'ligacao.json') $qrTexto; Ok "Ligacao por codigo preparada (ve o codigo no Painel IA Local)" } catch { } }
 
-$dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password_dpapi = (Proteger $owPass); api_key_dpapi = (Proteger $apiKey); chave_conectores_dpapi = (Proteger $tokenConectores); ip_casa = $ip; ip_tailscale = $tsIp; publico = $publico }
+$dadosObj = [ordered]@{ nome = $owNome; email = $owEmail; password_dpapi = (Proteger-Ou $owPass $dados.password_dpapi); api_key_dpapi = (Proteger-Ou $apiKey $dados.api_key_dpapi); chave_conectores_dpapi = (Proteger-Ou $tokenConectores $dados.chave_conectores_dpapi); ip_casa = $ip; ip_tailscale = $tsIp; publico = $publico }
 Escrever-Utf8 $dadosPath ($dadosObj | ConvertTo-Json)
 $desk = $pastaAtalhos
 # Versoes antigas deixavam um ficheiro de texto com as palavras-passe: apaga-o
@@ -3415,7 +3423,8 @@ if ($okImagens) { Testar "Imagens (ComfyUI)" "http://127.0.0.1:8188/system_stats
 if ($okConectores) { Testar "Conectores" "http://127.0.0.1:8765/estado" | Out-Null }
 $pub = Get-NetConnectionProfile -ErrorAction SilentlyContinue | Where-Object { $_.NetworkCategory -eq 'Public' -and $_.InterfaceAlias -notmatch 'Tailscale' }
 if ($pub) { Aviso "A rede '$($pub[0].Name)' esta como Publica. Volta a correr e aceita o pedido de administrador."; $problemas++ }
-if ($problemas -eq 0) { Ok "Tudo a funcionar" }
+if ($problemas -eq 0 -and -not $script:FiltroOk) { Aviso "Os servicos respondem, mas o chat ficou na versao anterior (ve o aviso acima)." }
+elseif ($problemas -eq 0) { Ok "Tudo a funcionar" }
 else { Aviso "Ha $problemas problema(s). Espera 1-2 minutos (o arranque e lento a primeira vez) e corre 'Reparar IA Local'." }
 
 # ---------------------------------------------------------------

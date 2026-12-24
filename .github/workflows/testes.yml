@@ -60,6 +60,22 @@ jobs:
         shell: powershell
         run: |
           & .\portatil\Setup-IA.ps1 -SemModeloGrande -SemImagens -SemTailscale -SemArranqueAutomatico -SemPerguntas -RamGB 16 -VramGB 0 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\setup2.log"
+      - name: Terceira execucao (palavra-passe guardada perdida e registo preso por outra instalacao)
+        shell: powershell
+        run: |
+          $f = Join-Path $HOME 'open-webui\dados-ia-local.json'
+          $orig = Get-Content $f -Raw -Encoding UTF8
+          $d = $orig | ConvertFrom-Json; $d.password_dpapi = ''; $d.api_key_dpapi = ''
+          [IO.File]::WriteAllText($f, ($d | ConvertTo-Json))
+          $preso = [IO.File]::Open((Join-Path $HOME 'setup-ia.log'), 'Append', 'Write', 'Read')
+          & .\portatil\Setup-IA.ps1 -SemModeloGrande -SemImagens -SemTailscale -SemArranqueAutomatico -SemPerguntas -RamGB 16 -VramGB 0 *>&1 | Tee-Object -FilePath "$env:RUNNER_TEMP\setup3.log"
+          $preso.Close()
+          $t = Get-Content "$env:RUNNER_TEMP\setup3.log" -Raw
+          if ($t -notmatch 'Sessao iniciada com a chave API do instalador') { throw 'nao entrou com a chave guardada' }
+          if ($t -notmatch 'Filtro de ficheiros .* ativo') { throw 'o chat nao foi atualizado' }
+          if (-not (Get-ChildItem (Join-Path $HOME 'IA-Local-registos') -Filter 'setup-ia-*.log')) { throw 'nao criou um registo proprio' }
+          if (-not (Get-Content $f -Raw | ConvertFrom-Json).api_key_dpapi) { throw 'a chave nao voltou a ficar guardada' }
+          [IO.File]::WriteAllText($f, $orig)
       - name: Verificar segredos cifrados
         shell: powershell
         run: |
