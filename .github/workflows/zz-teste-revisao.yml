@@ -1,0 +1,78 @@
+name: Teste revisao
+# Posto pela IA local: instala o APK ja compilado num telemovel virtual, usa-o e ve se se fecha. So corre quando a revisao o pede.
+on: { push: { branches: [v3], paths: ['.github/workflows/zz-teste-revisao.yml'] } }
+permissions: { contents: read, actions: read }
+jobs:
+  usar:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy: { fail-fast: false, matrix: { f: ["", "1"] } }
+    env: { FALHAR: "${{ matrix.f }}" }
+    steps:
+      - name: Ir buscar o APK
+        env: { GH_TOKEN: "${{ github.token }}", R: "${{ github.repository }}", C: "51628789980" }
+        run: |
+          mkdir -p d r; gh run download "$C" -R "$R" -D d || true
+          A=$(find d -name '*.apk' | grep -iE 'universal|x86_64' | head -1); A=${A:-$(find d -name '*.apk' | grep -i debug | head -1)}; A=${A:-$(find d -name '*.apk' | head -1)}
+          if [ -z "$A" ]; then gh release download -R "$R" -p '*.apk' -D d; A=$(find d -name '*.apk' | head -1); fi
+          cp "$A" app.apk; ls -l app.apk
+      - name: Preparar
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules; sudo udevadm trigger --name-match=kvm
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL /usr/share/swift
+          pip install -q pillow --break-system-packages
+          cat > usar.sh <<'FIM'
+          AAPT=$(ls -d $ANDROID_HOME/build-tools/*/aapt | sort -V | tail -1)
+          P=$($AAPT dump badging app.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          diz() { echo "$1" | tee -a r/resultado.txt; }
+          foto() { adb exec-out screencap -p > r/$1.png; }
+          abrir() { adb shell monkey -p $P -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || adb shell monkey -p $P -c android.intent.category.LEANBACK_LAUNCHER 1 >/dev/null 2>&1; }
+          viva() {
+            adb logcat -b crash -d > c.txt; adb logcat -d | grep "ANR in $P" > a.txt
+            if grep -q "Process: $P" c.txt; then diz "FECHOU $1"; grep -A14 "Process: $P" c.txt | sed 's/^.*AndroidRuntime: //' | head -16 | sed 's/^/PILHA /' | tee -a r/resultado.txt; exit 0; fi
+            if [ -s a.txt ]; then diz "BLOQUEOU $1"; exit 0; fi
+            if [ "$2" = sim ] && ! adb shell pidof $P >/dev/null; then diz "SAIU $1"; exit 0; fi
+            diz "OK $1"; }
+          diz "APP $P"
+          adb shell settings put global hide_error_dialogs 1; adb shell settings put secure immersive_mode_confirmations confirmed
+          adb install -r -g app.apk > i.txt 2>&1 || { diz "NAOINSTALA $(tail -1 i.txt)"; exit 0; }
+          sleep 25; adb logcat -b all -c; abrir; sleep 9; foto 1-abrir; viva "ao abrir" sim
+          [ -n "$FALHAR" ] && { adb shell am crash $P; sleep 3; }
+          adb shell monkey -p $P --throttle 150 -s 7 --pct-touch 70 --pct-motion 25 --pct-syskeys 0 --pct-majornav 0 --pct-nav 0 --pct-trackball 0 --pct-appswitch 5 --pct-anyevent 0 --ignore-security-exceptions 350 > m.txt 2>&1
+          sleep 2; foto 2-usar; viva "a carregar em todo o lado"
+          adb shell input keyevent HOME; sleep 3; abrir; sleep 5; foto 3-voltar; viva "ao sair e voltar a entrar" sim
+          adb shell settings put system font_scale 1.3; sleep 6; foto 4-letra; viva "ao aumentar a letra do telemovel"
+          diz "FIM"
+          FIM
+      - uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 33
+          arch: x86_64
+          target: google_apis
+          profile: pixel_6
+          cores: 2
+          ram-size: 3072M
+          disk-size: 2048M
+          emulator-boot-timeout: 420
+          emulator-options: -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: bash usar.sh
+      - name: Imagens
+        if: always()
+        run: |
+          python3 - <<'FIM'
+          import glob
+          from PIL import Image, ImageStat
+          for f in sorted(glob.glob('r/*.png')):
+              try:
+                  i = Image.open(f).convert('RGB')
+              except Exception:
+                  continue
+              if max(ImageStat.Stat(i.crop((0, i.height // 12, i.width, i.height * 11 // 12))).stddev) < 2:
+                  open('r/resultado.txt', 'a').write('VAZIO ' + f[2:-4] + '\n')
+              i.thumbnail((540, 1200)); i.save(f[:-4] + '.jpg', quality=80)
+          FIM
+          rm -f r/*.png; cat r/resultado.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "revisao-ia${{ matrix.f }}", path: r, retention-days: 7 }
