@@ -170,7 +170,7 @@ internal fun LaptopDisk(d: JSONObject) {
                 }
                 if (level.isEmpty()) Text("Aqui não há pastas com mais de 150 MB.", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodyMedium)
                 DiskRows(level.map { f ->
-                    DiskRow(f.optString("n"), f.optLong("b"), LAPTOP_NAMES[f.optString("c")], if ((f.optJSONArray("f")?.length() ?: 0) > 0) ({ path = path + f.optString("n") }) else null)
+                    DiskRow(f.optString("n"), f.optLong("b"), LAPTOP_NAMES[f.optString("c")]?.takeIf { it != "Outros" }, if ((f.optJSONArray("f")?.length() ?: 0) > 0) ({ path = path + f.optString("n") }) else null)
                 })
             }
         }
