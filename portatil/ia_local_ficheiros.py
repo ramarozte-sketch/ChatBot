@@ -77,6 +77,8 @@ DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; na
 
 # "faz uma revisao completa ao codigo", "garante que o jogo nao tem erros": num projeto do GitHub e a revisao por etapas
 REVER = re.compile(r"\b(rev[eê]r?|revis[aã]o|revisa|verifica\w*|garant\w*|testa\w*|valida\w*)\b.{0,80}\b(c[oó]digo|projeto|app|jogo|etapas?|erros?|bugs?|funciona)\b", re.IGNORECASE | re.DOTALL)
+# "revisao completa ao voltflip", "reve a raspadinha por etapas": serve em qualquer conversa, desde que o codigo nao venha na mensagem
+REVER_TUDO = re.compile(r"^(?!.*\b(texto|carta|documento|curr[ií]culo|cv|relat[oó]rio|mat[eé]ria|teste|tese|contrato|e-?mail)\b).*(\brevis[aã]o\s+(completa|total|por etapas)\b|\b(rev[eê]r?|revis[aã]o)\b.{0,60}\bpor etapas\b)", re.IGNORECASE | re.DOTALL)
 
 SO_CONTINUA = re.compile(r"^\W*(ent[aã]o\W+|ok\W+|sim\W+)?(continua|continuar|prossegue|avan[cç]a|segue)(\s+(o trabalho|com isso|por favor|a[ií]))?\W*$", re.IGNORECASE)
 
@@ -2479,7 +2481,8 @@ class Filter:
                     if len(antes) > 80:
                         txt0 += "\n\n[A tua resposta anterior, a que o pedido se pode referir:]\n" + antes[:4000]
             if u0 and not tem_anexos and not alvo.get("agora") and (_e_repo(txt0, [_pedido_limpo(_texto(m)) for m in msgs0 if m.get("role") == "user" and m is not u0], tem_meu)
-                                                                               or REVER.search(txt0) and not PERGUNTA.search(txt0) and _repo_da_conversa(_chat_id(body))):
+                                                                               or REVER.search(txt0) and not PERGUNTA.search(txt0) and _repo_da_conversa(_chat_id(body))
+                                                                               or REVER_TUDO.search(txt0) and len(txt0) < 400 and "```" not in txt0 and not PERGUNTA.search(txt0)):
                 if not body.get("tools"):   # a app do telemovel ja manda as suas ferramentas
                     body["tool_ids"] = list(dict.fromkeys(list(body.get("tool_ids") or []) + [self.valves.ferramenta_id]))
                 _juntar_instrucao(u0, DICA_REPO + _repo_da_conversa(_chat_id(body)))
