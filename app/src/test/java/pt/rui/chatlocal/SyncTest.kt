@@ -48,6 +48,12 @@ class SyncTest {
     private var toolName = "lembrete_listar"
     /** Tempo que o modelo demora a comecar a escrever. */
     private var slow = 0L
+    /** O portatil desaparece da rede: a meio da ferramenta (1), do pedido seguinte (2). */
+    private var dropTool = 0
+    private var dropRound = 0
+    @Volatile private var down = false
+    private var toolCalls = 0
+    private fun gone(): MockResponse { down = true; Thread { Thread.sleep(3000); down = false }.start(); return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) }
     private val asked = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
 
     private fun res(o: Any, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(o.toString())
@@ -60,6 +66,7 @@ class SyncTest {
                 log += "${request.method} $p"
                 val id = p.removePrefix("/api/v1/chats/").substringBefore('/').substringBefore('?')
                 when {
+                    down -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST)
                     p.startsWith("/mcp") -> {
                         val q = JSONObject(request.body.readUtf8())
                         val res = when (q.optString("method")) {
@@ -67,7 +74,10 @@ class SyncTest {
                             "tools/call" -> null
                             else -> JSONObject()
                         }
-                        if (res == null) MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+                        if (q.optString("method") == "tools/call") toolCalls++
+                        if (res == null && dropTool > 0) { dropTool--; gone() }
+                        else if (res == null && dropRound > 0) MockResponse().setHeader("Content-Type", "application/json").setBody("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"feito no portatil"}]}}""")
+                        else if (res == null) MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
                         else MockResponse().setHeader("Content-Type", "application/json").setBody(JSONObject().put("jsonrpc", "2.0").put("id", q.optInt("id")).put("result", res).toString())
                     }
                     p == "/api/models" -> res(JSONObject("""{"data":[{"id":"qwen4-q4"}]}"""))
@@ -77,7 +87,8 @@ class SyncTest {
                     p == "/api/chat/completions" -> {
                         val q = JSONObject(request.body.readUtf8())
                         if (q.optBoolean("stream")) asked += q
-                        if (toolLoop && q.optBoolean("stream") && q.has("tools")) {
+                        if (dropRound == 1 && asked.size == 2) { dropRound = 2; toolLoop = false; gone() }
+                        else if (toolLoop && q.optBoolean("stream") && q.has("tools")) {
                             toolRounds++
                             MockResponse().setBodyDelay(slow, java.util.concurrent.TimeUnit.MILLISECONDS).setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"$toolName\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
                         } else if (q.optBoolean("stream"))
@@ -486,5 +497,23 @@ class SyncTest {
         until("parou") { !vm.ui.value.streaming }
         assertTrue(System.currentTimeMillis() - t0 < 5000)
         assertEquals("*Resposta parada.*", vm.ui.value.current!!.messages.last().content.lines().first())
+    }
+
+    @Test
+    fun ligacaoCaiAMeioERetoma() {
+        val url = server.url("/").toString().trimEnd('/')
+        Store(app).saveConnectors(listOf(pt.rui.chatlocal.data.Connector(name = "PC", url = "$url/mcp", auth = "k", builtIn = true)))
+        val vm = ChatViewModel(app)
+        vm.updateSettings { it.copy(connectorsEnabled = true) }
+        toolLoop = true; toolName = "lembrete_listar_pc"; dropTool = 1; dropRound = 1; answer = "acabei"
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("corre isto"))
+        until("aviso de ligacao perdida") { vm.ui.value.status?.startsWith("Perdi a ligação") == true }
+        until("fim") { !vm.ui.value.streaming }
+        val m = vm.ui.value.current!!.messages.last()
+        assertEquals(1, m.toolUses.size)
+        assertEquals("feito no portatil", m.toolUses[0].result)
+        assertTrue(toolCalls >= 2)
+        assertEquals("acabei", m.content)
+        assertEquals("tool", msgs(asked.last()).last().getString("role"))
     }
 }
