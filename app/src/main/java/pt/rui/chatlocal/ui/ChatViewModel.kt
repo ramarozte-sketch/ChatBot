@@ -2620,7 +2620,8 @@ class ChatViewModel(private val app: Application) {
                 if (stopAsked) stopped = true
                 if (keep) {
                     PendingJob.running = false
-                    withContext(kotlinx.coroutines.NonCancellable + Store.disk) { PendingJob.clear(app) }
+                    // (sem esperar: num trabalho parado, mudar de fio aqui interrompia o resto do fecho)
+                    viewModelScope.launch(Store.disk) { PendingJob.clear(app) }
                 }
                 stall.cancel()
                 watcher.cancel()
@@ -2632,7 +2633,7 @@ class ChatViewModel(private val app: Application) {
                     .replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "")   // endereco que so abre no PC
                     .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
                     // As imagens vao para ficheiros: na memoria, 2 a 3 MB cada uma, acabavam por fechar a app
-                    .let { t -> if (Media.has(t)) withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { Media.store(t) } else t }
+                    .let { t -> if (Media.has(t)) withContext(kotlinx.coroutines.NonCancellable) { withContext(Dispatchers.IO) { Media.store(t) } } else t }
                     // Nunca uma resposta vazia: diz-se o que aconteceu e o que chegou a ser feito
                     .ifBlank { if (err != null || _ui.value.let { st -> (st.current?.messages.orEmpty() + st.bg?.messages.orEmpty()).any { it.id == assistant.id && it.images.isNotEmpty() } }) "" else emptyAnswer(stopped, toolUses) }
                 val finalThink = synchronized(text) { think.toString() }
