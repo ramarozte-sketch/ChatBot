@@ -1413,7 +1413,7 @@ class Pipe:
     def _video(self, pedido: str, msgs: list | None = None, body: dict | None = None):
         caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
         if not caminho.exists():
-            yield "O gerador de videos nao esta instalado. Corre o instalador da IA Local e marca 'Gerador de videos'."
+            yield "O gerador de vídeos não está instalado. Na app: menu › Portátil › Escolher modelos a instalar no portátil › comfyui:wan2.2-video (18 GB). No computador: instalador da IA Local › Gerador de vídeos."
             return
         wf = json.loads(caminho.read_text(encoding="utf-8"))
         wf["4"]["inputs"]["text"] = pedido

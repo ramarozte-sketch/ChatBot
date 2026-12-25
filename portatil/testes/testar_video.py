@@ -46,4 +46,19 @@ antes=[{'role':'user','content':'desenha um dragao'},{'role':'assistant','conten
 t,w=pede('anima esta imagem',None,antes); ok('anima a imagem anterior',w and w['7']['inputs'].get('start_image'),t)
 t,w=pede('um barco no mar ao por do sol',None,antes); ok('outro assunto: video novo',w and 'start_image' not in w['7']['inputs'],t)
 for p,n in (('3 segundos',73),('de 20 segundos',121),('cinco segundos',121),('em 1080p',81)): ok('duracao '+p,M._quadros(p)==n,M._quadros(p))
+# Instalar pela app: entra no catalogo, vai para as respostas do instalador e nunca para o Ollama
+sys.path.insert(0,str(AQ/'conectores')); import server as S
+V='comfyui:wan2.2-video'; C=Path(H)/'ComfyUI'
+ok('no catalogo da app, por instalar',V in [m['tag'] for m in S.modelos_info()['catalogo']] and V not in S.modelos_info()['instalados'])
+def esc(g,r,e,x,resp):
+    try: return S._escolher_comfy(g,r,e,x,resp)
+    except RuntimeError as er: return str(er)
+r={}; ok('sem ComfyUI explica','ComfyUI' in esc('a','b',[V],[],r) and not r,r)
+(C/'main.py').write_text('x'); ok('com as imagens desligadas explica','ComfyUI' in esc('a','b',[V],[],{'semImagens':True}))
+r={}; ok('pedir: so muda a resposta do instalador',esc('a','b',['c',V],[],r)==(['c'],[],[]) and r=={'video':True},r)
+r={'video':True}; ok('outro pedido nao mexe no video',esc('a','b',['c'],['d'],r)==(['c'],['d'],[]) and r=={'video':True},r)
+ok('nao serve de principal','conversar' in esc(V,'b',[],[],{}) and 'conversar' in esc('a',V,[],[],{}))
+for f in S._CATALOGO_COMFY[V][3]: (C/f).parent.mkdir(parents=True,exist_ok=True); (C/f).write_text('x')
+ok('ja instalado',V in S.modelos_info()['instalados']); x=esc('a','b',[],[V],r); ok('desmarcar apaga so os 4 ficheiros dele',len(x[2])==4 and all(p.is_file() for p in x[2]) and r=={'video':False},(x,r))
+nomes=re.findall(r"nome = '((?:wan2|umt5)[^']+)'",s); ok('os mesmos ficheiros do instalador',sorted(set(nomes))==sorted(Path(f).name for f in S._CATALOGO_COMFY[V][3] if 'models/' in f),nomes)
 print('\nTUDO CERTO' if not maus else f'\n{maus} FALHAS',flush=True); os._exit(1 if maus else 0)

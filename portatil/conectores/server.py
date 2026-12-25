@@ -3151,7 +3151,7 @@ def gerar_video(descricao: str) -> str:
         return "O ComfyUI nao esta a correr no portatil. Liga-o pela bandeja (icone Imagens) e tenta outra vez."
     caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
     if not caminho.exists():
-        return "O gerador de videos nao esta instalado. Corre o instalador da IA Local e marca 'Gerador de videos'."
+        return "O gerador de videos nao esta instalado. Na app: menu > Portatil > Escolher modelos a instalar no portatil > comfyui:wan2.2-video (18 GB)."
     wf = json.loads(caminho.read_text(encoding="utf-8"))
     wf["4"]["inputs"]["text"] = descricao
     wf["8"]["inputs"]["seed"] = _secrets.randbelow(2**31 - 1) + 1
@@ -3338,6 +3338,34 @@ _CATALOGO = [
     ('qwen3.5:0.8b', 1.0, 'Qwen 3.5 0.8B — mínimo, só tarefas simples'),
 ]
 _RESP_ARQ = Path.home() / "IA-Local-respostas.json"
+# Modelos do ComfyUI que tambem se podem pedir pela app: {nome: (GB, descricao, resposta do instalador, ficheiros)}
+_CATALOGO_COMFY = {
+    "comfyui:wan2.2-video": (18.0, "Wan 2.2 5B — faz vídeos curtos de um texto ou de uma imagem; não é um modelo de conversa", "video",
+                             ("models/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors", "models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
+                              "models/vae/wan2.2_vae.safetensors", "workflows-ia/wan22-ti2v-5b.json")),
+}
+
+
+def _comfy_instalados() -> list:
+    d = Path.home() / "ComfyUI"
+    return [n for n, m in _CATALOGO_COMFY.items() if all((d / f).is_file() for f in m[3])]
+
+
+def _escolher_comfy(grande: str, rapido: str, extras: list, remover: list, resp: dict) -> tuple:
+    """Passa os modelos do ComfyUI para as respostas do instalador. Devolve (extras, remover) so com os do Ollama, e o que apagar."""
+    if grande in _CATALOGO_COMFY or rapido in _CATALOGO_COMFY:
+        raise RuntimeError("O modelo de videos nao serve para conversar: escolhe outro como Principal e como Rapido")
+    pedidos = [x for x in extras if x in _CATALOGO_COMFY]
+    if pedidos and (resp.get("semImagens") or not (Path.home() / "ComfyUI" / "main.py").is_file()):
+        raise RuntimeError("Os videos precisam da criacao de imagens (ComfyUI), que nao esta instalada neste portatil. Corre la o instalador e marca as imagens")
+    for x in pedidos:
+        resp[_CATALOGO_COMFY[x][2]] = True
+    apagar = []
+    for x in remover:
+        if x in _CATALOGO_COMFY and x not in pedidos:
+            resp[_CATALOGO_COMFY[x][2]] = False
+            apagar += [Path.home() / "ComfyUI" / f for f in _CATALOGO_COMFY[x][3]]
+    return [x for x in extras if x not in _CATALOGO_COMFY], [x for x in remover if x not in _CATALOGO_COMFY], apagar
 
 
 def _ler_json(p: Path) -> dict:
@@ -3363,8 +3391,8 @@ def modelos_info() -> dict:
     except OSError:
         livre = 0.0
     return {
-        "catalogo": [{"tag": t, "gb": g, "desc": d} for t, g, d in _CATALOGO],
-        "instalados": inst,
+        "catalogo": [{"tag": t, "gb": g, "desc": d} for t, g, d in _CATALOGO] + [{"tag": t, "gb": m[0], "desc": m[1]} for t, m in _CATALOGO_COMFY.items()],
+        "instalados": inst + _comfy_instalados(),
         "grande": grande,
         "rapido": resp.get("modeloRapido") or auto.get("rapido") or "",
         "extras": resp.get("modelosExtra") or [],
@@ -3377,7 +3405,7 @@ def modelos_info() -> dict:
 def instalar_modelos(pedido: dict) -> str:
     if os.name != "nt":
         raise RuntimeError("So funciona no Windows")
-    validos = {t for t, _g, _d in _CATALOGO}
+    validos = {t for t, _g, _d in _CATALOGO} | set(_CATALOGO_COMFY)
     grande = str(pedido.get("grande") or "")
     rapido = str(pedido.get("rapido") or "")
     extras = [str(x) for x in (pedido.get("extras") or [])]
@@ -3393,6 +3421,7 @@ def instalar_modelos(pedido: dict) -> str:
     if not (setup_dir / "Atualizar-IA.ps1").exists():
         raise RuntimeError("Nao encontrei o instalador no portatil; corre o instalador uma vez")
     resp = _ler_json(_RESP_ARQ)
+    extras, remover, apagar = _escolher_comfy(grande, rapido, extras, remover, resp)
     ctx = int(pedido.get("contexto") or 0)
     if ctx and ctx not in (8192, 16384, 32768, 65536, 131072):
         raise RuntimeError("Contexto invalido")
@@ -3401,6 +3430,12 @@ def instalar_modelos(pedido: dict) -> str:
     resp.update({"modeloGrande": grande, "modeloRapido": rapido, "modelosExtra": [x for x in extras if x not in (grande, rapido)]})
     _RESP_ARQ.write_text(json.dumps(resp, ensure_ascii=False), encoding="utf-8")
     _ATU_LOG.write_text("INFO|A preparar a instalacao dos modelos escolhidos\n", encoding="utf-8")
+    for f in apagar:
+        try:
+            f.unlink(missing_ok=True)
+        except OSError as e:
+            with open(_ATU_LOG, "a", encoding="utf-8") as r:
+                r.write(f"AVISO|Nao consegui apagar {f.name}: {e}\n")
     manter = {grande, rapido, *extras}
     for t in remover:
         if t in manter:
