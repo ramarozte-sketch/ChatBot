@@ -125,6 +125,8 @@ jobs:
           python portatil/testes/testar_revisao.py
           if ($LASTEXITCODE) { exit 1 }
           python portatil/testes/testar_projeto_novo.py
+          if ($LASTEXITCODE) { exit 1 }
+          python portatil/testes/testar_editar.py
       - name: Conector de testes no Chrome
         run: python portatil/testes/testar_chrome.py
       - name: Modos de energia (tarefas do instalador e conectores)

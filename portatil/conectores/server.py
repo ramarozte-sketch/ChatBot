@@ -1338,14 +1338,109 @@ def _trocar(texto: str, procurar: str, substituir: str) -> tuple:
     return "", "Esse excerto nao existe no ficheiro. Copia-o exatamente como esta la." + dica
 
 
+# Trocas certas que ficaram a espera das que falharam: (conversa, repositorio, ramo) -> (quando, lista)
+_POR_ESCREVER: dict = {}
+
+
+def _editar_varias(repo: str, lista: list, mensagem: str, ramo: str, mudar: bool, chave: tuple) -> str:
+    """Varias trocas, num so commit. Se alguma falhar nao grava nenhuma, mas guarda as certas: o modelo so repete as que falharam."""
+    fs: dict = {}      # caminho no pedido -> [git, sha, dentro, bytes de antes, dados do git, texto agora, crlf]
+    onde: dict = {}    # (git, dentro) -> caminho: o mesmo ficheiro escrito de duas maneiras
+    boas, mas = [], []
+    for k, a in enumerate(lista, 1):
+        c = a["caminho"]
+        try:
+            if not c:
+                raise ValueError("faltou o caminho.")
+            if c not in fs:
+                git, sha, dentro, atual, dados = _ler_repo(repo, c, ramo)
+                if recusa := _repo_errado(repo, git, mudar):
+                    return recusa
+                if (git, dentro) in onde:
+                    fs[c] = fs[onde[(git, dentro)]]
+                else:
+                    t = atual.decode("utf-8")
+                    onde[(git, dentro)] = c
+                    fs[c] = [git, sha, dentro, atual, dados, t.replace("\r\n", "\n"), "\r\n" in t]
+            novo, erro = _trocar(fs[c][5], a["procurar"], a["substituir"])
+            if erro:
+                raise ValueError(erro)
+            fs[c][5] = novo
+            boas.append(a)
+        except UnicodeDecodeError:
+            mas.append(f"{k}. {c}: o ficheiro nao e texto UTF-8.")
+        except (ValueError, RuntimeError) as e:
+            mas.append(f"{k}. {c or '(sem caminho)'}, a procurar \u00ab{a['procurar'].strip().splitlines()[0][:80] if a['procurar'].strip() else ''}\u00bb: {str(e)[:1200]}")
+    if mas:
+        if boas:
+            _POR_ESCREVER[chave] = (time.time(), boas)
+        return (f"NAO gravei nada: {len(mas)} de {len(lista)} alteracoes falharam.\n" + "\n".join(mas) +
+                (f"\nAs outras {len(boas)} estao certas e ficaram guardadas: chama github_editar outra vez SO com as que falharam, corrigidas, e gravo tudo junto." if boas else ""))
+    mexidos, notas = [], []
+    for f in {id(f): f for f in fs.values()}.values():
+        git, sha, dentro, atual, dados, t, crlf = f
+        final = (t.replace("\n", "\r\n") if crlf else t).encode("utf-8")
+        if final == atual:
+            continue
+        recusa, nota = _verificar_codigo(dentro or git, atual, t)
+        if recusa := (not dentro and _nao_se_escreve(repo, git, t, ramo)) or recusa:
+            return recusa
+        notas.append(nota)
+        mexidos.append((git, sha, dentro, atual, dados, final))
+    if not mexidos:
+        return "Nada mudou: os textos novos sao iguais aos que la estavam."
+    msg = mensagem.strip() or "Altera " + ", ".join((m[2] or m[0]).rsplit("/", 1)[-1] for m in mexidos[:3])
+    if len(mexidos) == 1 or any(m[2] for m in mexidos):
+        zips: dict = {}
+        for git, sha, dentro, atual, dados, final in mexidos:
+            if dentro and git in zips:      # o mesmo .zip ja mudou: parte do que ficou la
+                sha, dados = _ler_repo(repo, f"{git}/{dentro}", ramo)[1::3]
+            c = _gravar_repo(repo, git, sha, dentro, final, dados, msg, ramo)
+            zips[git] = 1
+    else:
+        c = _gravar_varios(repo, [(m[0], m[5]) for m in mexidos], msg, ramo)
+    _lembrar_repo(repo)
+    for git, sha, dentro, atual, dados, final in mexidos:
+        _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual, final)
+    _passo("codigo", f"Fiz {len(lista)} alterações")
+    return (f"Commit {c[:7]} feito em {repo}: {len(lista)} alteracoes em {', '.join(m[0] + ('/' + m[2] if m[2] else '') for m in mexidos)}. "
+            "Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK." + "".join(notas))
+
+
+def _gravar_varios(repo: str, ficheiros: list, mensagem: str, ramo: str = "") -> str:
+    """Um so commit com varios ficheiros de texto."""
+    ramo = ramo or str(_gh("GET", f"/repos/{repo}").json().get("default_branch") or "main")
+    pai = _gh("GET", f"/repos/{repo}/git/ref/heads/{ramo}").json()["object"]["sha"]
+    base = _gh("GET", f"/repos/{repo}/git/commits/{pai}").json()["tree"]["sha"]
+    modos = {x["path"]: x["mode"] for x in _gh("GET", f"/repos/{repo}/git/trees/{base}", params={"recursive": "1"}).json().get("tree") or [] if x.get("type") == "blob"}
+    arv = _gh("POST", f"/repos/{repo}/git/trees", json={"base_tree": base, "tree": [{"path": g, "mode": modos.get(g, "100644"), "type": "blob", "content": b.decode("utf-8")} for g, b in ficheiros]}).json()["sha"]
+    c = _gh("POST", f"/repos/{repo}/git/commits", json={"message": mensagem, "tree": arv, "parents": [pai]}).json()["sha"]
+    _gh("PATCH", f"/repos/{repo}/git/refs/heads/{ramo}", json={"sha": c})
+    return c
+
+
 @mcp.tool(title="GitHub: alterar código", annotations=ACT)
-def github_editar(repositorio: str = "", caminho: str = "", procurar: str = "", substituir: str = "", mensagem: str = "", ramo: str = "", mudar_de_repositorio: bool = False) -> str:
-    """Altera o codigo de um projeto do GitHub: troca um excerto por outro num ficheiro e faz commit (tambem dentro de um .zip).
-    procurar = excerto EXATO e unico do ficheiro (le-o antes com github_ler); substituir = o texto que fica no lugar dele.
-    Uma chamada por cada zona a mudar. No fim de todas as alteracoes usa github_compilar, que compila e entrega o APK."""
+def github_editar(repositorio: str = "", caminho: str = "", procurar: str = "", substituir: str = "", mensagem: str = "", ramo: str = "", mudar_de_repositorio: bool = False,
+                  alteracoes: Optional[list[dict]] = None) -> str:
+    """Altera o codigo de um projeto do GitHub: troca excertos por outros e faz um so commit (tambem dentro de um .zip).
+    alteracoes = lista com TODAS as trocas que ja sabes fazer, no mesmo ou em varios ficheiros, cada uma com caminho, procurar (excerto EXATO e unico do ficheiro: le-o antes com github_ler) e substituir (o texto que fica no lugar dele).
+    Manda-as juntas numa so chamada, em vez de uma chamada por zona. No fim usa github_compilar, que compila e entrega o APK."""
     repo, recusa = _repo_para_escrever(repositorio)
     if recusa:
         return recusa
+    lista = [{"caminho": str(a.get("caminho") or caminho).strip(), "procurar": str(a.get("procurar") or ""), "substituir": str(a.get("substituir") or "")} for a in alteracoes or [] if isinstance(a, dict)]
+    if procurar.strip():
+        lista.append({"caminho": caminho.strip(), "procurar": procurar, "substituir": substituir})
+    chave, guardadas = (_contexto_conversa()[0], repo, ramo), []
+    if chave in _POR_ESCREVER:
+        t, antigas = _POR_ESCREVER.pop(chave)
+        if time.time() - t < 1800:
+            novas = {(a["caminho"], a["procurar"].strip()) for a in lista}
+            guardadas = [a for a in antigas if (a["caminho"], a["procurar"].strip()) not in novas]
+    if len(lista) + len(guardadas) > 1:
+        return _editar_varias(repo, guardadas + lista, mensagem, ramo, mudar_de_repositorio, chave)
+    if lista:
+        caminho, procurar, substituir = lista[0]["caminho"], lista[0]["procurar"], lista[0]["substituir"]
     if not caminho.strip():
         return "NAO alterei nada: faltou o campo caminho."
     git, sha, dentro, atual, dados = _ler_repo(repo, caminho, ramo)
@@ -1577,7 +1672,7 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
                 if not r.startswith("Aqui"):
                     return _sem_apk(nome, sha, r)
                 if r.startswith("Aqui"):
-                    return f"O codigo atual de {nome} (commit {sha[:7]}) ja estava compilado.{arranjo} " + r + _experimentar_projeto(repo, sha) + _falta_rever(repo, sha)
+                    return f"O codigo atual de {nome} (commit {sha[:7]}) ja estava compilado.{arranjo} " + r + _experimentar_uma_vez(repo, sha) + _falta_rever(repo, sha)
                 return r
         run = None   # cancelada, ou o APK ja foi apagado pelo GitHub: compila outra vez
     if run and run["status"] == "completed" and run.get("conclusion") == "failure" and (run.get("updated_at") or "") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1800)):
@@ -1590,7 +1685,7 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
             return partidos
         run = lancar()
     voltas = 0
-    while run and run["status"] != "completed" and time.time() < fim:
+    while run and run["status"] != "completed" and time.time() < fim and not _larga():
         if voltas % 4 == 0:
             _passo("compilar", _a_fazer(nome, run))
         voltas += 1
@@ -1614,7 +1709,7 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
         r = _obter_apk(nome, run)
         if not r.startswith("Aqui"):
             return _sem_apk(nome, sha, r)
-        return f"Compilado com sucesso: {nome}, commit {sha[:7]}.{arranjo} " + r + _experimentar_projeto(repo, sha) + _falta_rever(repo, sha)
+        return f"Compilado com sucesso: {nome}, commit {sha[:7]}.{arranjo} " + r + _experimentar_uma_vez(repo, sha) + _falta_rever(repo, sha)
     if run.get("conclusion") == "failure":
         return (f"A COMPILACAO FALHOU ({nome}, commit {sha[:7]}).{arranjo} Corrige estes erros com github_editar e volta a chamar github_compilar; "
                 "nao entregues um APK antigo como se fosse o novo.\n" + _erros_run(nome, run["id"], 9000))
@@ -1626,6 +1721,34 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
 # ======================================================================
 REVISOES = Path.home() / "IA-Local-registos" / "revisoes"
 _a_rever = threading.Lock()
+_PARAR_REVISAO = threading.Event()     # o Rui escreveu, ou veio outro pedido: a revisao guarda onde vai e larga
+
+
+def pausar_revisao() -> str:
+    if not _a_rever.locked():
+        return "Nao ha nenhuma revisao a decorrer."
+    _PARAR_REVISAO.set()
+    return "A revisao fica guardada onde vai."
+
+
+def _larga() -> bool:
+    return _EM_REVISAO.get() and _PARAR_REVISAO.is_set()
+
+
+# O que a experiencia no Chrome deu em cada commit: compilar e rever fazem a mesma pergunta
+_VISTOS: dict = {}
+
+
+def _experimentar_uma_vez(repo: dict, sha: str) -> str:
+    k = (repo["full_name"], sha)
+    if k not in _VISTOS:
+        r = _experimentar_projeto(repo, sha)
+        if not r:
+            return r
+        if len(_VISTOS) > 20:
+            _VISTOS.clear()
+        _VISTOS[k] = r
+    return _VISTOS[k]
 
 
 def _falta_rever(repo: dict, sha: str) -> str:
@@ -1792,6 +1915,22 @@ def _por_yml_revisao(repo: str, ramo: str) -> str:
         return f"nao consegui por no projeto o ficheiro do telemovel virtual; o token do GitHub precisa da permissao 'Workflows: Read and write' ({str(e)[:160]})"
 
 
+def _largar_virtual(repo: str, est) -> None:
+    """O codigo vai mudar: o teste que esta a correr no GitHub ja nao serve, e gastava minutos da conta."""
+    u = est.d["uso"]
+    if not u.get("id") or "resultado" in u:
+        return
+    try:
+        rs = _gh("GET", f"/repos/{repo}/actions/runs", params={"event": "workflow_dispatch", "per_page": 20}).json().get("workflow_runs") or []
+        run = next((r for r in rs if u["id"] in (str(r.get("display_title")) + str(r.get("name")))), None)
+        if run and run["status"] != "completed":
+            _gh("POST", f"/repos/{repo}/actions/runs/{run['id']}/cancel")
+            u.clear()
+            est.gravar()
+    except (RuntimeError, httpx.HTTPError) as e:
+        print("largar o telemovel virtual:", e)
+
+
 def _usar_no_telemovel_virtual(repo: str, ramo: str, sha: str, compilacao: str, est, fim: float, passo: float) -> tuple:
     """(estado, achados, texto). estado: 'espera', 'feito' ou 'nao' (nao se conseguiu experimentar)."""
     u = est.d["uso"]
@@ -1824,7 +1963,7 @@ def _usar_no_telemovel_virtual(repo: str, ramo: str, sha: str, compilacao: str, 
                 u.clear()
                 est.gravar()
                 return "nao", [], "o telemovel virtual do GitHub nao respondeu em 40 minutos"
-            if time.time() + passo > fim:
+            if time.time() + passo > fim or _larga():
                 return "espera", [], ""
             time.sleep(passo)
         art = next((a for a in _gh("GET", f"/repos/{repo}/actions/runs/{run['id']}/artifacts").json().get("artifacts") or [] if a["name"].startswith("revisao-ia")), None)
@@ -1911,6 +2050,13 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
     else:
         feitas.append("2. Compilacao: nao se aplica (nao e uma app Android).")
 
+    # Uso real, primeira parte: no Chrome demora segundos e apanha o que se ve logo. Depois o telemovel virtual fica a trabalhar no GitHub enquanto se le o codigo
+    if android and not sem_virtual:
+        _passo("rever", "4 de 5: a experimentar no Chrome")
+        if "ATENCAO" in (visto := _experimentar_uma_vez(r, sha)):
+            return f"REVISAO DE {repo} (commit {sha[:7]}): PAROU NA ETAPA 4 DE 5, uso real.{visto} Depois chama {outra}."
+        _usar_no_telemovel_virtual(repo, ramo, sha, compilacao, est, 0, passo)
+
     # 3. Leitura, ficheiro a ficheiro
     ler, lidos, falhou = revisao.para_ler(fs), est.d["lidos"], ""
     for c in [c for c in lidos if c not in fs]:
@@ -1927,7 +2073,7 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
                 """As respostas ficam guardadas: se o tempo acabar a meio de um ficheiro, a chamada seguinte continua dali."""
                 chave = hashlib.sha1((sis + ped).encode()).hexdigest()[:16]
                 if chave not in respostas:
-                    if time.time() + 60 > fim:
+                    if time.time() + 60 > fim or _larga():
                         raise revisao.Pausa()
                     respostas[chave] = modelo(sis, ped, maximo)
                     est.gravar()
@@ -1937,19 +2083,25 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
                 antes = lidos.get(c) or {}
                 voltas = int(antes.get("voltas") or 0) + 1
                 try:
-                    novos = revisao.ler(c, fs, perguntar)
+                    # So as partes que mudaram desde a ultima leitura (e as que tinham achados): reler um ficheiro grande inteiro leva minutos
+                    velhos = (antes.get("achados") or []) + (antes.get("notas") or [])
+                    marcas = revisao.marcas(fs[c])
+                    so = revisao.por_reler(antes["marcas"], marcas, velhos) if antes.get("marcas") else None
+                    novos = revisao.ler(c, fs, perguntar, so)
                 except revisao.Pausa:
                     return f"AINDA A REVER {repo}: etapa 3, li {len(alvo) - len(falta) + k} de {len(alvo)} ficheiros. Chama ja {outra} para continuar; nao digas que esta pronto."
                 respostas.clear()
                 # A terceira leitura do mesmo ficheiro ja nao trava: um modelo pequeno arranja sempre mais qualquer coisa para apontar
                 trava = voltas < 3 and _confia(nome_m)
-                lidos[c] = {"v": impressao(c), "voltas": voltas, "achados": novos if trava else [], "notas": [] if trava else novos}
+                lidos[c] = {"v": impressao(c), "marcas": marcas, "voltas": voltas, "achados": novos if trava else [], "notas": [] if trava else novos}
                 est.d["leitor"] = nome_m
                 est.gravar()
         except (RuntimeError, httpx.HTTPError, KeyError, ValueError) as e:
             falhou = f"{type(e).__name__}: {str(e)[:120]}"
     ach = [a for c in alvo for a in (lidos.get(c) or {}).get("achados") or [] if (lidos.get(c) or {}).get("v") == impressao(c)]
     if est.abertos(ach):
+        if android and not sem_virtual:
+            _largar_virtual(repo, est)
         return parou(3, "leitura do codigo", ach, "Sao suspeitas do modelo que passaram numa contraprova, mas pode enganar-se: confirma no codigo antes de mudar.\n")
     if falhou:
         return f"REVISAO DE {repo}: a etapa 3 (leitura) nao se conseguiu fazer agora: {falhou}. As etapas 1 e 2 passaram. Diz ao Rui que a revisao ficou a meio e tenta {outra} uma vez."
@@ -1959,9 +2111,6 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
     _passo("rever", "4 de 5: a usar a app num telemóvel virtual" if android else "4 de 5: a experimentar a página")
     if sem_virtual:
         estado, ach, txt = "nao", [], sem_virtual
-    elif android and "ATENCAO" in (visto := _experimentar_projeto(r, sha)):
-        # Segundos no Chrome, em vez de 10 minutos de telemovel virtual para acabar na mesma conclusao
-        return f"REVISAO DE {repo} (commit {sha[:7]}): PAROU NA ETAPA 4 DE 5, uso real.{visto} Depois chama {outra}."
     elif android:
         estado, ach, txt = _usar_no_telemovel_virtual(repo, ramo, sha, compilacao, est, fim, passo)
     else:
@@ -2015,8 +2164,11 @@ async def github_rever(projeto: str = "", passo: int = 0, aceitar: str = "") -> 
     def f() -> str:
         # Se a ligacao do telemovel caiu, a revisao anterior continua aqui: espera que acabe e segue do ponto onde ficou
         t0, total = time.time(), 230 if origem == "web" else 700
-        if not _a_rever.acquire(timeout=total - 60):
-            return "Ja ha uma revisao a decorrer. Espera um minuto e chama outra vez com o passo seguinte."
+        if not _a_rever.acquire(blocking=False):
+            _PARAR_REVISAO.set()       # a anterior guarda onde vai; esta continua dali, ja com o codigo de agora
+            if not _a_rever.acquire(timeout=total - 60):
+                return "Ja ha uma revisao a decorrer. Espera um minuto e chama outra vez com o passo seguinte."
+        _PARAR_REVISAO.clear()
         _EM_REVISAO.set(True)
         try:
             return _fim_passo("rever", _rever(projeto, passo, aceitar, max(60, total - (time.time() - t0))))
@@ -2027,11 +2179,20 @@ async def github_rever(projeto: str = "", passo: int = 0, aceitar: str = "") -> 
 
 # O modelo ve estes campos como obrigatorios; se mesmo assim faltar um, a ferramenta resolve ou explica, em vez de dar um erro que ele nao percebe
 for _f, _c in {"github_ler": ["repositorio", "caminho"], "github_escrever": ["repositorio", "caminho", "conteudo", "mensagem"],
-               "github_editar": ["repositorio", "caminho", "procurar", "substituir"], "github_compilar": ["projeto"], "github_rever": ["projeto"], "github_experimentar": ["projeto"]}.items():
+               "github_editar": ["repositorio", "alteracoes"], "github_compilar": ["projeto"], "github_rever": ["projeto"], "github_experimentar": ["projeto"]}.items():
     try:
         mcp._tool_manager._tools[_f].parameters["required"] = _c
     except (AttributeError, KeyError) as _e_req:
         print("campos obrigatorios:", _f, _e_req)
+# O modelo so ve a forma com a lista: com as duas a vista continuava a fazer uma chamada por zona (a antiga continua a ser aceite)
+try:
+    _p = mcp._tool_manager._tools["github_editar"].parameters["properties"]
+    for _c in ("caminho", "procurar", "substituir"):
+        _p.pop(_c, None)
+    _p["alteracoes"] = {"type": "array", "minItems": 1, "description": "Todas as trocas a fazer, juntas", "items": {"type": "object", "required": ["caminho", "procurar", "substituir"], "properties": {
+        "caminho": {"type": "string", "description": "Ficheiro"}, "procurar": {"type": "string", "description": "Excerto exato e unico do ficheiro"}, "substituir": {"type": "string", "description": "O que fica no lugar dele"}}}}
+except (AttributeError, KeyError) as _e_req:
+    print("github_editar:", _e_req)
 
 
 # ======================================================================
@@ -4737,6 +4898,8 @@ class ChaveDeAcesso:
                 elif a == "provar-revisao" and revisao:
                     threading.Thread(target=provar_revisao, daemon=True).start()
                     res = "A medir a revisao de codigo."
+                elif a == "pausar-revisao":
+                    res = pausar_revisao()
                 elif a == "limpar" and espaco:
                     res = await asyncio.to_thread(espaco.limpar, sv)
                 elif a == "energia":

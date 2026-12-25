@@ -252,6 +252,48 @@ est["nega"] = True
 mudar(FI[MAIN].decode() + "// 2\n")
 r = rever(8)
 ok("sem permissao diz que nao experimentou", "FEITA SO EM PARTE" in r and "NAO FEITO" in r and "Workflows" in r, r)
+# ---------- em paralelo, pausa e so o que mudou ----------
+est["nega"] = False
+grande = KT.replace("lancar()\n    }", "lancar(); reiniciar()\n    }", 1).replace("Int = 0", "Int = 1").rstrip()[:-1] + "".join(f"    fun conta{i}(): Int = {i} + conta{i + 1}()  // {'x' * 60}\n" for i in range(900)) + "    fun conta900(): Int = reiniciar().hashCode()\n    init { conta0() }\n}\n"
+ordem = []
+def ouvir(s, p, n):
+    ordem.append("ler" if s == R._SIS else "contraprova")
+    ordem.append(len(est["disp"]))
+    return modelo(s, p, n)
+S._modelo_revisor = lambda: ("qwen-teste", ouvir)
+d = len(est["disp"])
+mudar(grande)
+r = rever(10)
+ok("o telemovel virtual arranca antes da leitura", "REVISAO COMPLETA" in r and ordem and ordem[1] == d + 1 and len(est["disp"]) == d + 1, (r, ordem, d))
+tudo = ordem.count("ler")
+ordem.clear()
+mudar(grande.replace("= 450 + conta451", "= 451 + conta451"))
+r = rever(11)
+ok("so rele a parte que mudou", "REVISAO COMPLETA" in r and tudo > 2 and 1 <= ordem.count("ler") <= 2, (tudo, ordem, r))
+ok("linhas a reler: a que mudou e a que tinha achado", R.por_reler(list("abcdef"), list("abXcdeZf"), [{"linha": 4}]) == {2, 4, 6}, R.por_reler(list("abcdef"), list("abXcdeZf"), [{"linha": 4}]))
+est["lento"] = True
+cancelados = []
+gh0 = S._gh
+S._gh = lambda m, p, **k: (cancelados.append(p), X({}))[1] if p.endswith("/cancel") else gh0(m, p, **k)
+e0 = S.revisao.Estado(S.REVISOES, "r/jogo")
+e0.d["lidos"][MAIN]["voltas"] = 0
+e0.gravar()
+mudar(grande.replace("fun divisor(): Int = 1", "fun divisor(): Int = 0"))
+r = rever(12)
+ok("leitura com erros larga o telemovel virtual", "PAROU NA ETAPA 3" in r and len(cancelados) == 1 and not S.revisao.Estado(S.REVISOES, "r/jogo").d["uso"].get("id"), (r, cancelados))
+S._gh = gh0
+mudar(grande + "\n// pausa\n")
+import threading   # noqa: E402
+import asyncio     # noqa: E402
+threading.Timer(1.0, S.pausar_revisao).start()
+t0 = _t.time()
+r = asyncio.run(S.github_rever("jogo", 13))
+ok("o Rui escreveu: a revisao larga e guarda", "AINDA A REVER" in r and _t.time() - t0 < 20 and not S._a_rever.locked(), (r, _t.time() - t0))
+est["lento"] = False
+est["runs"][-1]["status"] = "completed"
+r = asyncio.run(S.github_rever("jogo", 14))
+ok("e depois continua de onde ia", "REVISAO COMPLETA" in r, r)
+ok("sem revisao a correr, pausar nao faz nada", "nenhuma" in S.pausar_revisao() and not S._PARAR_REVISAO.is_set())
 FI.clear()
 FI["jogo.zip"] = zipar({**F, "index.html": "<img src='falta.png'>"}, "jogo/")
 r = rever(9)

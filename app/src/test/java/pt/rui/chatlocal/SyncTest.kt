@@ -53,6 +53,9 @@ class SyncTest {
     private var dropRound = 0
     @Volatile private var down = false
     private var toolCalls = 0
+    /** O que o modelo responde, por ordem: "#nome" pede essa ferramenta, o resto e texto. As ferramentas acabam logo. */
+    private val script = java.util.Collections.synchronizedList(mutableListOf<String>())
+    private var quickTools = false
     private fun gone(): MockResponse { down = true; Thread { Thread.sleep(3000); down = false }.start(); return MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AFTER_REQUEST) }
     private val asked = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
 
@@ -70,13 +73,13 @@ class SyncTest {
                     p.startsWith("/mcp") -> {
                         val q = JSONObject(request.body.readUtf8())
                         val res = when (q.optString("method")) {
-                            "tools/list" -> JSONObject("""{"tools":[{"name":"lembrete_listar_pc","title":"PC","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}""")
+                            "tools/list" -> JSONObject("""{"tools":[{"name":"lembrete_listar_pc","title":"PC","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"github_rever","title":"GitHub: rever","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"github_editar","title":"GitHub: alterar código","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}""")
                             "tools/call" -> null
                             else -> JSONObject()
                         }
                         if (q.optString("method") == "tools/call") toolCalls++
                         if (res == null && dropTool > 0) { dropTool--; gone() }
-                        else if (res == null && dropRound > 0) MockResponse().setHeader("Content-Type", "application/json").setBody("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"feito no portatil"}]}}""")
+                        else if (res == null && (dropRound > 0 || quickTools)) MockResponse().setHeader("Content-Type", "application/json").setBody("""{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"feito no portatil"}]}}""")
                         else if (res == null) MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
                         else MockResponse().setHeader("Content-Type", "application/json").setBody(JSONObject().put("jsonrpc", "2.0").put("id", q.optInt("id")).put("result", res).toString())
                     }
@@ -87,7 +90,11 @@ class SyncTest {
                     p == "/api/chat/completions" -> {
                         val q = JSONObject(request.body.readUtf8())
                         if (q.optBoolean("stream")) asked += q
-                        if (dropRound == 1 && asked.size == 2) { dropRound = 2; toolLoop = false; gone() }
+                        val line = if (q.optBoolean("stream") && script.isNotEmpty()) script.removeAt(0) else null
+                        if (line != null) MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: " + JSONObject().put("choices", JSONArray().put(JSONObject().put("delta",
+                            if (line.startsWith("#")) JSONObject().put("tool_calls", JSONArray().put(JSONObject().put("index", 0).put("id", "c").put("function", JSONObject().put("name", line.drop(1)).put("arguments", "{\"n\":${script.size}}"))))
+                            else JSONObject().put("content", line)))) + "\n\ndata: [DONE]\n\n")
+                        else if (dropRound == 1 && asked.size == 2) { dropRound = 2; toolLoop = false; gone() }
                         else if (toolLoop && q.optBoolean("stream") && q.has("tools")) {
                             toolRounds++
                             MockResponse().setBodyDelay(slow, java.util.concurrent.TimeUnit.MILLISECONDS).setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"$toolName\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
@@ -515,5 +522,86 @@ class SyncTest {
         assertTrue(toolCalls >= 2)
         assertEquals("acabei", m.content)
         assertEquals("tool", msgs(asked.last()).last().getString("role"))
+    }
+
+    private fun withPc(): ChatViewModel {
+        val url = server.url("/").toString().trimEnd('/')
+        Store(app).saveConnectors(listOf(pt.rui.chatlocal.data.Connector(name = "PC", url = "$url/mcp", auth = "k", builtIn = true)))
+        val vm = ChatViewModel(app)
+        vm.updateSettings { it.copy(connectorsEnabled = true) }
+        vm.selectModel("qwen4-q4")
+        return vm
+    }
+
+    @Test
+    fun comecaLogoEConfereALista() {
+        val vm = withPc()
+        quickTools = true
+        script += listOf("Plano: mudar tudo. Queres que avance?", "#github_editar", "Mudei a cor.", "#github_editar", "FEITO cor\nFEITO som")
+        assertTrue(vm.send("No jogo: 1) muda a cor; 2) muda o som"))
+        until("fim") { !vm.ui.value.streaming }
+        assertTrue(script.isEmpty())
+        val m = vm.ui.value.current!!.messages.last()
+        assertEquals(2, m.toolUses.size)
+        assertTrue(m.content, m.content.endsWith("FEITO cor\nFEITO som"))
+        assertTrue(m.content, !m.content.contains("Mudei a cor."))
+        assertTrue(msgs(asked[1]).last().getString("content").startsWith("O pedido está claro"))
+        assertTrue(msgs(asked[3]).last().getString("content").contains("2. muda o som"))
+        assertNull(PendingJob.load(app))
+    }
+
+    @Test
+    fun mensagemLargaARevisao() {
+        val vm = withPc()
+        script += listOf("#github_rever", "#github_editar", "acabei")
+        assertTrue(vm.send("reve o jogo"))
+        until("a rever") { vm.ui.value.status?.startsWith("A usar") == true }
+        quickTools = true
+        val t0 = System.currentTimeMillis()
+        assertTrue(vm.send("muda tambem a cor"))
+        until("fim") { !vm.ui.value.streaming }
+        assertTrue(System.currentTimeMillis() - t0 < 15_000)
+        val m = vm.ui.value.current!!.messages.last()
+        assertTrue(m.toolUses[0].result, m.toolUses[0].result.startsWith("AINDA A REVER"))
+        assertTrue(m.content, m.content.contains("muda tambem a cor") && m.content.endsWith("acabei"))
+        assertTrue(log.any { it.contains("pausar-revisao") })
+    }
+
+    @Test
+    fun retomaDepoisDeOAndroidFecharAApp() {
+        val user = Message(role = "user", content = "muda o jogo")
+        val conv = Conversation(title = "Jogo", model = "qwen4-q4", messages = listOf(user))
+        Store(app).saveConversation(conv)
+        val payload = JSONArray("""[{"role":"system","content":"s"},{"role":"user","content":"muda o jogo"},{"role":"assistant","content":"","tool_calls":[{"id":"a","type":"function","function":{"name":"github_editar","arguments":"{}"}}]},{"role":"tool","tool_call_id":"a","content":"Commit abc"}]""")
+        PendingJob(conv.id, "qwen4-q4", "resp1", "Mudei a cor.\n\n", listOf(pt.rui.chatlocal.data.ToolUse("GitHub: alterar código", "{}", "Commit abc", true)), payload.toString(), 1, "Executar no PC").save(app)
+        quickTools = true
+        script += listOf("#github_rever", "ficou pronto")
+        ChatLocalApp.inForeground = true
+        try {
+            val vm = withPc()
+            until("retomou e acabou") { script.isEmpty() && !vm.ui.value.streaming }
+            val m = vm.ui.value.current!!.messages
+            assertEquals(2, m.size)
+            assertEquals("resp1", m[1].id)
+            assertEquals(2, m[1].toolUses.size)
+            assertTrue(m[1].content, m[1].content.startsWith("Mudei a cor.") && m[1].content.endsWith("ficou pronto"))
+            val q = msgs(asked[0])
+            assertEquals("Commit abc", q[q.size - 2].getString("content"))
+            assertTrue(q.last().getString("content").contains("Executar no PC"))
+        } finally { ChatLocalApp.inForeground = false }
+        until("ficheiro limpo") { PendingJob.load(app) == null }
+    }
+
+    @Test
+    fun aPerguntaFicaGuardadaAntesDaResposta() {
+        val vm = ChatViewModel(app)
+        slow = 3000
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("nao me percas"))
+        until("pedido") { asked.size == 1 }
+        Store.flush()
+        assertEquals("nao me percas", Store(app).loadConversations().single().messages.single().content)
+        assertNotNull(PendingJob.load(app))
+        until("fim") { !vm.ui.value.streaming }
+        until("limpo") { PendingJob.load(app) == null }
     }
 }

@@ -262,13 +262,33 @@ class Pausa(Exception):
     """Acabou o tempo desta chamada; continua-se na seguinte."""
 
 
-def ler(caminho: str, ficheiros: dict, perguntar) -> list:
-    """O modelo le o ficheiro; cada suspeita tem de citar uma linha que existe mesmo e resistir a uma contraprova."""
+def marcas(texto: str) -> list:
+    """Uma marca curta por linha, para na revisao seguinte saber o que mudou."""
+    import zlib
+    return [format(zlib.crc32(l.rstrip().encode("utf-8", "replace")), "x") for l in texto.replace("\r\n", "\n").split("\n")]
+
+
+def por_reler(antes: list, agora: list, velhos: list) -> set:
+    """Linhas (a partir de 0) que mudaram desde a ultima leitura, mais as que tinham achados por resolver."""
+    import difflib
+    mudou, suspeitas = set(), {int(a.get("linha") or 1) - 1 for a in velhos}
+    for tag, i1, i2, j1, j2 in difflib.SequenceMatcher(None, antes, agora, autojunk=False).get_opcodes():
+        if tag == "equal":
+            mudou |= {k - i1 + j1 for k in suspeitas if i1 <= k < i2}
+        else:
+            mudou |= set(range(j1, max(j2, j1 + 1)))
+    return mudou
+
+
+def ler(caminho: str, ficheiros: dict, perguntar, so: set | None = None) -> list:
+    """O modelo le o ficheiro; cada suspeita tem de citar uma linha que existe mesmo e resistir a uma contraprova. so = ler apenas as partes com estas linhas."""
     texto = ficheiros[caminho]
     linhas = texto.replace("\r\n", "\n").split("\n")
     junta = lambda s: re.sub(r"\s+", "", s)
     outros, ach = assinaturas(ficheiros, caminho), []
     for i, bloco in _bocados(linhas):
+        if so is not None and not any(i <= k < i + len(bloco) for k in so):
+            continue
         num = "\n".join(f"{i + k + 1:4} {l}" for k, l in enumerate(bloco))
         r = _json(perguntar(_SIS, (f"O que existe nos outros ficheiros do projeto:\n{outros}\n\n" if outros else "") + f"Ficheiro a rever: {caminho}\n\n{num}", 1800))
         for e in (r.get("erros") or [])[:4]:

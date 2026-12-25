@@ -24,6 +24,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -34,6 +35,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import pt.rui.chatlocal.ChatLocalApp
 import pt.rui.chatlocal.GenerationService
+import pt.rui.chatlocal.PendingJob
 import pt.rui.chatlocal.Routines
 import pt.rui.chatlocal.data.Routine
 import pt.rui.chatlocal.data.MemoryItem
@@ -271,6 +273,7 @@ class ChatViewModel(private val app: Application) {
             _ui.update { st -> val now = st.conversations.map { it.id }.toSet(); st.copy(conversations = (saved.filterNot { it.id in now } + st.conversations).sortedWith(Store.ORDER)) }
         }
         if (s.isConfigured || s.hasCloud) refreshModels()
+        viewModelScope.launch { loaded.join(); resumeJob() }
     }
 
     fun consumeToast() = _ui.update { it.copy(toast = null) }
@@ -537,6 +540,55 @@ class ChatViewModel(private val app: Application) {
             toolsCacheKey = cacheKey
         }
         return all + phone to failed
+    }
+
+    private suspend fun saveJob(j: PendingJob) = withContext(Store.disk) { runCatching { j.save(app) }.onFailure { AppLog.e("guardar o trabalho", it) } }
+
+    /** O Android fechou a app a meio de um trabalho: quando ela volta ao ecra, continua-se de onde ia. */
+    private suspend fun resumeJob() {
+        val j = withContext(Store.disk) { PendingJob.load(app) } ?: return
+        while (!ChatLocalApp.inForeground) delay(1000)
+        val st = _ui.value
+        if (st.streaming) return     // entretanto ja se pediu outra coisa
+        val conv = st.conversations.firstOrNull { it.id == j.convId }
+        val old = System.currentTimeMillis() - j.at > 12 * 3_600_000L
+        if (conv == null || old || j.tries >= 2 || conv.messages.lastOrNull()?.role != "user") {
+            AppLog.i("trabalho a meio largado (tentativas ${j.tries}, antigo $old)")
+            withContext(Store.disk) { PendingJob.clear(app) }
+            if (conv != null && conv.messages.lastOrNull()?.role == "user") {
+                // O que ja estava feito nao se perde: fica escrito na conversa
+                if (j.uses.isNotEmpty()) persist(conv.copy(messages = conv.messages + Message(id = j.assistantId, role = "assistant", content = j.text.ifBlank { "O Android fechou a app a meio. Escreve «continua» para seguir de onde ia." }, model = j.model, toolUses = j.uses)))
+                toast("Um trabalho ficou a meio em «${conv.title}». Escreve «continua» nessa conversa.")
+            }
+            return
+        }
+        AppLog.i("a retomar o trabalho de antes: volta ${j.round}, ${j.uses.size} ferramentas, tentativa ${j.tries + 1}")
+        toast("O Android tinha fechado a app a meio: a continuar de onde ia")
+        val back = st.current?.id?.takeIf { it != conv.id }
+        val next = j.copy(tries = j.tries + 1)
+        runAssistant(conv, j.model, resume = next.takeIf { it.payload.isNotBlank() })
+        if (next.payload.isBlank()) viewModelScope.launch { saveJob(PendingJob(conv.id, j.model, j.assistantId, tries = next.tries)) }
+        if (back != null) openChat(back)
+    }
+
+    /** As esperas longas (compilar, rever) largam-se quando se escreve uma mensagem: o trabalho continua no GitHub e no portatil, e retoma-se depois. */
+    private suspend fun callOrMessage(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
+        if (tool.callName != "github_rever" && tool.callName != "github_compilar") return callConnectorTool(tool, args)
+        return coroutineScope {
+            val work = async { callConnectorTool(tool, args) }
+            val mine = async { _ui.first { st -> st.queued.any { it.attachments.isEmpty() } } }
+            val wrote = kotlinx.coroutines.selects.select<Boolean> {
+                work.onAwait { false }
+                mine.onAwait { true }
+            }
+            mine.cancel()
+            if (!wrote) return@coroutineScope work.await()
+            work.cancel()
+            AppLog.i("ferramenta ${tool.callName}: espera largada para atender a tua mensagem")
+            if (tool.callName == "github_rever") viewModelScope.launch { laptopAction("pausar-revisao") }
+            ("AINDA A ${if (tool.callName == "github_rever") "REVER" else "COMPILAR"}: larguei a espera porque o utilizador escreveu. Atende primeiro a mensagem dele, que vem a seguir. " +
+                "O que já estava feito ficou guardado: depois, se ainda fizer falta, chama esta ferramenta outra vez e ela continua de onde ia.") to true
+        }
     }
 
     private suspend fun callConnectorTool(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
@@ -2092,18 +2144,29 @@ class ChatViewModel(private val app: Application) {
         e is ConnectException || e is SocketTimeoutException || e is UnknownHostException || e is NoRouteToHostException ||
             (e.cause?.let { isConnectionError(it) } ?: false)
 
-    private fun runAssistant(conv: Conversation, model: String, versions: List<Alt> = emptyList()) {
-        val assistant = Message(role = "assistant", content = "", model = model, versions = versions)
+    private fun runAssistant(conv: Conversation, model: String, versions: List<Alt> = emptyList(), resume: PendingJob? = null) {
+        val assistant = if (resume != null) Message(id = resume.assistantId, role = "assistant", content = resume.text, model = model, toolUses = resume.uses)
+            else Message(role = "assistant", content = "", model = model, versions = versions)
         stopAsked = false
+        // Guarda ja a pergunta e o ponto de partida: antes, se o Android fechasse a app a meio, perdia-se tudo, ate a mensagem
+        val keep = !conv.temporary
+        if (keep) {
+            if (versions.isEmpty()) store.saveLater(conv)     // ao gerar de novo, a resposta antiga so sai do disco quando houver outra
+            PendingJob.running = true
+            val first = resume ?: PendingJob(conv.id, model, assistant.id)
+            viewModelScope.launch(Store.disk) { runCatching { first.save(app) }.onFailure { AppLog.e("guardar o trabalho", it) } }
+            PendingJob.watch(app)
+        }
         _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, genConvId = conv.id, bg = null, status = null) }
         GenerationService.start(app, "A gerar resposta…")
 
         job = viewModelScope.launch {
-            val text = StringBuilder()
+            val text = StringBuilder(resume?.text.orEmpty())
             val think = StringBuilder()
             var qwenPaused = false
             var stopped = false
-            val toolUses = mutableListOf<ToolUse>()
+            val toolUses = resume?.uses.orEmpty().toMutableList()
+            var saved = resume ?: PendingJob(conv.id, model, assistant.id)
             var lastUi = 0L
             var aliveAt = android.os.SystemClock.elapsedRealtime()
             var inTool = false
@@ -2142,7 +2205,7 @@ class ChatViewModel(private val app: Application) {
                 _ui.update { it.copy(laptopBusy = null) }
             }
             try {
-                prepareContext()
+                if (resume == null) prepareContext()
                 setStatus(null)
                 val cur = _ui.value.current ?: return@launch
                 val history = cur.messages.filter { it.id != assistant.id }
@@ -2160,7 +2223,7 @@ class ChatViewModel(private val app: Application) {
                 }
                 // Editar fotos: com uma foto anexada (ou a continuar a imagem anterior) o pedido vai para o editor do portatil,
                 // mesmo que o modelo escolhido seja o Flux, que so cria imagens novas e ignorava a foto
-                val aEditar = if (isCloud) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
+                val aEditar = if (isCloud || resume != null) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
                 if (aEditar.isNotEmpty()) {
                     // O FLUX 3, se estiver instalado; o Qwen-Image-Edit quando e escolhido no seletor
                     if (realModel != EDIT_MODEL && FLUX3_MODEL in _ui.value.models) realModel = FLUX3_MODEL else realModel = EDIT_MODEL
@@ -2168,7 +2231,7 @@ class ChatViewModel(private val app: Application) {
                 }
                 // Pedir uma imagem nova no chat normal: vai logo para o portatil com as palavras do utilizador. Antes o modelo de texto
                 // resumia-as numa descricao dele, e perdiam-se pormenores, o texto e o formato
-                val pedidoImagem = if (isCloud || aEditar.isNotEmpty()) "" else imagemNova(history, realModel)
+                val pedidoImagem = if (isCloud || resume != null || aEditar.isNotEmpty()) "" else imagemNova(history, realModel)
                 if (pedidoImagem.isNotEmpty()) {
                     if (!realModel.startsWith("ia_local_media.")) realModel = IMAGE_MODEL
                     updateAssistant(assistant.id) { it.copy(model = realModel) }
@@ -2183,7 +2246,7 @@ class ChatViewModel(private val app: Application) {
                 } else emptyList()
                 // /imagem descricao: gera logo a imagem, sem passar pelo modelo de texto
                 val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
-                if (pedidoImagem.isEmpty() && lastUser.startsWith("/imagem", ignoreCase = true)) {
+                if (resume == null && pedidoImagem.isEmpty() && lastUser.startsWith("/imagem", ignoreCase = true)) {
                     val desc = lastUser.substringAfter(' ', "").trim()
                     // Com uma imagem anexada, /imagem <instrução> transforma essa imagem em vez de gerar uma nova
                     val anexo = history.lastOrNull { it.role == "user" }?.attachments?.firstOrNull { it.isImage }
@@ -2206,7 +2269,7 @@ class ChatViewModel(private val app: Application) {
                 }
                 // Imagem anexada + pedido para a alterar ("adiciona ovelhas...", "tira o fundo"): edita mesmo essa imagem no portatil
                 run {
-                    if (aEditar.isNotEmpty()) return@run
+                    if (aEditar.isNotEmpty() || resume != null) return@run
                     val ultimo = history.lastOrNull { it.role == "user" } ?: return@run
                     val anexo = ultimo.attachments.firstOrNull { it.isImage } ?: return@run
                     if (!pedidoEditarImagem(ultimo.content)) return@run
@@ -2223,12 +2286,19 @@ class ChatViewModel(private val app: Application) {
                 }
                 val imageTool = aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
-                val payload = if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
-                var leuEmail = history.any { m -> m.toolUses.any { it.name.startsWith("E-mail") } }
+                val payload = if (resume != null) JSONArray(resume.payload) else if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
+                if (resume != null) payload.put(JSONObject().put("role", "user").put("content", "[A app fechou-se a meio e voltou a abrir. Continua o trabalho de onde ias, sem repetir o que já está feito." +
+                    (if (resume.doing.isBlank()) "" else " Estavas a meio de: ${resume.doing}. Não se sabe se chegou a ser feito: confirma antes de repetir.") + "]"))
+                var leuEmail = history.any { m -> m.toolUses.any { it.name.startsWith("E-mail") } } || toolUses.any { it.name.startsWith("E-mail") }
                 var viaProxy = true
                 var attempt = 0
-                var round = 0
+                var round = resume?.round ?: 0
                 var emptyTries = 0
+                var pushed = false           // ja se lhe disse uma vez para comecar
+                var checks = 0               // quantas vezes se conferiu a lista do pedido
+                var usesAtCheck = 0
+                val steps = WorkRules.list(history)
+                val canCode = tools.any { it.callName == "github_editar" }
                 var noTools = false          // ja so falta a resposta em texto
                 var lastCalls = ""
                 var sameCalls = 0
@@ -2395,6 +2465,29 @@ class ChatViewModel(private val app: Application) {
                         setStatus("A pedir a resposta…")
                         continue
                     }
+                    // So disse o que ia fazer, ou pediu licenca para o que ja lhe tinham pedido: comeca ja
+                    if (calls.isEmpty() && canCode && offerTools && !pushed && toolUses.isEmpty() && _ui.value.queued.isEmpty() && !c.isCanceled() && WorkRules.holdsBack(history, dito)) {
+                        pushed = true
+                        AppLog.i("so disse o que ia fazer: pedido para comecar")
+                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.START))
+                        synchronized(text) { text.append("\n\n") }
+                        setStatus("A começar o trabalho…")
+                        continue
+                    }
+                    // O pedido tinha varios pontos: confere-se antes de acabar, e outra vez enquanto for avancando
+                    if (calls.isEmpty() && offerTools && steps.size >= 2 && checks < 3 && toolUses.any { it.name.startsWith("GitHub") } && !c.isCanceled() &&
+                        (checks == 0 || (toolUses.size > usesAtCheck && Regex("\\bFALTA\\b").containsMatchIn(dito)))) {
+                        checks++
+                        usesAtCheck = toolUses.size
+                        AppLog.i("lista de ${steps.size} pontos: conferir ($checks)")
+                        synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.check(steps)))
+                        lastCalls = ""; sameCalls = 0
+                        setStatus("A conferir os ${steps.size} pontos do pedido…")
+                        continue
+                    }
                     if (calls.isEmpty() && _ui.value.current?.id != conv.id) {
                         // O utilizador ja esta noutra conversa: o que deixou escrito aqui responde-se nesta mesma resposta
                         val extra = takeQueued()
@@ -2458,7 +2551,7 @@ class ChatViewModel(private val app: Application) {
                             tool == null -> "Ferramenta desconhecida: ${pc.name}" to false
                             // Ler o mesmo duas vezes seguidas nao traz nada de novo: da-se-lhe o empurrao em vez de o deixar as voltas
                             sameCalls == 2 && tool.readOnly && tool.callName.endsWith("_ler") ->
-                                "Acabaste de ler exatamente isto e não mudou: está no resultado anterior. Passa à ação: se é para alterar, usa já a ferramenta de editar, uma zona de cada vez; se não, responde." to true
+                                "Acabaste de ler exatamente isto e não mudou: está no resultado anterior. Passa à ação: se é para alterar, usa já a ferramenta de editar, com todas as alterações juntas; se não, responde." to true
                             // Depois de ler e-mails confirma-se sempre: um e-mail pode trazer ordens escondidas
                             (s.confirmActions || leuEmail) && !tool.readOnly && !askConfirm(tool, args) ->
                                 "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
@@ -2469,8 +2562,12 @@ class ChatViewModel(private val app: Application) {
                                 val follow = if (tool.callName == "github_compilar" || tool.callName == "github_rever") viewModelScope.launch { followWork(conv.remoteId?.takeIf { conv.fromLaptop } ?: conv.id) } else null
                                 if (tool.callName.startsWith("email_")) leuEmail = true
                                 val toolAt = android.os.SystemClock.elapsedRealtime()
+                                if (keep && !tool.readOnly && tool.callName !in SAFE_TO_REPEAT) {
+                                    saved = saved.copy(doing = listOf(saved.doing, tool.title).filter { it.isNotBlank() }.joinToString(", "))
+                                    saveJob(saved)
+                                }
                                 try {
-                                    callConnectorTool(tool, args).also { (r, good) ->
+                                    callOrMessage(tool, args).also { (r, good) ->
                                         AppLog.i("ferramenta ${tool.callName}: ${android.os.SystemClock.elapsedRealtime() - toolAt} ms, ${if (good) "ok" else "ERRO"}, ${r.length} caracteres" +
                                             (if (tool.callName == "pc_executar") ", comando: ${args.optString("comando").replace('\n', ' ').take(160)}" else "") + (if (good) "" else ", ${r.take(200)}"))
                                     }
@@ -2510,6 +2607,10 @@ class ChatViewModel(private val app: Application) {
                         if (extra.isNotBlank()) text.append(quoteMine(extra))
                     }
                     if (extra.isNotBlank()) updateAssistant(assistant.id) { it.copy(content = text.toString()) }
+                    if (keep) {
+                        saved = saved.copy(text = synchronized(text) { text.toString() }, uses = toolUses.toList(), payload = withContext(Dispatchers.Default) { payload.toString() }, round = round, doing = "", tries = 0, at = System.currentTimeMillis())
+                        saveJob(saved)
+                    }
                 }
             } catch (e: CancellationException) {
                 stopped = true   // parado pelo utilizador
@@ -2517,6 +2618,10 @@ class ChatViewModel(private val app: Application) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
                 if (stopAsked) stopped = true
+                if (keep) {
+                    PendingJob.running = false
+                    withContext(kotlinx.coroutines.NonCancellable + Store.disk) { PendingJob.clear(app) }
+                }
                 stall.cancel()
                 watcher.cancel()
                 if (qwenPaused) viewModelScope.launch { laptopAction("retomar-llama") }
@@ -2794,7 +2899,7 @@ class ChatViewModel(private val app: Application) {
                 if (phone.isNotEmpty()) append("Do telemóvel: agenda, lembretes e localização, conforme o que estiver ligado. ")
                 append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
                 append("Depois de usares um conector, responde com base no resultado, de forma curta. ")
-                append("Um projeto novo leva um repositório novo (github_criar_repositorio), nunca uma pasta noutro. Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (uma vez por zona) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir. Se num jogo ou app em HTML algo não aparece, aparece cortado, no sítio errado ou parado, não adivinhes: usa primeiro github_experimentar, que o abre, começa a jogar e calcula os valores que pedires em «medir»; corrige a causa e confirma com ela antes de compilar.")
+                append("Um projeto novo leva um repositório novo (github_criar_repositorio), nunca uma pasta noutro. Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (com todas as alterações juntas numa só chamada) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir. Se num jogo ou app em HTML algo não aparece, aparece cortado, no sítio errado ou parado, não adivinhes: usa primeiro github_experimentar, que o abre, começa a jogar e calcula os valores que pedires em «medir»; corrige a causa e confirma com ela antes de compilar. Se o pedido é claro, começa logo, sem pedires licença; se tem vários pontos, faz todos antes de acabar.")
             }
             if (withImages) {
                 append("\n\nQuando o utilizador pedir uma imagem, um desenho ou uma ilustração, usa a ferramenta gerar_imagem ")
