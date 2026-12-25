@@ -619,49 +619,101 @@ def _verificar_codigo(caminho: str, antes: bytes, novo: str) -> tuple:
 _CDN = re.compile(r"https://(?:cdnjs\.cloudflare\.com|cdn\.jsdelivr\.net|unpkg\.com)/[^\s\"']+")
 
 
-def _experimentar_projeto(repo: dict, sha: str) -> str:
-    """Se a app for uma pagina dentro de um WebView, abre-a no Chrome do portatil: compilar nao apanha os erros de JavaScript."""
+def _montar_pagina(repo: str, sha: str, d: str) -> tuple | None:
+    """Poe em d os ficheiros da pagina de um projeto. (pasta, pagina, deitado, pontes) ou None se nao for uma pagina nem uma app com WebView."""
     import zipfile
+    with zipfile.ZipFile(io.BytesIO(_gh("GET", f"/repos/{repo}/zipball/{sha}").content)) as z:
+        nomes = [n for n in z.namelist() if not n.endswith("/")]
+        fonte = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if n.endswith((".kt", ".java")) and "/src/main/" in n)
+        m = re.search(r"file:///android_asset/([\w./-]+\.html?)", fonte)
+        pag = next((n for n in nomes if m and n.endswith("/src/main/assets/" + m[1])), "")
+        if pag:
+            base, dentro = pag[:pag.index("/src/main/assets/")] + "/src/main/assets/", m[1]
+        elif not fonte:
+            topo = nomes[0].split("/", 1)[0] + "/" if nomes else ""
+            dentro = next((c for c in ("index.html", "docs/index.html", "public/index.html", "src/index.html") if topo + c in nomes), "")
+            if not dentro:
+                return None
+            base = topo
+        else:
+            return None
+        raiz = (Path(d) / "app").resolve()
+        for n in nomes:
+            alvo = (raiz / n[len(base):]).resolve() if n.startswith(base) else None
+            if alvo and raiz in alvo.parents and z.getinfo(n).file_size < 30_000_000:
+                alvo.parent.mkdir(parents=True, exist_ok=True)
+                alvo.write_bytes(z.read(n))
+        yml = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if "/.github/workflows/" in n)
+        man = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if n.endswith("/src/main/AndroidManifest.xml"))
+    # Ficheiros que so aparecem na compilacao (ex.: curl ... -o app/src/main/assets/three.min.js)
+    for linha in yml.splitlines():
+        u, o = _CDN.search(linha), re.search(r"/src/main/assets/([\w./-]+)", linha)
+        if u and o and ("curl" in linha or "wget" in linha):
+            alvo = (raiz / o[1]).resolve()
+            if raiz in alvo.parents and not alvo.exists():
+                g = httpx.get(u[0], timeout=30, follow_redirects=True)
+                if g.status_code == 200 and len(g.content) < 10_000_000:
+                    alvo.parent.mkdir(parents=True, exist_ok=True)
+                    alvo.write_bytes(g.content)
+    return raiz, dentro, "landscape" in man.lower(), re.findall(r"addJavascriptInterface\([^\"]*\"(\w+)\"", fonte)   # as pontes so existem dentro do Android
+
+
+def _experimentar_projeto(repo: dict, sha: str) -> str:
+    """Se a app for uma pagina dentro de um WebView, abre-a no Chrome do portatil: compilar nao apanha os erros de JavaScript, nem um jogo que nao se ve."""
     nav = getattr(pessoal, "navegador", None)
     if not nav or int(repo.get("size") or 0) > 60_000:
         return ""
+    visto: dict = {}
     try:
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
-            with zipfile.ZipFile(io.BytesIO(_gh("GET", f"/repos/{repo['full_name']}/zipball/{sha}").content)) as z:
-                nomes = [n for n in z.namelist() if not n.endswith("/")]
-                fonte = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if n.endswith((".kt", ".java")) and "/src/main/" in n)
-                m = re.search(r"file:///android_asset/([\w./-]+\.html?)", fonte)
-                pag = next((n for n in nomes if m and n.endswith("/src/main/assets/" + m[1])), "")
-                if not pag:
-                    return ""
-                base = pag[:pag.index("/src/main/assets/")] + "/src/main/assets/"
-                raiz = (Path(d) / "app").resolve()
-                for n in nomes:
-                    alvo = (raiz / n[len(base):]).resolve() if n.startswith(base) else None
-                    if alvo and raiz in alvo.parents:
-                        alvo.parent.mkdir(parents=True, exist_ok=True)
-                        alvo.write_bytes(z.read(n))
-                yml = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if "/.github/workflows/" in n)
-                man = "\n".join(z.read(n).decode("utf-8", "replace") for n in nomes if n.endswith("/src/main/AndroidManifest.xml"))
-            # Ficheiros que so aparecem na compilacao (ex.: curl ... -o app/src/main/assets/three.min.js)
-            for linha in yml.splitlines():
-                u, o = _CDN.search(linha), re.search(r"/src/main/assets/([\w./-]+)", linha)
-                if u and o and ("curl" in linha or "wget" in linha):
-                    alvo = (raiz / o[1]).resolve()
-                    if raiz in alvo.parents and not alvo.exists():
-                        g = httpx.get(u[0], timeout=30, follow_redirects=True)
-                        if g.status_code == 200 and len(g.content) < 10_000_000:
-                            alvo.parent.mkdir(parents=True, exist_ok=True)
-                            alvo.write_bytes(g.content)
-            pontes = re.findall(r"addJavascriptInterface\([^\"]*\"(\w+)\"", fonte)   # so existem dentro do Android
-            n, erros = nav.experimentar_app(raiz, raiz / m[1], "landscape" in man.lower(), pontes)
+            m = _montar_pagina(repo["full_name"], sha, d)
+            if not m:
+                return ""
+            n, erros = nav.experimentar_app(m[0], m[0] / m[1], m[2], m[3], visto)
     except Exception as x:
         print("experimentar projeto:", x)
         return ""
+    curto = repo["full_name"].split("/")[-1]
     if erros:
         return (" ATENCAO: a app ainda NAO funciona, nao digas que esta pronta. Experimentei-a no Chrome do portatil e deu erro " + "; ".join(erros)
-                + ". Le essa zona com github_ler, corrige com github_editar e chama github_compilar outra vez.")
+                + f". Le essa zona com github_ler e corrige com github_editar. Se a causa nao for clara, mede antes de mudar: github_experimentar(projeto='{curto}', medir='({{a: variavel1, b: variavel2}})') corre em segundos e sem compilar. "
+                "Confirma com github_experimentar que ficou bem, e so entao chama github_compilar outra vez.")
+    if visto.get("pintado"):
+        return f" Experimentei-a no Chrome do portatil: respondeu a {n} toques sem erros" + (f", comecei a jogar ({', '.join(visto['tocou'])})" if visto.get("tocou") else "") + " e a zona de desenho aparece no ecra" + (f", mas {visto['notas'][0]}" if visto.get("notas") else "") + ". Falta o Rui dizer se faz o que queria."
     return f" Experimentei-a no Chrome do portatil: abriu e respondeu a {n} toques sem erros (so vi erros de codigo, nao se o jogo esta bem feito)." if n else " Abri-a no Chrome do portatil sem erros."
+
+
+@mcp.tool(title="GitHub: experimentar e medir", annotations=READ)
+def github_experimentar(projeto: str = "", medir: str = "", toques: str = "") -> str:
+    """Abre o codigo atual de um jogo ou app em HTML do GitHub no Chrome do portatil, comeca uma partida e diz o que se ve: se aparece desenho, se fica fora do ecra ou cortado, e erros. Leva segundos e nao precisa de compilar.
+    Usa-a ANTES de mudar codigo quando algo nao aparece, aparece cortado, nao se mexe ou esta no sitio errado, e DEPOIS de cada correcao para confirmar.
+    medir = expressao JavaScript a calcular durante a partida, para ver os valores verdadeiros em vez de adivinhar (ex.: '({W, H, camara: CAM.pos})' ou 'proj(0,0,0)'). toques = botoes a carregar, por ordem e separados por virgulas (vazio = comeca sozinho)."""
+    nav = getattr(pessoal, "navegador", None)
+    if not nav:
+        return "Falta o conector do Chrome neste portatil: corre o instalador da IA local."
+    r = _achar_repo(_da_conversa(projeto))
+    repo, ramo = r["full_name"], r.get("default_branch") or "main"
+    _passo("codigo", "A experimentar no Chrome")
+    sha = _gh("GET", f"/repos/{repo}/commits/{ramo}").json()["sha"]
+    pasta = _contexto_conversa()
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        m = _montar_pagina(repo, sha, d)
+        if not m:
+            return f"{repo} nao e uma pagina nem uma app feita com uma pagina, por isso nao abre no Chrome. Usa github_rever, que a experimenta num telemovel virtual."
+        v = nav.medir_app(m[0], m[0] / m[1], m[2], [t.strip() for t in toques.split(",") if t.strip()], medir, pasta)
+    js = [e for e in v["js"] if not any(re.search(r"\b" + re.escape(i) + r"\b", e) for i in m[3])]
+    ls = [f"Codigo de {repo} no commit {sha[:7]}. Toquei em: {', '.join(v['tocou']) or 'nada (nao vi nenhum botao de comecar)'}."]
+    ls += ["ERRO DE CODIGO: " + e for e in js] + ["PROBLEMA " + e for e in v["erros"]]
+    if not js and not v["erros"]:
+        ls.append("Sem erros. " + ("A zona de desenho aparece no ecra (" + f"{v['pintado']:.1f}% com desenho)" if v["pintado"] else "Nao ha uma zona de desenho com alguma coisa la dentro") + ("; " + v["notas"][0] if v["notas"] else "") + ".")
+    ls.append("Medidas: " + json.dumps(v["medidas"], ensure_ascii=False, default=str)[:900])
+    if medir.strip():
+        ls.append(f"medir deu erro: {v['valor_erro']}" if v.get("valor_erro") else "medir = " + json.dumps(v.get("valor"), ensure_ascii=False, default=str)[:3000])
+    ls.append("Textos no ecra: " + v["textos"])
+    ls.append("Imagem: " + (f"http://localhost:{cfg().get('porta') or 8765}/f/{pasta[0]}/{v['imagem']}" if pasta[2] == "web" else f"[ficheiro:{pasta[0]}/{v['imagem']}]"))
+    if js or v["erros"]:
+        ls.append("Corrige a causa com github_editar e chama github_experimentar outra vez para confirmar. So depois compila.")
+    return "\n".join(ls)
 
 
 def _historico(tipo: str, alvo: dict, antes: bytes | None, depois: bytes, conversa: str | None = None) -> None:
@@ -1907,6 +1959,9 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
     _passo("rever", "4 de 5: a usar a app num telemóvel virtual" if android else "4 de 5: a experimentar a página")
     if sem_virtual:
         estado, ach, txt = "nao", [], sem_virtual
+    elif android and "ATENCAO" in (visto := _experimentar_projeto(r, sha)):
+        # Segundos no Chrome, em vez de 10 minutos de telemovel virtual para acabar na mesma conclusao
+        return f"REVISAO DE {repo} (commit {sha[:7]}): PAROU NA ETAPA 4 DE 5, uso real.{visto} Depois chama {outra}."
     elif android:
         estado, ach, txt = _usar_no_telemovel_virtual(repo, ramo, sha, compilacao, est, fim, passo)
     else:
@@ -1972,7 +2027,7 @@ async def github_rever(projeto: str = "", passo: int = 0, aceitar: str = "") -> 
 
 # O modelo ve estes campos como obrigatorios; se mesmo assim faltar um, a ferramenta resolve ou explica, em vez de dar um erro que ele nao percebe
 for _f, _c in {"github_ler": ["repositorio", "caminho"], "github_escrever": ["repositorio", "caminho", "conteudo", "mensagem"],
-               "github_editar": ["repositorio", "caminho", "procurar", "substituir"], "github_compilar": ["projeto"], "github_rever": ["projeto"]}.items():
+               "github_editar": ["repositorio", "caminho", "procurar", "substituir"], "github_compilar": ["projeto"], "github_rever": ["projeto"], "github_experimentar": ["projeto"]}.items():
     try:
         mcp._tool_manager._tools[_f].parameters["required"] = _c
     except (AttributeError, KeyError) as _e_req:

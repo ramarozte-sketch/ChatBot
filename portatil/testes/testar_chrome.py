@@ -61,13 +61,30 @@ ok('recusa partir',S._verificar_codigo('a.html',J.encode(),J.replace('x++; }','x
 class Z:
     status_code=200
     def __init__(s,b): s.content=b
-def app(html):
+    def json(s): return {'sha':'abcdef123'}
+def app(html,medir=None):
     b=io.BytesIO(); z=zipfile.ZipFile(b,'w')
     for n,c in (('app/src/main/assets/j.html',html),('app/src/main/java/M.kt','w.loadUrl("file:///android_asset/j.html")'),('app/src/main/AndroidManifest.xml','landscape'),('.github/workflows/a.yml','- run: curl -fL https://unpkg.com/m.js -o app/src/main/assets/motor.js')): z.writestr('r-1/'+n,c)
     z.close(); g,h=S._gh,S.httpx.get; S._gh=lambda *a,**k:Z(b.getvalue()); S.httpx.get=lambda *a,**k:Z(b'var motor=1')
-    try: return S._experimentar_projeto({'full_name':'r/x','size':9},'a')
-    finally: S._gh,S.httpx.get=g,h
+    a=S._achar_repo; S._achar_repo=lambda p:{'full_name':'r/x','size':9}
+    try: return S._experimentar_projeto({'full_name':'r/x','size':9},'a') if medir is None else S.github_experimentar('x',medir)
+    finally: S._gh,S.httpx.get,S._achar_repo=g,h,a
 x=app(J); ok('app boa','sem erros' in x and '3 toques' in x,x); x=app(J.replace('let x','const x')); ok('erro ao disparar','FOGO' in x and 'constant variable' in x and 'j.html, linha 4' in x,x)
+# jogo que nao se ve: o menu esta bem e nao ha erros de codigo
+G="""<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width"><style>body{margin:0;overflow:hidden;background:#000}#c{position:fixed;inset:0;width:100%;height:100%}button{position:fixed;top:5px;left:5px}</style>
+<canvas id=c></canvas><button onclick="this.remove();ativo=true">JOGAR</button><script>
+const x=c.getContext('2d'), CAM={desvio:0}; let ativo=false, k=0, hud=60;
+c.width=innerWidth*devicePixelRatio; c.height=innerHeight*devicePixelRatio; x.scale(devicePixelRatio,devicePixelRatio);
+function cobra(){ x.fillStyle='#3e6'; for(let i=0;i<9;i++) x.fillRect(40+i*22+k%60, 150+CAM.desvio, 20, 20); }
+function ciclo(){ k++; x.fillStyle='#001'; x.fillRect(0,0,innerWidth,innerHeight);
+if(ativo){ CAM.desvio = hud / 2;
+cobra(); } requestAnimationFrame(ciclo); } ciclo();
+</script>"""
+x=app(G); ok('jogo que se ve','aparece no ecra' in x and 'ATENCAO' not in x,x)
+x=app(G.replace('hud / 2','-hud * 0.5 * innerHeight')); ok('jogo fora do ecra','ATENCAO' in x and 'VAZIA' in x and 'cobra (j.html, linha 5)' in x and 'CAM.desvio = -' in x and 'linha 7' in x,x)
+x=app(G.replace('width:100%;height:100%',''),'({ativo, d: CAM.desvio})'); ok('canvas sem tamanho no CSS','junta width:100%' in x and 'medir = {"ativo": true, "d": 30}' in x and 'experiencia-' in x,x)
+x=app(G,'while(1){}'); ok('medir sem fim','5 segundos' in x,x)
+x=app(G.replace('cobra(); }','}').replace('>JOGAR<','>Cor<')); ok('quadro vazio de proposito','ATENCAO' not in x,x)
 ok('pasta do teste volta a fechar',N.permitido('file:///C:/x/j.html' if os.name=='nt' else 'file:///tmp/j.html')!='')
 # comandos no portatil: programas deixados em segundo plano, perguntas e tempo esgotado
 win=os.name=='nt'

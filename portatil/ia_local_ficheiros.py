@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.8
+version: 7.9
 """
 import asyncio
 import difflib
@@ -71,7 +71,7 @@ PEDE_ZIP = re.compile(r"\b(d[aá]|manda|envia|quero|preciso|faz|cria|gera|p[oõ]
 DICA_ZIP = ("[Para entregar ficheiros que ja existem no portatil usa a ferramenta ficheiros_entregar: com o caminho de uma pasta faz um .zip com tudo, com o caminho de um ficheiro entrega esse "
             "ficheiro, e com o caminho vazio junta os ficheiros desta conversa. O caminho e o da pasta onde os criaste ou de que se tem falado. Nao escrevas os ficheiros no chat nem digas que nao consegues enviar um zip.]")
 DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Se e um projeto NOVO, comeca por github_criar_repositorio e escreve tudo nesse; nunca o ponhas dentro do repositorio de outro projeto. Senao: 1) github_listar para ver os ficheiros "
-             "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que cria a compilacao se faltar (nao escrevas ficheiros em .github/workflows, nem gradlew, nem imagens .png), "
+             "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato (se o problema e algo que nao aparece, aparece cortado, no sitio errado ou parado, usa antes github_experimentar: abre o jogo ou app em HTML, comeca a jogar e mostra os valores verdadeiros; muda so quando souberes a causa e confirma com ela outra vez antes de compilar); para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que cria a compilacao se faltar (nao escrevas ficheiros em .github/workflows, nem gradlew, nem imagens .png), "
              "compila e entrega o APK; se responder PAROU, para tu tambem e explica ao Rui. Se devolver erros, corrige-os e compila outra vez; 5) num projeto novo, numa alteracao grande, ou se pedirem para rever ou para nao ter erros: github_rever, que verifica por etapas; corrige o que ela apontar e volta a chama-la com o passo indicado ate dizer REVISAO COMPLETA. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
 
 

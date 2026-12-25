@@ -2,7 +2,7 @@
 title: IA Local - Automatico
 author: IA Local
 description: Modelo "Automatico" no seletor do chat: decide sozinho entre o modelo rapido e o modelo grande conforme a pergunta (igual ao modo Automatico da app do telemovel).
-version: 2.2
+version: 2.3
 """
 import json
 import re
@@ -197,7 +197,7 @@ def _presa(msgs: list) -> str:
     ch = [(str((t.get("function") or {}).get("name")), str((t.get("function") or {}).get("arguments")))
           for m in msgs[inicio + 1:] if m.get("role") == "assistant" for t in m.get("tool_calls") or []]
     # Compilar e rever demoram e pedem para ser chamadas outra vez: ai repetir e normal
-    seguidas = 8 if ch and ch[-1][0].endswith(("github_rever", "github_compilar")) else 3
+    seguidas = 8 if ch and ch[-1][0].endswith(("github_rever", "github_compilar", "github_experimentar")) else 3
     if len(ch) >= seguidas and len(set(ch[-seguidas:])) == 1:
         return "Ja chamaste esta ferramenta varias vezes com o mesmo pedido e o resultado nao muda."
     if len(ch) >= MAX_FERRAMENTAS:

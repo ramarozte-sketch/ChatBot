@@ -2794,7 +2794,7 @@ class ChatViewModel(private val app: Application) {
                 if (phone.isNotEmpty()) append("Do telemóvel: agenda, lembretes e localização, conforme o que estiver ligado. ")
                 append("Usa-os sempre que o pedido precisar de dados reais ou de uma ação; nunca inventes resultados. ")
                 append("Depois de usares um conector, responde com base no resultado, de forma curta. ")
-                append("Um projeto novo leva um repositório novo (github_criar_repositorio), nunca uma pasta noutro. Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (uma vez por zona) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir.")
+                append("Um projeto novo leva um repositório novo (github_criar_repositorio), nunca uma pasta noutro. Para mudar o código de um projeto do GitHub: github_listar, github_ler, github_editar (uma vez por zona) e, no fim, github_compilar, que devolve o APK ou os erros a corrigir. Se num jogo ou app em HTML algo não aparece, aparece cortado, no sítio errado ou parado, não adivinhes: usa primeiro github_experimentar, que o abre, começa a jogar e calcula os valores que pedires em «medir»; corrige a causa e confirma com ela antes de compilar.")
             }
             if (withImages) {
                 append("\n\nQuando o utilizador pedir uma imagem, um desenho ou uma ilustração, usa a ferramenta gerar_imagem ")

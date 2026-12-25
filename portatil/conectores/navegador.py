@@ -131,7 +131,7 @@ def _vigia() -> None:
             _fio.submit(lambda: _fechar() if time.time() - _e["t"] > 300 else None)
 
 
-def _nova_pagina(tam: str = "pc"):
+def _nova_pagina(tam: str = "pc", densidade: float = 1):
     from playwright.sync_api import sync_playwright
     visivel = str(S.cfg().get("chrome_visivel") or "").lower().startswith("sim")
     if _e["nav"] and (_e["visivel"] != visivel or not _e["nav"].is_connected()):
@@ -155,7 +155,7 @@ def _nova_pagina(tam: str = "pc"):
         except Exception:
             pass
     w, h = _tamanho(tam)
-    ctx = _e["nav"].new_context(viewport={"width": w, "height": h}, locale="pt-PT", accept_downloads=False, service_workers="block",
+    ctx = _e["nav"].new_context(viewport={"width": w, "height": h}, locale="pt-PT", accept_downloads=False, service_workers="block", device_scale_factor=densidade,
                                 has_touch=w < 900, is_mobile=w < 900)
     ctx.set_default_timeout(PASSO_MS)
     _e.update(ctx=ctx, erros=[], avisos=[], marca=0)
@@ -748,13 +748,192 @@ _JS_TOQUES = """(() => {
 })()"""
 
 
-def experimentar_app(pasta: Path, pagina: Path, deitado: bool, ignorar: list) -> tuple:
+# ---------------------------------------------------------------- comecar uma partida e medir o que se ve
+_COMECAR = re.compile(r"^\W*(jogar|play|start|comecar|iniciar|novo jogo|new game|nova partida|jogar agora|tap to (play|start)|toca para (jogar|comecar)|entendido|percebi|ok|got it|skip|saltar|seguinte|next|vamos|normal|facil|nivel 1|level 1)\b", re.I)
+
+# Toma nota do que o codigo desenha: cada forma fica dentro ou fora da area de desenho, e que funcao a desenhou
+_JS_DESENHO = """(() => {
+  const P = CanvasRenderingContext2D.prototype, D = window.__iaD = {on: false, n: 0, fora: 0, f: {}}, L = new WeakMap();
+  const junta = (c, xs) => { const m = c.getTransform(); let b = L.get(c); if (!b) L.set(c, b = [1e9, 1e9, -1e9, -1e9]);
+    for (const [x, y] of xs) { const X = m.a * x + m.c * y + m.e, Y = m.b * x + m.d * y + m.f; if (X < b[0]) b[0] = X; if (Y < b[1]) b[1] = Y; if (X > b[2]) b[2] = X; if (Y > b[3]) b[3] = Y; } return b; };
+  const conta = (c, b) => { const v = c.canvas; if (!v.isConnected || D.n > 4000 || !(b[2] >= b[0])) return;
+    if (b[0] <= 0 && b[1] <= 0 && b[2] >= v.width * .98 && b[3] >= v.height * .98) return;
+    const q = (new Error().stack || '').split('\\n').map(l => l.match(/at (?:(\\S+) )?\\(?.*?([\\w.-]+\\.(?:html?|m?js)):(\\d+)/)).find(Boolean), k = q ? (q[1] || 'codigo solto') + ' (' + q[2] + ', linha ' + q[3] + ')' : 'desconhecida';
+    const f = D.f[k] = D.f[k] || {n: 0, fora: 0, x: [1e9, -1e9], y: [1e9, -1e9]}, fora = b[2] < 0 || b[3] < 0 || b[0] > v.width || b[1] > v.height;
+    D.n++; f.n++; if (fora) { D.fora++; f.fora++; }
+    f.x = [Math.min(f.x[0], b[0]), Math.max(f.x[1], b[2])]; f.y = [Math.min(f.y[0], b[1]), Math.max(f.y[1], b[3])]; };
+  const muda = (n, g) => { const o = P[n]; P[n] = function (...a) { if (D.on) try { g(this, a); } catch (e) {} return o.apply(this, a); }; };
+  muda('beginPath', c => L.delete(c));
+  for (const n of ['moveTo', 'lineTo']) muda(n, (c, a) => junta(c, [[a[0], a[1]]]));
+  muda('quadraticCurveTo', (c, a) => junta(c, [[a[2], a[3]]])); muda('bezierCurveTo', (c, a) => junta(c, [[a[4], a[5]]]));
+  const caixa = (x, y, w, h) => [[x, y], [x + w, y], [x, y + h], [x + w, y + h]];
+  muda('arc', (c, a) => junta(c, caixa(a[0] - a[2], a[1] - a[2], 2 * a[2], 2 * a[2]))); muda('ellipse', (c, a) => junta(c, caixa(a[0] - a[2], a[1] - a[3], 2 * a[2], 2 * a[3])));
+  muda('rect', (c, a) => junta(c, caixa(...a))); if (P.roundRect) muda('roundRect', (c, a) => junta(c, caixa(...a)));
+  for (const n of ['fill', 'stroke']) muda(n, (c, a) => { if (!(a[0] instanceof Path2D) && L.get(c)) conta(c, L.get(c)); });
+  const solta = (c, xs) => { const v = L.get(c); L.delete(c); conta(c, junta(c, xs)); if (v) L.set(c, v); else L.delete(c); };
+  for (const n of ['fillRect', 'strokeRect']) muda(n, (c, a) => solta(c, caixa(...a)));
+  muda('drawImage', (c, a) => a.length > 8 ? solta(c, caixa(a[5], a[6], a[7], a[8])) : solta(c, caixa(a[1], a[2], a[3] || a[0].width || 1, a[4] || a[0].height || 1)));
+  for (const n of ['fillText', 'strokeText']) muda(n, (c, a) => solta(c, [[a[1], a[2]]]));
+})()"""
+
+_JS_AREAS = """() => ({w: innerWidth, h: innerHeight, dpr: devicePixelRatio, c: [...document.querySelectorAll('canvas')].map(v => { const r = v.getBoundingClientRect(), s = getComputedStyle(v);
+  return {id: v.id ? '#' + v.id : 'canvas', x: r.x, y: r.y, w: r.width, h: r.height, bw: v.width, bh: v.height, ve: s.display !== 'none' && s.visibility !== 'hidden' && r.width > 0}; }),
+  rola: ['auto', 'scroll', 'visible'].includes(getComputedStyle(document.body).overflowY) && ['auto', 'scroll', 'visible'].includes(getComputedStyle(document.documentElement).overflowY)})"""
+
+# Percentagem de pontos diferentes da cor mais comum, e uma impressao da imagem para ver se alguma coisa se mexe
+_JS_PINTADO = """async b => { const i = new Image(); i.src = 'data:image/png;base64,' + b; await i.decode(); const c = document.createElement('canvas'), w = c.width = 240, h = c.height = Math.round(240 * i.height / i.width), x = c.getContext('2d');
+  x.drawImage(i, 0, 0, w, h); const d = x.getImageData(0, 0, w, h).data, m = {}; let k = 0, s = 0;
+  for (let j = 0; j < d.length; j += 4) { const q = (d[j] >> 4) + ',' + (d[j + 1] >> 4) + ',' + (d[j + 2] >> 4); m[q] = (m[q] || 0) + 1; s = (s * 31 + d[j] + d[j + 1] * 3 + d[j + 2] * 7) >>> 0; }
+  const [r, g, a] = Object.entries(m).sort((p, q) => q[1] - p[1])[0][0].split(',').map(v => v * 16 + 8);
+  for (let j = 0; j < d.length; j += 4) if (Math.abs(d[j] - r) + Math.abs(d[j + 1] - g) + Math.abs(d[j + 2] - a) > 40) k++;
+  return [100 * k / (w * h), s]; }"""
+
+
+def _so_o_desenho(p) -> list:
+    """O que os canvas mostram, sem os botoes e textos por cima: (percentagem pintada, impressao)."""
+    p.evaluate("""() => { const s = document.createElement('style'); s.id = '__ia'; s.textContent = 'body *{visibility:hidden!important} body canvas{visibility:visible!important}'; document.head.append(s); if (window.__iaD) __iaD.on = false; }""")
+    try:
+        import base64
+        return p.evaluate(_JS_PINTADO, base64.b64encode(p.screenshot(type="png")).decode())
+    finally:
+        p.evaluate("() => document.getElementById('__ia')?.remove()")
+
+
+def _avaliar(p, codigo: str) -> tuple:
+    """(valor, erro). Corre como na consola do Chrome: ve tambem as variaveis const e let do jogo. Para ao fim de 5 segundos."""
+    cdp = _e["ctx"].new_cdp_session(p)
+    try:
+        r = cdp.send("Runtime.evaluate", {"expression": codigo, "returnByValue": True, "awaitPromise": True, "replMode": True, "timeout": 5000})
+    except Exception as x:
+        return None, "a expressao nao acabou em 5 segundos ou nao se consegue mostrar; pede so numeros e textos" if "Internal error" in str(x) or "terminated" in str(x) else str(x).splitlines()[0][:300]
+    finally:
+        cdp.detach()
+    if x := r.get("exceptionDetails"):
+        return None, str((x.get("exception") or {}).get("description") or x.get("text")).split("\n    at")[0][:300]
+    v = r.get("result") or {}
+    return v.get("value", v.get("unserializableValue", v.get("description"))), ""
+
+
+def _suspeitos(p, codigo: dict, limite: float) -> list:
+    """Numeros das variaveis do jogo que nao cabem em ecra nenhum, e as linhas que os calculam."""
+    nomes = list(dict.fromkeys(m[1] for t in codigo.values() for l in re.findall(r"(?m)^(?:const|let|var)\s.*", t) for m in re.finditer(r"(?:^\w+\s+|,\s*)([A-Za-z_$][\w$]*)\s*=(?![=>])", l)))[:200]
+    if not nomes:
+        return []
+    js = """(() => { const o = [], v = (n, x, d) => { if (typeof x === 'number') { if (!Number.isFinite(x) || Math.abs(x) > %f) o.push([n, String(Math.round(x * 100) / 100)]); }
+      else if (d < 3 && x && typeof x === 'object' && Object.getPrototypeOf(x) === Object.prototype) for (const k of Object.keys(x).slice(0, 60)) v(n + '.' + k, x[k], d + 1); };
+      %s return o; })()""" % (limite, " ".join(f"try{{ v('{n}', {n}, 0) }}catch(e){{}}" for n in nomes))
+    out = []
+    for n, x in (_avaliar(p, js)[0] or []):
+        campo = n.split(".")[-1]
+        if re.search(r"time|last|now|start|id$|score|best|coin|xp|seed|date|total|money|pontos|moeda|recorde|tempo", campo, re.I):
+            continue
+        linhas = [f"{f.rsplit('/', 1)[-1]}, linha {i}: {l.strip()[:140]}" for f, t in codigo.items() for i, l in enumerate(t.split("\n"), 1)
+                  if re.search(r"(?<![\w$])" + re.escape(campo) + r"\s*[-+*/]?=(?!=)", l)]
+        out.append(f"{n} = {x}" + (f" [calculado em {'; '.join(linhas[:3])}]" if linhas else ""))
+    return out[:4]
+
+
+def _comecar(p, toques: list) -> list:
+    """Carrega em Jogar, Entendido, Normal... ate a partida comecar (ou nos botoes pedidos). Devolve o que tocou."""
+    feitos = []
+    for k in range(len(toques) or 5):
+        cs = _controlos(p) if toques else _controlos_botoes(p)
+        if toques:
+            t = _norm(toques[k])
+            c = next((c for c in cs if _norm(c["nome"]) == t), None) or next((c for c in cs if t and t in _norm(c["nome"])), None)
+        else:
+            c = next((c for c in cs if _COMECAR.search(_norm(c["nome"])) and c["nome"] not in feitos and p.evaluate(
+                "n => { const e = document.querySelector(`[data-ia-n=\"${n}\"]`), r = e.getBoundingClientRect(), x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return !!x && (e.contains(x) || x.contains(e)); }", c["n"])), None)
+        if not c:
+            if toques:
+                feitos.append(f"(nao encontrei \u00ab{toques[k]}\u00bb; a vista: {', '.join(x['nome'] or 'sem nome' for x in cs[:12])})")
+                continue
+            break
+        p.locator(f'[data-ia-n="{c["n"]}"]').first.tap(timeout=1500)
+        feitos.append(c["nome"])
+        p.wait_for_timeout(350)
+    return feitos
+
+
+def _ver_partida(p, pagina: Path, codigo: dict, toques: list) -> dict:
+    """Comeca a usar a app e mede o que se ve. {tocou, erros, nota, medidas}. So acusa o que e mesmo avaria."""
+    p.add_init_script(_JS_DESENHO)
+    p.goto(pagina.resolve().as_uri(), wait_until="load", timeout=15000)
+    p.wait_for_timeout(500)
+    tocou, erros, notas = _comecar(p, toques), [], []
+    p.evaluate("() => { if (window.__iaD) { __iaD.on = true; } }")
+    p.wait_for_timeout(500)
+    d = p.evaluate("() => window.__iaD || {n: 0, fora: 0, f: {}}")
+    a = p.evaluate(_JS_AREAS)
+    grandes = [c for c in a["c"] if c["ve"] and c["w"] * c["h"] > 0.3 * a["w"] * a["h"]]
+    onde = f"depois de tocar em {', '.join(tocou)}" if tocou else "ao abrir"
+    for c in grandes:
+        if (c["w"] > a["w"] * 1.12 or c["h"] > a["h"] * 1.12) and not a["rola"]:
+            igual = abs(c["w"] - c["bw"]) < 2 and abs(c["h"] - c["bh"]) < 2
+            erros.append(f"{onde}: a area de desenho {c['id']} ocupa {c['w']:.0f}x{c['h']:.0f} num ecra de {a['w']}x{a['h']}, por isso o desenho sai ampliado e cortado" +
+                         (f". Causa: o canvas tem {c['bw']}x{c['bh']} pontos (ecra x densidade {a['dpr']:g}) mas nao tem tamanho no CSS; junta width:100%;height:100% a regra CSS de {c['id']}. Nao mexas na camara por causa disto" if igual else ""))
+    pintado = None
+    if grandes:
+        pintado, m1 = _so_o_desenho(p)
+        tudo_fora = d["n"] >= 10 and d["fora"] / d["n"] > 0.95
+        if pintado < 0.15 and (tudo_fora or (tocou and not toques) or d["n"] >= 10):
+            t = f"{onde}: a zona do jogo fica VAZIA, so se veem os botoes e os textos"
+            if tudo_fora:
+                v = max(grandes, key=lambda c: c["bw"] * c["bh"])
+                fs = sorted(d["f"].items(), key=lambda x: -x[1]["fora"])[:4]
+                t += (f". O codigo desenha, mas fora da area (que vai de x 0 a {v['bw']} e de y 0 a {v['bh']}): " +
+                      "; ".join(f"{n} desenha em x {f['x'][0]:.0f} a {f['x'][1]:.0f}, y {f['y'][0]:.0f} a {f['y'][1]:.0f}" for n, f in fs))
+            elif not d["n"]:
+                t += ". Nao vi o codigo desenhar formas nessa altura. Se usa WebGL ou Three.js, mede a posicao da camara, o tamanho do renderer, as luzes e quantos objetos tem a cena"
+            s = _suspeitos(p, codigo, 3 * max(a["w"], a["h"]) * max(1, a["dpr"]))
+            if s:
+                t += ". Valores fora do normal: " + "; ".join(s)
+            erros.append(t)
+        elif pintado >= 0.15:
+            p.wait_for_timeout(700)
+            if _so_o_desenho(p)[1] == m1:
+                notas.append("nada se mexeu no desenho durante quase um segundo")
+    return {"tocou": tocou, "erros": erros, "notas": notas, "pintado": pintado, "medidas": {"ecra": f"{a['w']}x{a['h']}", "densidade": a["dpr"], "areas": a["c"][:4], "formas": d["n"], "formas_fora": d["fora"]}}
+
+
+def _codigo_da_pagina(pasta: Path) -> dict:
+    return {str(f): f.read_text(encoding="utf-8", errors="replace") for f in sorted(pasta.rglob("*")) if f.suffix.lower() in (".html", ".htm", ".js", ".mjs") and ".min." not in f.name and f.stat().st_size < 1_500_000}
+
+
+def medir_app(pasta: Path, pagina: Path, deitado: bool, toques: list, medir: str, conversa: tuple) -> dict:
+    """Para o modelo investigar: comeca a usar a app, corre uma expressao dele e tira uma imagem."""
+    def f():
+        _e["pasta"], js = pasta.resolve(), []
+        try:
+            p = _nova_pagina("880x412" if deitado else "telemovel", 2)   # os telemoveis tem 2 a 3 pontos por pixel; com 1 ha erros que nao se veem
+            p.on("pageerror", lambda x: js.append(str(x).splitlines()[0][:250]))
+            r = _ver_partida(p, pagina, _codigo_da_pagina(pasta), toques)
+            r["js"] = list(dict.fromkeys(js))[:5]
+            if medir.strip():
+                r["valor"], r["valor_erro"] = _avaliar(p, medir)
+            p.wait_for_timeout(200)
+            r["textos"] = re.sub(r"\s+", " ", p.evaluate("() => document.body.innerText"))[:400]
+            r["imagem"] = _captura(p, conversa, "experiencia")
+            return r
+        finally:
+            _e["pasta"], _e["t"] = None, time.time()
+            try:
+                _e["ctx"].close()
+            except Exception:
+                pass
+            _e.update(ctx=None, pag=None)
+    return _fio.submit(f).result(90)
+
+
+def experimentar_app(pasta: Path, pagina: Path, deitado: bool, ignorar: list, visto: Optional[dict] = None) -> tuple:
     """Abre a pagina de uma app no Chrome e carrega nos botoes, como quem a comeca a usar. Devolve (quantos botoes, erros)."""
+    visto = {} if visto is None else visto
+
     def f():
         fim, feitos, erros = time.time() + 45, 0, []
         _e["pasta"] = pasta.resolve()
         try:
-            p = _nova_pagina("880x412" if deitado else "telemovel")
+            p = _nova_pagina("880x412" if deitado else "telemovel", 2)   # os telemoveis tem 2 a 3 pontos por pixel; com 1 ha erros que nao se veem
             quando = ["ao abrir"]
             p.add_init_script(_JS_TOQUES)
 
@@ -808,6 +987,15 @@ def experimentar_app(pasta: Path, pagina: Path, deitado: bool, ignorar: list) ->
                     p.wait_for_timeout(2500 if deitado else 800)
                 except Exception:
                     continue
+            # Sem erros de codigo pode estar tudo invisivel: comeca uma partida e mede o que se ve
+            if not erros:
+                try:
+                    quando[0] = "ao comecar a usar"
+                    v = _ver_partida(p, pagina, _codigo_da_pagina(pasta), [])
+                    erros += v["erros"]
+                    visto.update(v)
+                except Exception as x:
+                    print("[navegador] ver partida:", str(x)[:300], flush=True)
         finally:
             _e["pasta"], _e["t"] = None, time.time()
             try:
@@ -816,7 +1004,7 @@ def experimentar_app(pasta: Path, pagina: Path, deitado: bool, ignorar: list) ->
                 pass
             _e.update(ctx=None, pag=None)
         return feitos, erros[:5]
-    return _fio.submit(f).result(120)
+    return _fio.submit(f).result(150)
 
 
 def _controlos_botoes(p) -> list:
