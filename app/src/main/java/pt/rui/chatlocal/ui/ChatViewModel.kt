@@ -51,6 +51,7 @@ import pt.rui.chatlocal.data.AUTO_MODEL
 import pt.rui.chatlocal.data.EDIT_MODEL
 import pt.rui.chatlocal.data.FLUX3_MODEL
 import pt.rui.chatlocal.data.IMAGE_MODEL
+import pt.rui.chatlocal.data.VIDEO_MODEL
 import pt.rui.chatlocal.data.Profile
 import pt.rui.chatlocal.data.Connector
 import pt.rui.chatlocal.data.Conversation
