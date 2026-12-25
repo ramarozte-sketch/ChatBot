@@ -117,7 +117,7 @@ class SyncTest {
     }
 
     @After
-    fun stop() = server.shutdown()
+    fun stop() { runCatching { server.shutdown() } }
 
     private fun until(what: String, test: () -> Boolean) {
         val end = System.currentTimeMillis() + 40_000
@@ -420,14 +420,14 @@ class SyncTest {
     @Test
     fun enviarJaCortaOQueEstavaAEscrever() {
         val vm = ChatViewModel(app)
-        slow = 20_000
+        slow = 8_000
         vm.selectModel("qwen4-q4"); assertTrue(vm.send("explica isto"))
         until("pedido") { asked.size == 1 }
         val t0 = System.currentTimeMillis()
         assertTrue(vm.send("em duas linhas")); slow = 0
         vm.deliverNow()
         until("fim") { !vm.ui.value.streaming }
-        assertTrue(System.currentTimeMillis() - t0 < 10_000)
+        assertTrue(System.currentTimeMillis() - t0 < 6_000)
         assertEquals(2, asked.size)
         val u = msgs(asked[1]).last().getString("content")
         assertTrue(u, "explica isto" in u && "em duas linhas" in u)
@@ -449,7 +449,7 @@ class SyncTest {
     @Test
     fun pararDevolveOTextoACaixa() {
         val vm = ChatViewModel(app)
-        slow = 20_000
+        slow = 8_000
         vm.selectModel("qwen4-q4"); assertTrue(vm.send("um"))
         until("pedido") { asked.size == 1 }
         assertTrue(vm.send("dois"))

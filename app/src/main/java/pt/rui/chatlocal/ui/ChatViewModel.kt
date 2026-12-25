@@ -1489,6 +1489,7 @@ class ChatViewModel(private val app: Application) {
 
     // ---------------- Mensagens a meio de uma resposta ----------------
     @Volatile private var cutRound = false      // "Enviar já": corta o que o modelo esta a escrever
+    @Volatile private var stopAsked = false     // "Parar": o que esta em espera volta para a caixa de escrita
     @Volatile private var writing = false       // o modelo esta a escrever (e nao uma ferramenta a trabalhar)
 
     fun removeQueued(id: Long) = _ui.update { it.copy(queued = it.queued.filter { q -> q.id != id }) }
@@ -1529,6 +1530,7 @@ class ChatViewModel(private val app: Application) {
     // ---------------- Comandos rapidos (sem modelo) ----------------
     private fun runQuick(conv: Conversation, action: QuickAction) {
         val assistant = Message(role = "assistant", content = "", model = "Comando rápido")
+        stopAsked = false
         _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, genConvId = conv.id, bg = null, status = "A executar…") }
         job = viewModelScope.launch {
             var text: String
@@ -1566,7 +1568,7 @@ class ChatViewModel(private val app: Application) {
             quickDone?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
             if (uses.any { FILE_MARK.containsMatchIn(it.result) }) syncFiles(conv.id, assistant.id)
             if (_ui.value.voice == VoiceState.THINKING) speakForVoice(text)
-            flushQueued(conv.id, text != "Parado.")
+            flushQueued(conv.id, !stopAsked)
         }
     }
 
@@ -1947,6 +1949,7 @@ class ChatViewModel(private val app: Application) {
     private fun newIdShort() = java.util.UUID.randomUUID().toString().take(8)
 
     fun stop() {
+        stopAsked = true
         call?.cancel()
         job?.cancel()
     }
@@ -2009,6 +2012,7 @@ class ChatViewModel(private val app: Application) {
 
     private fun runAssistant(conv: Conversation, model: String, versions: List<Alt> = emptyList()) {
         val assistant = Message(role = "assistant", content = "", model = model, versions = versions)
+        stopAsked = false
         _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, genConvId = conv.id, bg = null, status = null) }
         GenerationService.start(app, "A gerar resposta…")
 
@@ -2397,6 +2401,7 @@ class ChatViewModel(private val app: Application) {
             } catch (e: Exception) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
+                if (stopAsked) stopped = true
                 watcher.cancel()
                 if (qwenPaused) viewModelScope.launch { laptopAction("retomar-llama") }
                 _ui.update { it.copy(laptopBusy = null) }
