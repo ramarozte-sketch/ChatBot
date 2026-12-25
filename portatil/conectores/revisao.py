@@ -475,7 +475,11 @@ jobs:
             adb logcat -b crash -d > c.txt; adb logcat -d | grep "ANR in $P" > a.txt
             if grep -q "Process: $P" c.txt; then diz "FECHOU $1"; grep -A14 "Process: $P" c.txt | sed 's/^.*AndroidRuntime: //' | head -16 | sed 's/^/PILHA /' | tee -a r/resultado.txt; exit 0; fi
             if [ -s a.txt ]; then diz "BLOQUEOU $1"; exit 0; fi
-            if [ "$2" = sim ] && ! adb shell pidof $P >/dev/null; then diz "SAIU $1"; exit 0; fi
+            if [ "$2" = sim ] && ! adb shell pidof $P >/dev/null; then
+              M=$(adb shell dumpsys activity exit-info $P | tr -d '\r' | grep -m1 "process=$P reason=" | sed 's/^ *//' | cut -c1-200)
+              # Fechada pelo proprio Android (memoria, atualizacao do WebView...): nao e culpa da app, abre-se outra vez
+              if [ "${V:-0}" -lt 2 ] && echo "$M" | grep -qE 'reason=(3|10|12|13|14|15|16) '; then V=$((${V:-0}+1)); echo "NOTA o Android fechou-a: $M" | tee -a r/resultado.txt; abrir; sleep 12; case "$1" in *voltar*) foto 3-voltar;; *) foto 1-abrir;; esac; viva "$1" sim; return; fi
+              diz "SAIU $1"; echo "PILHA motivo dado pelo Android: $M" | tee -a r/resultado.txt; exit 0; fi
             diz "OK $1"; }
           diz "APP $P"
           adb shell settings put global hide_error_dialogs 1; adb shell settings put secure immersive_mode_confirmations confirmed
@@ -489,7 +493,9 @@ jobs:
           sleep 2; foto 2-usar; viva "a carregar em todo o lado"
           adb shell input keyevent HOME; sleep 3; abrir; sleep 5; foto 3-voltar; viva "ao sair e voltar a entrar" sim
           adb shell settings put system font_scale 1.3; sleep 6; foto 4-letra; viva "ao aumentar a letra do telemovel"
-          adb logcat -d | grep -iE 'chromium.*(CONSOLE|ERROR)|GLSurfaceView|libEGL|OpenGLRenderer|System.err|SceneView|filament|Unity|godot' | grep -iE 'error|exception|fail|uncaught|undefined|not found|denied|CONSOLE' | sed 's/^.\{31\}//' | cut -c1-260 | awk '!v[$0]++' | head -12 | sed 's/^/CONSOLA /' >> r/resultado.txt
+          # So o que a propria app escreveu (o Android enche o registo de erros que nao sao dela)
+          Q=$(adb shell pidof $P | tr -d '\r' | awk '{print $1}')
+          [ -n "$Q" ] && adb logcat -d --pid=$Q | grep -iE 'CONSOLE|error|exception|fail|uncaught|not found|denied' | grep -vE '101010-2|EGL_SUCCESS|GraphicsEnvironment|ashmem|userfaultfd|hiddenapi|variations_seed|cr_|Entry not found|DnsConfig' | sed 's/^.\{31\}//' | cut -c1-260 | awk '!v[$0]++' | awk '/CONSOLE/{print;next}{o=o $0 "\n"}END{printf "%s",o}' | head -12 | sed 's/^/CONSOLA /' >> r/resultado.txt
           diz "FIM"
           FIM
           cat > cor.py <<'FIM'
@@ -549,13 +555,13 @@ def resultado_uso(txt: str) -> tuple:
         elif t == "BLOQUEOU":
             ach.append(_achado("app", 0, f"a app ficou bloqueada {r} (o ecra deixou de responder)", "bloqueou", True))
         elif t == "SAIU":
-            ach.append(_achado("app", 0, f"a app nao ficou aberta {r}", "saiu", True))
+            ach.append(_achado("app", 0, f"a app nao ficou aberta {r}. {pilha}".rstrip(". "), "saiu", True))
         elif t == "NAOINSTALA":
             ach.append(_achado("app", 0, f"o APK nao se instala: {r}", "instala", True))
         elif t == "VAZIO" and r == "1-abrir":
             # So e avaria se continuar vazio depois de usar a app; se apareceu mais tarde, estava a carregar
-            if {"2-usar", "3-voltar"} <= vazios:
-                ach.append(_achado("app", 0, "o ecra fica sempre todo de uma cor: ao abrir, depois de carregar e ao voltar a entrar (nada aparece). " +
+            if "3-voltar" in vazios:
+                ach.append(_achado("app", 0, "o ecra fica sempre todo de uma cor: ao abrir (mesmo esperando 45 segundos) e ao voltar a entrar (nada aparece). " +
                                    (f"O que a app escreveu: {consola}" if consola else "A app nao escreveu nenhum erro: ve se o ecra ou a cena chega a ser posta no Activity, se tem tamanho, luz e camara, e se os ficheiros que carrega existem no projeto"), "vazio"))
             else:
                 bem.append("o primeiro ecra demorou a aparecer, mas apareceu")
