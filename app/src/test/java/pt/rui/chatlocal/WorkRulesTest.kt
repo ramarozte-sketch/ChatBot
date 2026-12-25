@@ -25,6 +25,34 @@ class WorkRulesTest {
         assertEquals(0, WorkRules.list(listOf(u("Faz o jogo com 3 vidas"))).size)
     }
 
+    @Test fun variasListas() {
+        val t = "Cria um jogo.\nECRÃS\n1. Início\n2. Jogo\n3. Fim\nCOMO TRABALHAR\n1. Plano\n2. Versão mínima\n3. Som\n4. Aspeto\nNO FIM\n1. O botão Jogar começa.\n2. O feixe roda.\n3. Aparecem barcos."
+        assertEquals(listOf("O botão Jogar começa.", "O feixe roda.", "Aparecem barcos."), WorkRules.list(listOf(u(t))))
+        assertEquals(4, WorkRules.list(listOf(u(snake + " O jogo tem 1. modo zen."))).size)
+    }
+
+    @Test fun apkAtrasado() {
+        fun t(n: String, r: String = "ok", ok: Boolean = true) = ToolUse(n, "{}", r, ok)
+        val edit = t("GitHub: alterar código"); val build = t("GitHub: compilar e obter APK")
+        assertTrue(WorkRules.needsBuild(listOf(edit, build, edit), "melhora o jogo"))
+        assertFalse(WorkRules.needsBuild(listOf(edit, build), "melhora o jogo"))
+        assertFalse(WorkRules.needsBuild(listOf(edit), "muda o texto do README"))
+        assertTrue(WorkRules.needsBuild(listOf(edit), "muda a cor e no fim compila"))
+        assertTrue(WorkRules.needsBuild(listOf(edit, t("GitHub: compilar e obter APK", "AINDA A compilar")), "x"))
+        assertFalse(WorkRules.needsBuild(listOf(build, t("GitHub: alterar código", "NAO gravei: erro")), "x"))
+        assertFalse(WorkRules.needsBuild(emptyList(), "compila"))
+    }
+
+    @Test fun voltasSemMudarNada() {
+        val r = WorkRules.Repeats()
+        // Duas medidas alternadas, como no registo de 25/12: a terceira de cada ja nao corre
+        assertEquals(listOf(false, false, false, false, true, true, true, true), (0 until 8).map { r.again("github_experimentar", if (it % 2 == 0) "a" else "b") })
+        assertEquals(4, r.strikes)
+        r.clear()
+        assertFalse(r.again("github_experimentar", "a"))
+        repeat(5) { assertFalse(r.again("github_compilar", "x")); assertFalse(r.again("casa_estado", "x")) }
+    }
+
     @Test fun comecarJa() {
         val ask = "Plano: mudar a câmara e o corpo. Queres que avance com tudo?"
         assertTrue(WorkRules.holdsBack(listOf(done, u(snake)), ask))

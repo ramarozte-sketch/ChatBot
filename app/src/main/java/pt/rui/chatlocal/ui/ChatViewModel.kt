@@ -2306,6 +2306,13 @@ class ChatViewModel(private val app: Application) {
                 val steps = WorkRules.list(history)
                 val canCode = tools.any { it.callName == "github_editar" }
                 var noTools = false          // ja so falta a resposta em texto
+                val repeats = WorkRules.Repeats()
+                val asked = WorkRules.request(history)
+                var buildAsked = false       // ja se lhe disse que o APK ficou atrasado
+                var lastSteps = false        // ja se deram os passos extra para compilar
+                // Um projeto criado de raiz gasta ~20 passos so a escrever os ficheiros
+                var maxRounds = if (toolUses.any { it.name == WorkRules.CREATE && it.ok }) MAX_NEW_PROJECT_ROUNDS else MAX_TOOL_ROUNDS
+                if (round >= maxRounds) maxRounds = round + 1
                 var lastCalls = ""
                 var sameCalls = 0
                 var waiting = false     // a ultima ferramenta pediu para ser chamada outra vez
@@ -2318,7 +2325,7 @@ class ChatViewModel(private val app: Application) {
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
-                    val offerTools = (tools.isNotEmpty() || imageTool) && round < MAX_TOOL_ROUNDS && !noTools
+                    val offerTools = (tools.isNotEmpty() || imageTool) && round < maxRounds && !noTools
                     var finish = ""
                     val roundAt = android.os.SystemClock.elapsedRealtime()
                     val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && emptyTries == 0, if (offerTools) toolsJson else null, viaProxy, if (conv.fromLaptop && conv.remoteId != null) conv.remoteId else "app-${conv.id}")
@@ -2494,6 +2501,17 @@ class ChatViewModel(private val app: Application) {
                         setStatus("A conferir os ${steps.size} pontos do pedido…")
                         continue
                     }
+                    // Mudou codigo e ia acabar sem compilar: entregava um APK que nao tem o que diz ter feito
+                    if (calls.isEmpty() && offerTools && canCode && !buildAsked && !c.isCanceled() && WorkRules.needsBuild(toolUses, asked)) {
+                        buildAsked = true
+                        AppLog.i("codigo mudado depois da ultima compilacao: pedido para compilar")
+                        synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.COMPILE))
+                        lastCalls = ""; sameCalls = 0
+                        setStatus("A compilar as últimas alterações…")
+                        continue
+                    }
                     if (calls.isEmpty() && _ui.value.current?.id != conv.id) {
                         // O utilizador ja esta noutra conversa: o que deixou escrito aqui responde-se nesta mesma resposta
                         val extra = takeQueued()
@@ -2558,6 +2576,7 @@ class ChatViewModel(private val app: Application) {
                             // Ler o mesmo duas vezes seguidas nao traz nada de novo: da-se-lhe o empurrao em vez de o deixar as voltas
                             sameCalls == 2 && tool.readOnly && tool.callName.endsWith("_ler") ->
                                 "Acabaste de ler exatamente isto e não mudou: está no resultado anterior. Passa à ação: se é para alterar, usa já a ferramenta de editar, com todas as alterações juntas; se não, responde." to true
+                            repeats.again(tool.callName, args.toString()) -> WorkRules.AGAIN to true
                             // Depois de ler e-mails confirma-se sempre: um e-mail pode trazer ordens escondidas
                             (s.confirmActions || leuEmail) && !tool.readOnly && !askConfirm(tool, args) ->
                                 "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
@@ -2591,6 +2610,8 @@ class ChatViewModel(private val app: Application) {
                         if (outcome.first.startsWith("AINDA A ")) waiting = true
                         if (tool != null) WorkStep.end(tool.callName, outcome.first)?.let { setWork(it) }
                         toolUses += ToolUse(tool?.title ?: pc.name, args.toString(), outcome.first.take(3000), outcome.second)
+                        if (WorkRules.changed(toolUses.last())) repeats.clear()
+                        if (outcome.second && tool?.title == WorkRules.CREATE) maxRounds = maxOf(maxRounds, MAX_NEW_PROJECT_ROUNDS)
                         updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
                         payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(28000)))
                     }
@@ -2607,7 +2628,19 @@ class ChatViewModel(private val app: Application) {
                         addToRequest(payload, extra)
                         noTools = false; lastCalls = ""; sameCalls = 0
                     }
-                    if (noTools || round >= MAX_TOOL_ROUNDS) payload.put(JSONObject().put("role", "user").put("content", "Já não podes usar mais ferramentas nesta resposta. Responde em texto: o que fizeste, o resultado, e o que falta."))
+                    val stuck = repeats.strikes >= 4
+                    if ((noTools || stuck || round >= maxRounds) && !lastSteps && canCode && WorkRules.needsBuild(toolUses, asked)) {
+                        // Nao acaba com codigo por compilar: mais uns passos, so para isso
+                        lastSteps = true; buildAsked = true
+                        maxRounds = round + 8
+                        noTools = false; lastCalls = ""; sameCalls = 0; repeats.clear()
+                        AppLog.i("passos extra para compilar, depois da volta $round")
+                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.LAST_STEPS))
+                    } else if (stuck && !noTools) {
+                        noTools = true
+                        AppLog.i("ferramentas cortadas: a repetir leituras e medidas sem mudar nada")
+                    }
+                    if (noTools || round >= maxRounds) payload.put(JSONObject().put("role", "user").put("content", "Já não podes usar mais ferramentas nesta resposta. Responde em texto: o que fizeste, o resultado, e o que falta."))
                     synchronized(text) {
                         if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n")
                         if (extra.isNotBlank()) text.append(quoteMine(extra))
@@ -3376,6 +3409,7 @@ class ChatViewModel(private val app: Application) {
             "^(lembra-te|lembra te|memoriza|guarda na memória|guarda na memoria)\\s*(?:que|de que|:)?\\s+(.+)",
             RegexOption.IGNORE_CASE,
         )
+        private const val MAX_NEW_PROJECT_ROUNDS = 80
         private const val MAX_TOOL_ROUNDS = 45   // um projeto novo: ~20 ficheiros, um a um, mais compilar e corrigir erros
         const val OAUTH_REDIRECT = "pt.rui.chatlocal:/oauth"
         private const val IMAGE_TOOL = "gerar_imagem"

@@ -683,6 +683,14 @@ def _experimentar_projeto(repo: dict, sha: str) -> str:
     return f" Experimentei-a no Chrome do portatil: abriu e respondeu a {n} toques sem erros (so vi erros de codigo, nao se o jogo esta bem feito)." if n else " Abri-a no Chrome do portatil sem erros."
 
 
+_MEDIDO: dict = {}      # (conversa, repositorio) -> {sha, n, vistas}: o que ja se mediu neste mesmo codigo
+_MEDIR_MAX = 12
+
+
+def _norm_toques(t: str) -> str:
+    return ",".join(x.strip().lower() for x in str(t or "").split(",") if x.strip())
+
+
 @mcp.tool(title="GitHub: experimentar e medir", annotations=READ)
 def github_experimentar(projeto: str = "", medir: str = "", toques: str = "") -> str:
     """Abre o codigo atual de um jogo ou app em HTML do GitHub no Chrome do portatil, comeca uma partida e diz o que se ve: se aparece desenho, se fica fora do ecra ou cortado, e erros. Leva segundos e nao precisa de compilar.
@@ -696,6 +704,15 @@ def github_experimentar(projeto: str = "", medir: str = "", toques: str = "") ->
     _passo("codigo", "A experimentar no Chrome")
     sha = _gh("GET", f"/repos/{repo}/commits/{ramo}").json()["sha"]
     pasta = _contexto_conversa()
+    # O modelo chegou a alternar entre as mesmas duas medidas 40 vezes sem mexer no codigo: a terceira ja nao se corre
+    if (pasta[0], repo) not in _MEDIDO or _MEDIDO[pasta[0], repo]["sha"] != sha:
+        _MEDIDO[pasta[0], repo] = {"sha": sha, "n": 0, "vistas": {}}
+    feito, chave = _MEDIDO[pasta[0], repo], (re.sub(r"\s+", "", medir), _norm_toques(toques))
+    vezes, antes = feito["vistas"].get(chave, (0, ""))
+    if vezes >= 2 or feito["n"] >= _MEDIR_MAX:
+        return ((f"NAO REPETI: ja mediste isto {vezes} vezes" if vezes >= 2 else f"NAO MEDI: ja experimentaste {feito['n']} vezes") + f" neste mesmo codigo (commit {sha[:7]}) e nada mudou desde entao. "
+                "Decide com o que ja sabes: se ha um erro, corrige-o ja com github_editar; se esta bem, compila com github_compilar (se mudaste codigo desde a ultima compilacao) e responde ao Rui. "
+                "O que nao conseguiste confirmar, diz que nao testaste." + (f"\nUltimo resultado desta medida:\n{antes[:1500]}" if antes else ""))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         m = _montar_pagina(repo, sha, d)
         if not m:
@@ -713,6 +730,10 @@ def github_experimentar(projeto: str = "", medir: str = "", toques: str = "") ->
     ls.append("Imagem: " + (f"http://localhost:{cfg().get('porta') or 8765}/f/{pasta[0]}/{v['imagem']}" if pasta[2] == "web" else f"[ficheiro:{pasta[0]}/{v['imagem']}]"))
     if js or v["erros"]:
         ls.append("Corrige a causa com github_editar e chama github_experimentar outra vez para confirmar. So depois compila.")
+    feito["n"] += 1
+    if feito["n"] >= _MEDIR_MAX - 4:
+        ls.append(f"Ja vao {feito['n']} experiencias neste mesmo codigo (maximo {_MEDIR_MAX}): corrige o que falta ou conclui.")
+    feito["vistas"][chave] = (vezes + 1, "\n".join(l for l in ls if not l.startswith("Imagem: ")))
     return "\n".join(ls)
 
 

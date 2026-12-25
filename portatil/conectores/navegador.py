@@ -833,7 +833,7 @@ def _suspeitos(p, codigo: dict, limite: float) -> list:
     return out[:4]
 
 
-def _comecar(p, toques: list) -> list:
+def _comecar(p, toques: list, tapados: Optional[list] = None) -> list:
     """Carrega em Jogar, Entendido, Normal... ate a partida comecar (ou nos botoes pedidos). Devolve o que tocou."""
     feitos = []
     for k in range(len(toques) or 5):
@@ -849,7 +849,16 @@ def _comecar(p, toques: list) -> list:
                 feitos.append(f"(nao encontrei \u00ab{toques[k]}\u00bb; a vista: {', '.join(x['nome'] or 'sem nome' for x in cs[:12])})")
                 continue
             break
-        p.locator(f'[data-ia-n="{c["n"]}"]').first.tap(timeout=1500)
+        try:
+            p.locator(f'[data-ia-n="{c["n"]}"]').first.tap(timeout=1500)
+        except Exception as x:
+            # Acontece a quem joga: o botao ve-se, mas outra camada fica com o toque. Diz-se qual, em vez de um erro do Playwright
+            por = p.evaluate("""n => { const e = document.querySelector(`[data-ia-n="${n}"]`); if (!e) return ''; const r = e.getBoundingClientRect(), x = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+                return !x || e.contains(x) ? '' : x.tagName.toLowerCase() + (x.id ? '#' + x.id : '') + (x.classList.length ? '.' + [...x.classList].join('.') : ''); }""", c["n"])
+            if tapados is None:
+                raise
+            tapados.append(f"o botao \u00ab{c['nome'] or 'sem nome'}\u00bb ve-se mas nao recebe o toque: " + (f"esta tapado por {por}. Esconde essa camada (display:none) ou da-lhe pointer-events:none" if por else str(x).splitlines()[0][:150]))
+            break
         feitos.append(c["nome"])
         p.wait_for_timeout(350)
     return feitos
@@ -860,7 +869,8 @@ def _ver_partida(p, pagina: Path, codigo: dict, toques: list) -> dict:
     p.add_init_script(_JS_DESENHO)
     p.goto(pagina.resolve().as_uri(), wait_until="load", timeout=15000)
     p.wait_for_timeout(500)
-    tocou, erros, notas = _comecar(p, toques), [], []
+    erros, notas = [], []
+    tocou = _comecar(p, toques, erros)
     p.evaluate("() => { if (window.__iaD) { __iaD.on = true; } }")
     p.wait_for_timeout(500)
     d = p.evaluate("() => window.__iaD || {n: 0, fora: 0, f: {}}")

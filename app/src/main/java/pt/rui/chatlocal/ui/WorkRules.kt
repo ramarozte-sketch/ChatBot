@@ -1,6 +1,7 @@
 package pt.rui.chatlocal.ui
 
 import pt.rui.chatlocal.data.Message
+import pt.rui.chatlocal.data.ToolUse
 
 /** Regras para o modelo nao ficar pelo meio: comecar logo quando o pedido e claro, e cumprir uma lista ate ao fim. */
 internal object WorkRules {
@@ -37,11 +38,54 @@ internal object WorkRules {
     fun list(history: List<Message>): List<String> {
         val t = request(history)
         if (history.filter { it.role == "user" }.takeLast(3).none { it.content.trim() == t }) return emptyList()     // lista antiga: ja nao e disso que se trata
-        val out = mutableListOf<Pair<Int, Int>>()     // onde acaba o numero, onde comeca
-        var want = 1
-        for (m in ITEM.findAll(t)) if (m.groupValues[1].toInt() == want) { out += (m.range.last + 1) to m.range.first; want++ }
-        if (out.size < 2) return emptyList()
-        return out.mapIndexed { i, (from, _) -> t.substring(from, out.getOrNull(i + 1)?.second ?: t.length).trim().trimEnd(';', ',').replace(Regex("\\s+"), " ").take(300) }.filter { it.isNotBlank() }
+        // Um pedido grande pode ter varias listas (ecras, etapas, testes no fim): vale a ultima, sem as misturar
+        var best = emptyList<Pair<Int, Int>>()
+        var out = mutableListOf<Pair<Int, Int>>()     // onde acaba o numero, onde comeca
+        for (m in ITEM.findAll(t)) {
+            val n = m.groupValues[1].toInt()
+            if (n == 1) { if (out.size >= 2) best = out; out = mutableListOf() }
+            if (n == out.size + 1) out += (m.range.last + 1) to m.range.first
+        }
+        if (out.size >= 2) best = out
+        return best.mapIndexed { i, (from, _) -> t.substring(from, best.getOrNull(i + 1)?.second ?: t.length).trim().trimEnd(';', ',').replace(Regex("\\s+"), " ").take(300) }.filter { it.isNotBlank() }
+    }
+
+    private val CHANGES = setOf("GitHub: alterar código", "GitHub: escrever ficheiro", "GitHub: apagar ficheiro")
+    private const val BUILD = "GitHub: compilar e obter APK"
+    const val CREATE = "GitHub: criar repositório"
+    private val WANTS_BUILD = Regex("\\b(apk|(re)?compil\\w+)\\b", RegexOption.IGNORE_CASE)
+
+    fun changed(u: ToolUse) = u.name in CHANGES && u.ok && !u.result.startsWith("NAO")
+
+    /** Mudou codigo depois da ultima compilacao: o APK que ele tem ja nao e o do codigo atual. */
+    fun needsBuild(uses: List<ToolUse>, request: String): Boolean {
+        val change = uses.indexOfLast { changed(it) }
+        val build = uses.indexOfLast { it.name == BUILD && it.ok && !it.result.startsWith("AINDA A ") }
+        return change > build && (uses.any { it.name == BUILD } || WANTS_BUILD.containsMatchIn(request))
+    }
+
+    const val COMPILE = "Mudaste código depois da última compilação, por isso o APK não tem essas alterações. Compila já com github_compilar, corrige se der erro e só depois responde."
+    const val LAST_STEPS = "Estás no limite de passos desta resposta. Não comeces nada novo nem voltes a medir: compila já o código atual com github_compilar, corrige só o que impedir a compilação e responde com o resultado e o que ficou por fazer."
+    const val AGAIN = "NÃO REPETI: já fizeste exatamente isto duas vezes e nada mudou desde então; o resultado está acima. Se há um erro, corrige-o já; se está bem, compila (se mudaste código) e responde. O que não conseguiste confirmar, diz que não testaste."
+
+    /** Conta as leituras e medidas iguais desde a ultima alteracao, mesmo alternadas com outras. */
+    class Repeats {
+        private val seen = HashMap<String, Int>()
+        var strikes = 0
+            private set
+        private fun counts(call: String) = call.startsWith("github_") && call != "github_compilar" && call != "github_rever"
+
+        /** Ja se fez isto duas vezes sem nada mudar? */
+        fun again(call: String, args: String): Boolean {
+            if (!counts(call)) return false
+            val k = call + args
+            val n = (seen[k] ?: 0) + 1
+            seen[k] = n
+            if (n > 2) strikes++
+            return n > 2
+        }
+
+        fun clear() { seen.clear(); strikes = 0 }
     }
 
     const val START = "O pedido está claro: faz já o trabalho com as ferramentas, sem pedires licença nem descreveres o plano outra vez. Só paras para perguntar se for para apagar alguma coisa, gastar dinheiro, ou se faltar uma escolha que só eu posso fazer; nesse caso escreve só essa pergunta."

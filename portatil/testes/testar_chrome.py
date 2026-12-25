@@ -62,12 +62,12 @@ class Z:
     status_code=200
     def __init__(s,b): s.content=b
     def json(s): return {'sha':'abcdef123'}
-def app(html,medir=None):
+def app(html,medir=None,toques=''):
     b=io.BytesIO(); z=zipfile.ZipFile(b,'w')
     for n,c in (('app/src/main/assets/j.html',html),('app/src/main/java/M.kt','w.loadUrl("file:///android_asset/j.html")'),('app/src/main/AndroidManifest.xml','landscape'),('.github/workflows/a.yml','- run: curl -fL https://unpkg.com/m.js -o app/src/main/assets/motor.js')): z.writestr('r-1/'+n,c)
     z.close(); g,h=S._gh,S.httpx.get; S._gh=lambda *a,**k:Z(b.getvalue()); S.httpx.get=lambda *a,**k:Z(b'var motor=1')
     a=S._achar_repo; S._achar_repo=lambda p:{'full_name':'r/x','size':9}
-    try: return S._experimentar_projeto({'full_name':'r/x','size':9},'a') if medir is None else S.github_experimentar('x',medir)
+    try: return S._experimentar_projeto({'full_name':'r/x','size':9},'a') if medir is None else S.github_experimentar('x',medir,toques)
     finally: S._gh,S.httpx.get,S._achar_repo=g,h,a
 x=app(J); ok('app boa','sem erros' in x and '3 toques' in x,x); x=app(J.replace('let x','const x')); ok('erro ao disparar','FOGO' in x and 'constant variable' in x and 'j.html, linha 4' in x,x)
 # jogo que nao se ve: o menu esta bem e nao ha erros de codigo
@@ -84,6 +84,12 @@ x=app(G); ok('jogo que se ve','aparece no ecra' in x and 'ATENCAO' not in x,x)
 x=app(G.replace('hud / 2','-hud * 0.5 * innerHeight')); ok('jogo fora do ecra','ATENCAO' in x and 'VAZIA' in x and 'cobra (j.html, linha 5)' in x and 'CAM.desvio = -' in x and 'linha 7' in x,x)
 x=app(G.replace('width:100%;height:100%',''),'({ativo, d: CAM.desvio})'); ok('canvas sem tamanho no CSS','junta width:100%' in x and 'medir = {"ativo": true, "d": 30}' in x and 'experiencia-' in x,x)
 x=app(G,'while(1){}'); ok('medir sem fim','5 segundos' in x,x)
+S._MEDIDO.clear(); r=[app(G,m) for m in ('ativo','k','ativo ','k','ativo','k')]
+ok('mesma medida so duas vezes',all('medir =' in x for x in r[:4]) and all('NAO REPETI' in x and 'medir =' in x for x in r[4:]),r[4])
+r=[app(G,f'k+{i}') for i in range(12)]; ok('no maximo 12 no mesmo codigo','medir =' in r[7] and 'NAO MEDI' in r[8] and 'maximo 12' in r[6],r[6:9])
+S._MEDIDO.clear()
+x=app(G.replace('<script>','<div id=capa class=ver style="position:fixed;inset:0;z-index:9"></div><script>',1),'ativo','JOGAR'); ok('botao tapado','PROBLEMA' in x and 'JOGAR' in x and 'tapado por div#capa.ver' in x and 'medir = false' in x,x)
+S._MEDIDO.clear()
 x=app(G.replace('cobra(); }','}').replace('>JOGAR<','>Cor<')); ok('quadro vazio de proposito','ATENCAO' not in x,x)
 ok('pasta do teste volta a fechar',N.permitido('file:///C:/x/j.html' if os.name=='nt' else 'file:///tmp/j.html')!='')
 # comandos no portatil: programas deixados em segundo plano, perguntas e tempo esgotado
