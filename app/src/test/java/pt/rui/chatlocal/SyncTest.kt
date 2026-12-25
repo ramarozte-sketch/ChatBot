@@ -46,6 +46,9 @@ class SyncTest {
     private var toolLoop = false
     private var toolRounds = 0
     private var toolName = "lembrete_listar"
+    /** Tempo que o modelo demora a comecar a escrever. */
+    private var slow = 0L
+    private val asked = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
 
     private fun res(o: Any, code: Int = 200) = MockResponse().setResponseCode(code).setHeader("Content-Type", "application/json").setBody(o.toString())
 
@@ -73,11 +76,12 @@ class SyncTest {
                     p == "/api/chat/completions" && gpuFails > 0 -> { gpuFails--; res(JSONObject("""{"error":{"message":"llama-server process has terminated: exit status 0xc0000409: CUDA error: shared object initialization failed"}}"""), 500) }
                     p == "/api/chat/completions" -> {
                         val q = JSONObject(request.body.readUtf8())
+                        if (q.optBoolean("stream")) asked += q
                         if (toolLoop && q.optBoolean("stream") && q.has("tools")) {
                             toolRounds++
-                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"$toolName\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
+                            MockResponse().setBodyDelay(slow, java.util.concurrent.TimeUnit.MILLISECONDS).setHeader("Content-Type", "text/event-stream").setBody("data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":{\"name\":\"$toolName\",\"arguments\":\"{}\"}}]},\"finish_reason\":\"tool_calls\"}]}\n\ndata: [DONE]\n\n")
                         } else if (q.optBoolean("stream"))
-                            MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: " + JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("content", answer)))) + "\n\n" + (if (ramFails > 0) { ramFails--; "data: {\"error\":{\"message\":\"RAM low (956 MiB free < 1024 MiB guard): request stopped\"}}\n\n" } else "data: [DONE]\n\n"))
+                            MockResponse().setBodyDelay(slow, java.util.concurrent.TimeUnit.MILLISECONDS).setHeader("Content-Type", "text/event-stream").setBody("data: " + JSONObject().put("choices", JSONArray().put(JSONObject().put("delta", JSONObject().put("content", answer)))) + "\n\n" + (if (ramFails > 0) { ramFails--; "data: {\"error\":{\"message\":\"RAM low (956 MiB free < 1024 MiB guard): request stopped\"}}\n\n" } else "data: [DONE]\n\n"))
                         else res(JSONObject("""{"choices":[{"message":{"content":"{}"}}]}"""))
                     }
                     p.startsWith("/api/v1/chats/?") -> res(JSONArray().apply {
@@ -386,6 +390,86 @@ class SyncTest {
         assertTrue(c, "(3 vezes)" in c && "continua" in c)
         // Parar: fica escrito que foi parada
         ramFails = 0; toolLoop = false
+    }
+
+    private fun msgs(q: JSONObject) = q.getJSONArray("messages").let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
+
+    @Test
+    fun mensagemAMeioDeUmTrabalho() {
+        val vm = ChatViewModel(app)
+        vm.updateSettings { it.copy(connectorsEnabled = true, phoneReminders = true) }
+        toolLoop = true; slow = 1500; answer = "acabei"
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("faz o jogo"))
+        until("primeiro pedido") { asked.size == 1 }
+        assertTrue(vm.send("poe o fundo azul"))
+        assertEquals(listOf("poe o fundo azul"), vm.ui.value.queued.map { it.text })
+        until("segundo passo") { asked.size == 2 }
+        toolLoop = false
+        until("fim") { !vm.ui.value.streaming }
+        val m = msgs(asked[1])
+        assertTrue(m.last().toString(), m.last().getString("role") == "tool" && "poe o fundo azul" in m.last().getString("content"))
+        val u = m.last { it.getString("role") == "user" }.getString("content")
+        assertTrue(u, "faz o jogo" in u && "poe o fundo azul" in u)
+        // Uma so resposta, com o que se acrescentou a vista
+        val t = texts(vm)
+        assertEquals(2, t.size)
+        assertTrue(t[1], "> **Tu, a meio:** poe o fundo azul" in t[1] && t[1].endsWith("acabei"))
+        assertTrue(vm.ui.value.queued.isEmpty())
+    }
+
+    @Test
+    fun enviarJaCortaOQueEstavaAEscrever() {
+        val vm = ChatViewModel(app)
+        slow = 20_000
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("explica isto"))
+        until("pedido") { asked.size == 1 }
+        val t0 = System.currentTimeMillis()
+        assertTrue(vm.send("em duas linhas")); slow = 0
+        vm.deliverNow()
+        until("fim") { !vm.ui.value.streaming }
+        assertTrue(System.currentTimeMillis() - t0 < 10_000)
+        assertEquals(2, asked.size)
+        val u = msgs(asked[1]).last().getString("content")
+        assertTrue(u, "explica isto" in u && "em duas linhas" in u)
+        assertTrue(texts(vm).last(), texts(vm).last().endsWith("resposta"))
+    }
+
+    @Test
+    fun mensagemDuranteUmaRespostaNormal() {
+        val vm = ChatViewModel(app)
+        slow = 1500
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("um"))
+        until("pedido") { asked.size == 1 }
+        assertTrue(vm.send("dois")); assertTrue(vm.send("tres"))
+        vm.removeQueued(vm.ui.value.queued.last().id)
+        until("segunda resposta") { asked.size == 2 && !vm.ui.value.streaming }
+        assertEquals(listOf("um", "resposta", "dois", "resposta"), texts(vm))
+    }
+
+    @Test
+    fun pararDevolveOTextoACaixa() {
+        val vm = ChatViewModel(app)
+        slow = 20_000
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("um"))
+        until("pedido") { asked.size == 1 }
+        assertTrue(vm.send("dois"))
+        vm.stop()
+        until("parou") { !vm.ui.value.streaming && vm.ui.value.draft == "dois" }
+        assertEquals(1, asked.size)
+        assertTrue(vm.ui.value.queued.isEmpty())
+    }
+
+    @Test
+    fun mudarDeConversaNaoPerdeAMensagem() {
+        val vm = ChatViewModel(app)
+        slow = 1500
+        vm.selectModel("qwen4-q4"); assertTrue(vm.send("um"))
+        until("pedido") { asked.size == 1 }
+        assertTrue(vm.send("dois"))
+        vm.newChat()
+        until("fim") { asked.size == 2 && !vm.ui.value.streaming }
+        assertEquals("dois", msgs(asked[1]).last().getString("content"))
+        assertTrue(vm.ui.value.current?.messages.isNullOrEmpty())
     }
 
     @Test

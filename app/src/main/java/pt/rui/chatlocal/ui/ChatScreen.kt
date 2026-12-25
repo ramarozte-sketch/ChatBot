@@ -177,6 +177,9 @@ private fun ChatScreen(
         )
     }
 
+    LaunchedEffect(st.draft) {
+        st.draft?.let { d -> input = listOf(d, input).filter { it.isNotBlank() }.joinToString("\n\n"); vm.consumeDraft() }
+    }
     LaunchedEffect(st.toast) {
         st.toast?.let { snack.showSnackbar(it); vm.consumeToast() }
     }
@@ -253,6 +256,7 @@ private fun ChatScreen(
                             }
                         }
                     }
+                    if (st.streamingHere && st.queued.isNotEmpty()) QueuedMessages(st.queued, onEdit = vm::editQueued, onRemove = { vm.removeQueued(it.id) }, onNow = vm::deliverNow)
                     Composer(
                         vm = vm,
                         st = st,
@@ -1258,6 +1262,32 @@ private fun AttachmentPreview(a: Attachment, onRemove: (() -> Unit)?) {
     }
 }
 
+// ------------------------------------------------------------------ Mensagens a meio da resposta
+
+@Composable
+private fun QueuedMessages(items: List<Queued>, onEdit: (Queued) -> Unit, onRemove: (Queued) -> Unit, onNow: () -> Unit) {
+    Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Entra no próximo passo da resposta", style = MaterialTheme.typography.labelMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = onNow) { Text("Enviar já") }
+            }
+            items.forEach { q ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        q.text.ifBlank { "${q.attachments.size} anexo(s)" },
+                        style = MaterialTheme.typography.bodyMedium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f).clickable { onEdit(q) },
+                    )
+                    IconButton(onClick = { onRemove(q) }) { Icon(Icons.Filled.Close, contentDescription = "Tirar da fila") }
+                }
+            }
+        }
+    }
+}
+
 // ------------------------------------------------------------------ Caixa de escrita
 
 @Composable
@@ -1394,7 +1424,7 @@ private fun Composer(
                 TextField(
                     value = input,
                     onValueChange = onInput,
-                    placeholder = { Text(if (st.current == null) "Como posso ajudar?  (/ para prompts)" else "Responder…") },
+                    placeholder = { Text(if (st.streamingHere) "Acrescenta ou corrige, sem parar…" else if (st.current == null) "Como posso ajudar?  (/ para prompts)" else "Responder…") },
                     maxLines = 7,
                     textStyle = MaterialTheme.typography.bodyLarge,
                     colors = TextFieldDefaults.colors(
@@ -1562,6 +1592,12 @@ private fun Composer(
                     }
                     Spacer(Modifier.weight(1f))
                     val canSend = input.isNotBlank() || st.attachments.isNotEmpty()
+                    if (st.streamingHere && canSend) {
+                        FilledIconButton(
+                            onClick = onSend,
+                            colors = IconButtonDefaults.filledIconButtonColors(containerColor = MaterialTheme.colorScheme.primary),
+                        ) { Icon(Icons.Filled.ArrowUpward, contentDescription = "Enviar a meio da resposta") }
+                    }
                     when {
                         st.streaming -> FilledIconButton(
                             onClick = vm::stop,

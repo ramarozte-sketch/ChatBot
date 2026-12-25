@@ -112,6 +112,29 @@ class ScreensTest {
     }
 
     @Test
+    fun mensagemAMeio() {
+        val server = MockWebServer()
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/models" -> MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":[{"id":"qwen4-q4"}]}""")
+                "/api/chat/completions" -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
+                else -> MockResponse().setResponseCode(404).setBody("{}")
+            }
+        }
+        server.start()
+        Store(app).saveSettings(Settings(baseUrl = server.url("/").toString().trimEnd('/'), apiKey = "x", defaultModel = "qwen4-q4", syncOpenWebUI = false, notifications = false, connectorsEnabled = false))
+        val vm = ChatViewModel(app)
+        idle(800)
+        vm.selectModel("qwen4-q4")
+        assertTrue(vm.send("Melhora o jogo da cobra"))
+        idle(500)
+        assertTrue(vm.send("E põe a cobra verde, com olhos"))
+        shot("a-meio") { ChatApp(vm, "Mais uma coisa") }
+        vm.stop(); idle(500)
+        server.shutdown()
+    }
+
+    @Test
     fun espacoEmDisco() {
         val g = 1_000_000_000L
         val c = PhoneStorage.split(used = 200 * g, appCode = 30 * g, appData = 50 * g, appCache = 10 * g, ext = 90 * g, audio = 2 * g, video = 40 * g, image = 25 * g, extApp = 8 * g)

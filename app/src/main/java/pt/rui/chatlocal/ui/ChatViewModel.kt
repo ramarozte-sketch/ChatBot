@@ -95,6 +95,28 @@ enum class VoiceState { OFF, LISTENING, PAUSED, THINKING, SPEAKING }
 /** Pedido de confirmacao antes de um conector fazer uma acao. */
 data class ToolConfirm(val title: String, val details: String)
 
+/** Mensagem escrita enquanto a resposta ainda esta a ser feita. */
+data class Queued(val text: String, val attachments: List<Attachment> = emptyList(), val id: Long = System.nanoTime())
+
+/** O que o utilizador acrescentou a meio, junto ao pedido original: assim nunca se perde e o portatil continua o mesmo trabalho. */
+internal fun addToRequest(payload: JSONArray, extra: String) {
+    val nota = "\n\n[Já depois de começares, acrescentei isto; cumpre-o a partir de agora, sem perder o resto do pedido: $extra]"
+    for (i in payload.length() - 1 downTo 0) {
+        val m = payload.getJSONObject(i)
+        if (m.optString("role") != "user") continue
+        when (val c = m.opt("content")) {
+            is JSONArray -> c.put(JSONObject().put("type", "text").put("text", nota.trim()))
+            else -> m.put("content", (c?.toString() ?: "") + nota)
+        }
+        break
+    }
+    val last = payload.optJSONObject(payload.length() - 1) ?: return
+    if (last.optString("role") == "tool") last.put("content", last.optString("content") + "\n\n[O utilizador acabou de acrescentar ao pedido: $extra]")
+}
+
+/** Como a mensagem escrita a meio aparece dentro da resposta. */
+internal fun quoteMine(t: String) = "\n\n> **Tu, a meio:** " + t.trim().replace("\n", "\n> ") + "\n\n"
+
 data class UiState(
     val routines: List<Routine> = emptyList(),
     val conversations: List<Conversation> = emptyList(),
@@ -105,6 +127,10 @@ data class UiState(
     val selectedModel: String = "",
     val settings: Settings = Settings(),
     val streaming: Boolean = false,
+    /** Mensagens escritas durante a resposta em curso, por entregar. */
+    val queued: List<Queued> = emptyList(),
+    /** Texto a repor na caixa de escrita (mensagens que nao chegaram a seguir). */
+    val draft: String? = null,
     /** Conversa a que pertence a resposta em curso (pode nao ser a que esta no ecra). */
     val genConvId: String? = null,
     /** Copia da conversa em geracao enquanto o utilizador esta noutra conversa. */
@@ -1412,13 +1438,19 @@ class ChatViewModel(private val app: Application) {
     }
 
     // ---------------- Enviar / receber ----------------
-    fun send(text: String): Boolean {
+    fun send(text: String, files: List<Attachment>? = null): Boolean {
         val st = _ui.value
+        val anexos = files ?: st.attachments
         if (st.streaming) {
             if (st.streamingElsewhere) toast("Ainda há uma resposta a ser gerada noutra conversa. Espera que acabe ou pára-a.")
+            else if (text.isNotBlank() || anexos.isNotEmpty()) {
+                _ui.update { it.copy(queued = it.queued + Queued(text.trim(), anexos), attachments = emptyList()) }
+                AppLog.i("mensagem a meio da resposta: ${text.length} caracteres, ${anexos.size} anexo(s)")
+                return true
+            }
             return false
         }
-        if (text.isBlank() && st.attachments.isEmpty()) return false
+        if (text.isBlank() && anexos.isEmpty()) return false
         if (!st.settings.isConfigured && !st.settings.hasCloud) {
             toast("Configura o endereço do servidor nas Definições"); return false
         }
@@ -1426,13 +1458,13 @@ class ChatViewModel(private val app: Application) {
         if (chosen.isBlank()) {
             toast("Escolhe um modelo no topo do ecrã"); refreshModels(); return false
         }
-        val model = resolveModel(chosen, text, st.attachments)
+        val model = resolveModel(chosen, text, anexos)
         // "Lembra-te que ..." guarda na memoria
         if (st.settings.memoryEnabled) {
             MEMORY_RE.find(text.trim())?.groupValues?.get(2)?.takeIf { it.length > 3 }?.let { addMemory(it) }
         }
-        AppLog.i("pergunta: ${text.length} caracteres, ${st.attachments.size} anexo(s), modelo $model")
-        val user = Message(role = "user", content = text.trim(), attachments = st.attachments)
+        AppLog.i("pergunta: ${text.length} caracteres, ${anexos.size} anexo(s), modelo $model")
+        val user = Message(role = "user", content = text.trim(), attachments = anexos)
         val base = st.current ?: Conversation(
             title = makeTitle(user),
             projectId = st.pendingProjectId,
@@ -1445,7 +1477,7 @@ class ChatViewModel(private val app: Application) {
             followups = emptyList(),
             updatedAt = System.currentTimeMillis(),
         )
-        _ui.update { it.copy(current = conv, attachments = emptyList(), pendingProjectId = null) }
+        _ui.update { it.copy(current = conv, attachments = if (files == null) emptyList() else it.attachments, pendingProjectId = null) }
         val quick = if (st.settings.quickCommands && user.attachments.isEmpty()) QuickCommands.match(user.content) else null
         if (quick != null && (quick is QuickAction.WakeLaptop || (quick is QuickAction.Tool && quick.name == "lembrete_criar" && st.settings.phoneReminders) || _ui.value.connectors.any { it.builtIn && it.enabled })) {
             runQuick(conv, quick)
@@ -1453,6 +1485,45 @@ class ChatViewModel(private val app: Application) {
             runAssistant(conv, model)
         }
         return true
+    }
+
+    // ---------------- Mensagens a meio de uma resposta ----------------
+    @Volatile private var cutRound = false      // "Enviar já": corta o que o modelo esta a escrever
+    @Volatile private var writing = false       // o modelo esta a escrever (e nao uma ferramenta a trabalhar)
+
+    fun removeQueued(id: Long) = _ui.update { it.copy(queued = it.queued.filter { q -> q.id != id }) }
+
+    /** Volta a por a mensagem na caixa de escrita. */
+    fun editQueued(q: Queued) = _ui.update { it.copy(queued = it.queued.filter { x -> x.id != q.id }, draft = q.text, attachments = it.attachments + q.attachments) }
+
+    fun consumeDraft() = _ui.update { it.copy(draft = null) }
+
+    /** Nao espera que o modelo acabe a frase. Uma ferramenta a meio (uma compilacao, por exemplo) acaba sempre primeiro. */
+    fun deliverNow() {
+        if (_ui.value.queued.isEmpty()) return
+        if (writing) { cutRound = true; call?.cancel() }
+        else toast("Segue assim que este passo acabar")
+    }
+
+    /** Tira da fila as mensagens so de texto, para as entregar ja ao modelo. */
+    private fun takeQueued(): String {
+        var out = ""
+        _ui.update { st ->
+            out = st.queued.filter { it.attachments.isEmpty() }.joinToString("\n\n") { it.text }
+            st.copy(queued = st.queued.filter { it.attachments.isNotEmpty() })
+        }
+        return out
+    }
+
+    /** A resposta acabou: o que ficou na fila segue como mensagem nova; se foi parada ou falhou, volta para a caixa de escrita. */
+    private fun flushQueued(convId: String, ok: Boolean) {
+        val q = _ui.value.queued
+        if (q.isEmpty()) return
+        _ui.update { it.copy(queued = emptyList()) }
+        val text = q.joinToString("\n\n") { it.text }.trim()
+        val files = q.flatMap { it.attachments }
+        if (ok && _ui.value.current?.id == convId && send(text, files)) return
+        _ui.update { it.copy(draft = text, attachments = it.attachments + files) }
     }
 
     // ---------------- Comandos rapidos (sem modelo) ----------------
@@ -1495,6 +1566,7 @@ class ChatViewModel(private val app: Application) {
             quickDone?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
             if (uses.any { FILE_MARK.containsMatchIn(it.result) }) syncFiles(conv.id, assistant.id)
             if (_ui.value.voice == VoiceState.THINKING) speakForVoice(text)
+            flushQueued(conv.id, text != "Parado.")
         }
     }
 
@@ -2073,6 +2145,8 @@ class ChatViewModel(private val app: Application) {
                     val roundAt = android.os.SystemClock.elapsedRealtime()
                     val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && emptyTries == 0, if (offerTools) toolsJson else null, viaProxy, if (conv.fromLaptop && conv.remoteId != null) conv.remoteId else "app-${conv.id}")
                     call = c
+                    cutRound = false
+                    writing = true
                     try {
                         api.stream(c) { d ->
                             if (d.completionTokens > 0) usage = d.completionTokens
@@ -2099,7 +2173,26 @@ class ChatViewModel(private val app: Application) {
                                 updateAssistant(assistant.id) { it.copy(content = snap.first, thinking = snap.second) }
                             }
                         }
+                        writing = false
                     } catch (e: IOException) {
+                        writing = false
+                        if (cutRound) {
+                            // "Enviar já": o que estava a ser escrito fica por ali e o pedido segue com o que se acrescentou
+                            cutRound = false
+                            val partial = synchronized(text) { roundText.isNotBlank() }
+                            if (round == 0 && partial && _ui.value.current?.id == conv.id) break   // resposta normal: segue como mensagem nova
+                            val extra = takeQueued()
+                            if (extra.isBlank()) break
+                            AppLog.i("mensagem entregue a meio (resposta cortada), volta ${round + 1}")
+                            addToRequest(payload, extra)
+                            synchronized(text) {
+                                text.setLength((text.length - roundText.length).coerceAtLeast(0))
+                                text.append(quoteMine(extra))
+                            }
+                            updateAssistant(assistant.id) { it.copy(content = text.toString()) }
+                            noTools = false; lastCalls = ""; sameCalls = 0; emptyTries = 0
+                            continue
+                        }
                         val msg = e.message.orEmpty()
                         // O Open WebUI nao deixou usar o atalho direto para o Ollama: tenta pelo caminho normal
                         if (offerTools && viaProxy && ep.openWebUI && firstAt == 0L &&
@@ -2190,6 +2283,17 @@ class ChatViewModel(private val app: Application) {
                         setStatus("A pedir a resposta…")
                         continue
                     }
+                    if (calls.isEmpty() && _ui.value.current?.id != conv.id) {
+                        // O utilizador ja esta noutra conversa: o que deixou escrito aqui responde-se nesta mesma resposta
+                        val extra = takeQueued()
+                        if (extra.isNotBlank()) {
+                            payload.put(JSONObject().put("role", "assistant").put("content", roundText.toString()))
+                            payload.put(JSONObject().put("role", "user").put("content", extra))
+                            synchronized(text) { text.append(quoteMine(extra)) }
+                            noTools = false; lastCalls = ""; sameCalls = 0; emptyTries = 0
+                            continue
+                        }
+                    }
                     if (calls.isEmpty() || !offerTools) break
 
                     // O modelo pediu ferramentas: executa-as e volta a perguntar
@@ -2274,8 +2378,19 @@ class ChatViewModel(private val app: Application) {
                         synchronized(text) { if (text.isBlank()) text.append("Aqui está a imagem.") }
                         break
                     }
+                    // O que o utilizador escreveu enquanto se trabalhava entra ja no passo seguinte
+                    val extra = takeQueued()
+                    if (extra.isNotBlank()) {
+                        AppLog.i("mensagem entregue a meio, depois da volta $round")
+                        addToRequest(payload, extra)
+                        noTools = false; lastCalls = ""; sameCalls = 0
+                    }
                     if (noTools || round >= MAX_TOOL_ROUNDS) payload.put(JSONObject().put("role", "user").put("content", "Já não podes usar mais ferramentas nesta resposta. Responde em texto: o que fizeste, o resultado, e o que falta."))
-                    synchronized(text) { if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n") }
+                    synchronized(text) {
+                        if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n")
+                        if (extra.isNotBlank()) text.append(quoteMine(extra))
+                    }
+                    if (extra.isNotBlank()) updateAssistant(assistant.id) { it.copy(content = text.toString()) }
                 }
             } catch (e: CancellationException) {
                 stopped = true   // parado pelo utilizador
@@ -2329,6 +2444,8 @@ class ChatViewModel(private val app: Application) {
                     pushRemote(_ui.value.current?.takeIf { it.id == done.id } ?: done)
                     postProcess(done.id, model)
                 }
+                writing = false
+                flushQueued(conv.id, !stopped && !failed)
             }
         }
     }
