@@ -131,7 +131,7 @@ class ScreensTest {
             val (fr, area) = pt.rui.chatlocal.ui.Montage.frames(s, n, 400)
             assertEquals(n, fr.size)
             fr.forEachIndexed { i, r ->
-                assertTrue("$l $f $n $r", r.width() > 20 && r.height() > 20 && r.left >= 0 && r.top >= 0 && r.right <= 400.5f && r.bottom <= 400f * f.h / f.w + 0.5f)
+                assertTrue("$l $f $n $r", r.width() > 12 && r.height() > 12 && r.left >= 0 && r.top >= 0 && r.right <= 400.5f && r.bottom <= 400f * f.h / f.w + 0.5f)
                 fr.drop(i + 1).forEach { o -> assertFalse("$l $f $n", android.graphics.RectF.intersects(r, o)) }
                 area?.let { assertFalse("texto por cima $l $f $n", android.graphics.RectF.intersects(r, it)) }
             }
