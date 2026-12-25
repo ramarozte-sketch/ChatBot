@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 8.0
+version: 8.1
 """
 import asyncio
 import difflib
@@ -118,6 +118,27 @@ def _e_repo(texto: str, anteriores: list, tem_ficheiro: bool) -> bool:
     if tem_ficheiro or not any(REPO.search(t) for t in anteriores[-6:]) or CRIAR.search(texto):
         return False
     return bool(ALTERA.search(texto) or CORRIGE.search(texto))
+
+
+# Na pasta da conversa ha tambem o que as ferramentas la poem (imagens dos testes, APK): isso nunca e o ficheiro a alterar
+NAO_E_TEXTO = (".anterior", ".apk", ".zip", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm", ".mov")
+USOU_GITHUB = re.compile(r"Conectores usados nesta resposta:[^\]]*GitHub: (alterar|escrever|compilar|rever|experimentar|criar|apagar|ler|ver|listar)", re.IGNORECASE)
+DO_PROJETO = re.compile(r"\b(jogo|app|apk|projeto|c[oó]digo|ecr[aã]|menu|bot[aãoõ]\w*|reposit[oó]rio|github|(re)?compil\w+|fun[cç][aã]o|vers[aã]o)\b", re.IGNORECASE)
+NOUTRO_LADO = re.compile(r"\b(e-?mail|carta|postal|cartaz|poema|receita|curr[ií]culo|or[cç]amento|resumo|tradu\w+)\b", re.IGNORECASE)
+
+
+def _segue_no_repo(texto: str, msgs: list, repo: str, tem_ficheiro: bool) -> bool:
+    """A conversa ja trabalha num projeto do GitHub e o pedido e mais trabalho nele ("Faz isto no jogo: 1) ... 2) ..."), mesmo sem dizer GitHub."""
+    if not repo or PERGUNTA.search(texto) or texto.rstrip().endswith("?") or PEDE_FMT.search(_sem_caminhos(texto)) or NOUTRO_LADO.search(texto) \
+            or re.search(r"\b(nov[oa]|outr[oa])\s+(jogo|app|projeto|site)\b|\b(jogo|app|projeto|site)\s+(nov[oa]|diferente)\b", texto, re.IGNORECASE):
+        return False
+    vem = any(USOU_GITHUB.search(_texto(m)) or any("github_" in str((t.get("function") or {}).get("name")) for t in m.get("tool_calls") or [])
+              for m in [m for m in msgs if m.get("role") == "assistant"][-4:])
+    if tem_ficheiro and not vem:
+        return False      # a conversa tem um ficheiro feito aqui e ha muito que nao se fala do repositorio
+    pontos = len(re.findall(r"(?:^|\s)\(?\d{1,2}[).]\s", texto)) >= 2
+    return bool(DO_PROJETO.search(texto) and (pontos or CRIAR.search(texto) or ALTERA.search(texto) or CORRIGE.search(texto) or len(texto) > 25) or
+                vem and (pontos or ALTERA.search(texto) or CORRIGE.search(texto)))
 
 
 PERGUNTA = re.compile(r"^\s*(como|o que|porque|porqu[eê]|qual|quais|quando|onde|quem|explica|diz-?me|o que [eé]|podes explicar)\b", re.IGNORECASE)
@@ -1824,7 +1845,7 @@ class Filter:
         """Versao atual do ficheiro desta conversa (do disco ou do ultimo bloco de codigo, mesmo cortado): (nome, texto)."""
         try:
             d = Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat)
-            fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".apk", ".zip"))] if d.is_dir() else []
+            fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.lower().endswith(NAO_E_TEXTO)] if d.is_dir() else []
             if fs:
                 f = max(fs, key=lambda x: x.stat().st_mtime)
                 if f.suffix.lower() in (".xlsx", ".docx", ".pptx", ".pdf"):
@@ -2517,7 +2538,7 @@ class Filter:
                 self._responder_so(body, f"Nao encontrei {alvo['falta']} neste portatil." + (f" Em {pai} ha nomes parecidos: {', '.join(perto)}." if perto else "")
                                    + " Confirma o caminho (no Explorador: botao direito na pasta > Copiar como caminho) e cola-o aqui.")
                 return body
-            tem_meu = bool(chat0 and [1 for f in (Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat0)).glob("*") if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".apk"))])
+            tem_meu = bool(chat0 and [1 for f in (Path.home() / "IA-Local-ficheiros" / _pasta_chat(chat0)).glob("*") if f.is_file() and not f.name.startswith("_") and not f.name.lower().endswith(NAO_E_TEXTO)])
             ja_tem = bool(p_alvo and tem_meu and not (alvo["agora"] and (analisa or not muda)))   # a conversa ja tem o ficheiro: trabalha-se nele
             base_disco = ("", "")
             if u0 and p_alvo and muda and not acao_disco and not tem_meu:
@@ -2528,6 +2549,7 @@ class Filter:
                     if len(antes) > 80:
                         txt0 += "\n\n[A tua resposta anterior, a que o pedido se pode referir:]\n" + antes[:4000]
             if u0 and not tem_anexos and not alvo.get("agora") and (_e_repo(txt0, [_pedido_limpo(_texto(m)) for m in msgs0 if m.get("role") == "user" and m is not u0], tem_meu)
+                                                                               or _segue_no_repo(txt0, msgs0, _repo_da_conversa(_chat_id(body)), tem_meu)
                                                                                or REVER.search(txt0) and not PERGUNTA.search(txt0) and _repo_da_conversa(_chat_id(body))
                                                                                or REVER_TUDO.search(txt0) and len(txt0) < 400 and "```" not in txt0 and not PERGUNTA.search(txt0)):
                 if not body.get("tools"):   # a app do telemovel ja manda as suas ferramentas

@@ -73,7 +73,7 @@ class SyncTest {
                     p.startsWith("/mcp") -> {
                         val q = JSONObject(request.body.readUtf8())
                         val res = when (q.optString("method")) {
-                            "tools/list" -> JSONObject("""{"tools":[{"name":"lembrete_listar_pc","title":"PC","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"github_rever","title":"GitHub: rever","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"github_editar","title":"GitHub: alterar código","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}}]}""")
+                            "tools/list" -> JSONObject("""{"tools":[{"name":"lembrete_listar_pc","title":"PC","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"github_rever","title":"GitHub: rever","description":"x","inputSchema":{"type":"object","properties":{}},"annotations":{"readOnlyHint":true}},{"name":"github_editar","title":"GitHub: alterar código","description":"x","inputSchema":{"type":"object","properties":{"alteracoes":{"type":"array","items":{"type":"object","required":["procurar"],"properties":{"procurar":{"type":"string"}}}}}},"annotations":{"readOnlyHint":true}}]}""")
                             "tools/call" -> null
                             else -> JSONObject()
                         }
@@ -547,6 +547,8 @@ class SyncTest {
         assertTrue(m.content, !m.content.contains("Mudei a cor."))
         assertTrue(msgs(asked[1]).last().getString("content").startsWith("O pedido está claro"))
         assertTrue(msgs(asked[3]).last().getString("content").contains("2. muda o som"))
+        val sent = asked[0].getJSONArray("tools").let { l -> (0 until l.length()).map { l.getJSONObject(it).getJSONObject("function") } }.first { it.getString("name") == "github_editar" }
+        assertTrue(sent.toString(), sent.getJSONObject("parameters").getJSONObject("properties").getJSONObject("alteracoes").getJSONObject("items").getJSONObject("properties").has("procurar"))
         assertNull(PendingJob.load(app))
     }
 

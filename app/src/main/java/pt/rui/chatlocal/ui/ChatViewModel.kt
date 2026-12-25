@@ -730,6 +730,9 @@ class ChatViewModel(private val app: Application) {
             val desc = p.optString("description").ifBlank { p.optString("title") }
             if (desc.isNotBlank()) np.put("description", desc)
             p.optJSONArray("enum")?.let { np.put("enum", it) }
+            // Uma lista sem dizer o que leva dentro deixava o modelo a adivinhar os campos (as alteracoes do github_editar)
+            if (type == "array") (p.optJSONObject("items") ?: p.optJSONArray("anyOf")?.let { a -> (0 until a.length()).firstNotNullOfOrNull { i -> a.optJSONObject(i)?.optJSONObject("items") } })
+                ?.let { items -> np.put("items", if (items.has("properties")) simplifySchema(items) else JSONObject().put("type", items.optString("type").ifBlank { "string" })) }
             newProps.put(k, np)
         }
         out.put("properties", newProps)

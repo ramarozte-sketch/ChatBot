@@ -127,5 +127,5 @@ ok("dentro de um zip, os dois ficam", z.read("p/a.txt") == b"UM\ndois\n" and z.r
 e = S.mcp._tool_manager._tools["github_editar"].parameters
 ok("o modelo so ve a lista", "procurar" not in e["properties"] and e["properties"]["alteracoes"]["type"] == "array" and e["required"] == ["repositorio", "alteracoes"], e)
 ok("sem nada para mudar explica", "vazio" in ed() or "faltou" in ed(), ed())
-print("\nTUDO CERTO" if not maus else f"\n{maus} FALHAS")
+print("\nTUDO CERTO" if not maus else f"\n{maus} FALHAS", flush=True)
 os._exit(1 if maus else 0)
