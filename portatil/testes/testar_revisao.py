@@ -216,6 +216,18 @@ ok("yml da revisao no projeto", FI.get(".github/workflows/revisao-ia.yml") == R.
 d = len(est["disp"])
 rever(6)
 ok("mesma compilacao nao repete o telemovel", len(est["disp"]) == d)
+V3 = "OK ao abrir\nVAZIO 1-abrir\n"
+ok("demorou a aparecer nao e avaria", not R.resultado_uso(V3 + "FIM")[0] and "demorou" in " ".join(R.resultado_uso(V3)[1]))
+VZ = V3 + "VAZIO 2-usar\nVAZIO 3-voltar\nCONSOLA Uncaught TypeError: THREE is not defined\nFIM\n"
+ok("sempre vazio diz a causa", "THREE is not defined" in R.resultado_uso(VZ)[0][0]["texto"])
+est["uso"] = VZ
+vz = []
+for k in range(3):
+    mudar(FI[MAIN].decode() + f"// tentativa {k}\n")
+    vz.append(rever(6))
+ok("1.a vez: resolve", "PAROU NA ETAPA 4" in vz[0] and "MESMO" not in vz[0], vz[0])
+ok("2.a vez: avisa que nao resolveu", "MESMO problema da vez anterior" in vz[1], vz[1])
+ok("3.a vez: para e pergunta", "Para aqui" in vz[2] and "3.a vez" in vz[2], vz[2])
 est["uso"] = "OK ao abrir\nOK a carregar em todo o lado\nFIM\n"
 est["lento"] = True
 mudar(FI[MAIN].decode() + "// certo\n")

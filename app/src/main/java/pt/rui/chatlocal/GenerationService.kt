@@ -17,6 +17,7 @@ import androidx.core.content.ContextCompat
  */
 class GenerationService : Service() {
     private var wake: PowerManager.WakeLock? = null
+    private var wifi: android.net.wifi.WifiManager.WifiLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -41,7 +42,16 @@ class GenerationService : Service() {
             val pm = getSystemService(PowerManager::class.java)
             wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ChatLocal:resposta").apply {
                 setReferenceCounted(false)
-                acquire(30 * 60 * 1000L)
+                acquire(3 * 60 * 60 * 1000L)   // um projeto grande passa facilmente de meia hora
+            }
+            // Com o ecra apagado o Android poe o Wi-Fi a dormir, e a ligacao ao portatil caia a meio
+            runCatching {
+                @Suppress("DEPRECATION")
+                wifi = (applicationContext.getSystemService(Context.WIFI_SERVICE) as android.net.wifi.WifiManager)
+                    .createWifiLock(android.net.wifi.WifiManager.WIFI_MODE_FULL_HIGH_PERF, "ChatLocal:resposta").apply {
+                        setReferenceCounted(false)
+                        acquire()
+                    }
             }
         }
         return START_NOT_STICKY
@@ -56,6 +66,8 @@ class GenerationService : Service() {
     override fun onDestroy() {
         runCatching { wake?.release() }
         wake = null
+        runCatching { wifi?.release() }
+        wifi = null
         super.onDestroy()
     }
 

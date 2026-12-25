@@ -481,12 +481,25 @@ jobs:
           adb shell settings put global hide_error_dialogs 1; adb shell settings put secure immersive_mode_confirmations confirmed
           adb install -r -g app.apk > i.txt 2>&1 || { diz "NAOINSTALA $(tail -1 i.txt)"; exit 0; }
           sleep 25; adb logcat -b all -c; abrir; sleep 9; foto 1-abrir; viva "ao abrir" sim
+          # Um jogo pesado demora a desenhar neste telemovel sem placa grafica: espera ate 45 segundos antes de dizer que o ecra esta vazio
+          for i in 1 2 3; do python3 cor.py r/1-abrir.png && break; sleep 12; foto 1-abrir; done
+          viva "a carregar o primeiro ecra" sim
           [ -n "$FALHAR" ] && { adb shell am crash $P; sleep 3; }
           adb shell monkey -p $P --throttle 150 -s 7 --pct-touch 70 --pct-motion 25 --pct-syskeys 0 --pct-majornav 0 --pct-nav 0 --pct-trackball 0 --pct-appswitch 5 --pct-anyevent 0 --ignore-security-exceptions 350 > m.txt 2>&1
           sleep 2; foto 2-usar; viva "a carregar em todo o lado"
           adb shell input keyevent HOME; sleep 3; abrir; sleep 5; foto 3-voltar; viva "ao sair e voltar a entrar" sim
           adb shell settings put system font_scale 1.3; sleep 6; foto 4-letra; viva "ao aumentar a letra do telemovel"
+          adb logcat -d | grep -iE 'chromium.*(CONSOLE|ERROR)|GLSurfaceView|libEGL|OpenGLRenderer|System.err|SceneView|filament|Unity|godot' | grep -iE 'error|exception|fail|uncaught|undefined|not found|denied|CONSOLE' | sed 's/^.\{31\}//' | cut -c1-260 | awk '!v[$0]++' | head -12 | sed 's/^/CONSOLA /' >> r/resultado.txt
           diz "FIM"
+          FIM
+          cat > cor.py <<'FIM'
+          import sys
+          from PIL import Image, ImageStat
+          try:
+              i = Image.open(sys.argv[1]).convert('RGB')
+              sys.exit(1 if max(ImageStat.Stat(i.crop((0, i.height // 12, i.width, i.height * 11 // 12))).stddev) < 2 else 0)
+          except OSError:
+              sys.exit(1)
           FIM
       - uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -526,6 +539,8 @@ def resultado_uso(txt: str) -> tuple:
     """(achados, o que correu bem) a partir do resultado.txt do telemovel virtual."""
     ls = [l.strip() for l in txt.splitlines() if l.strip()]
     ach, bem = [], [l[3:] for l in ls if l.startswith("OK ")]
+    vazios = {l[6:].strip() for l in ls if l.startswith("VAZIO ")}
+    consola = " | ".join(dict.fromkeys(l[8:].strip() for l in ls if l.startswith("CONSOLA ")))[:900]
     pilha = " | ".join(l[6:].strip() for l in ls if l.startswith("PILHA "))[:900]
     for l in ls:
         t, _, r = l.partition(" ")
@@ -538,7 +553,12 @@ def resultado_uso(txt: str) -> tuple:
         elif t == "NAOINSTALA":
             ach.append(_achado("app", 0, f"o APK nao se instala: {r}", "instala", True))
         elif t == "VAZIO" and r == "1-abrir":
-            ach.append(_achado("app", 0, "ao abrir, o ecra fica todo de uma cor (nada aparece)", "vazio"))
+            # So e avaria se continuar vazio depois de usar a app; se apareceu mais tarde, estava a carregar
+            if {"2-usar", "3-voltar"} <= vazios:
+                ach.append(_achado("app", 0, "o ecra fica sempre todo de uma cor: ao abrir, depois de carregar e ao voltar a entrar (nada aparece). " +
+                                   (f"O que a app escreveu: {consola}" if consola else "A app nao escreveu nenhum erro: ve se o ecra ou a cena chega a ser posta no Activity, se tem tamanho, luz e camara, e se os ficheiros que carrega existem no projeto"), "vazio"))
+            else:
+                bem.append("o primeiro ecra demorou a aparecer, mas apareceu")
     return ach, bem
 
 

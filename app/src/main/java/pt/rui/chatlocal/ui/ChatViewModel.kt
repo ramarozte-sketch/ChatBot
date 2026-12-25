@@ -176,6 +176,12 @@ data class UiState(
     val streamingElsewhere: Boolean get() = streaming && !streamingHere
 }
 
+/** Quanto se espera pelo portatil quando a ligacao cai a meio de um trabalho. */
+internal const val LAPTOP_WAIT_MS = 6 * 60_000L
+
+/** Repeti-las nao estraga nada: se ja tinham sido feitas, dizem-no ou continuam de onde iam. */
+internal val SAFE_TO_REPEAT = setOf("github_rever", "github_compilar", "github_editar", "github_escrever", "github_apagar")
+internal const val LOST_MSG = "o portátil deixou de responder e não voltou em 6 minutos. O que já foi feito está guardado: quando ele estiver ligado, escreve «continua»."
 internal const val RAM_MSG = "o portátil está com pouca memória livre. Fecha programas pesados nele (jogos, browser com muitos separadores) e toca em ↻."
 internal const val GPU_MSG = "a placa gráfica do portátil está cheia com outro trabalho. Espera um minuto e toca em ↻ para tentar outra vez."
 
@@ -534,6 +540,42 @@ class ChatViewModel(private val app: Application) {
     }
 
     private suspend fun callConnectorTool(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
+        val laptop = _ui.value.connectors.firstOrNull { it.id == tool.connectorId }?.builtIn == true
+        var drops = 0
+        while (true) {
+            try {
+                return callConnectorOnce(tool, args)
+            } catch (e: IOException) {
+                // O Wi-Fi ou o portatil falhou a meio: espera que volte e retoma, em vez de deitar fora o trabalho todo
+                if (!laptop || !isDropped(e) || ++drops > 3) throw e
+                AppLog.i("ferramenta ${tool.callName}: ligação perdida (${e.message}), à espera do portátil")
+                if (waitForLaptop() == null) throw IOException(LOST_MSG)
+                if (!tool.readOnly && tool.callName !in SAFE_TO_REPEAT) {
+                    return "A ligação ao portátil caiu a meio desta ação e já voltou. Não sei se chegou a ser feita: confirma primeiro o estado e só a repitas se não foi." to false
+                }
+                setStatus("A usar: ${tool.title}…")
+            }
+        }
+    }
+
+    /** Espera ate 6 minutos que o portatil volte a responder (em casa ou fora). */
+    private suspend fun waitForLaptop(): Endpoint? {
+        val until = android.os.SystemClock.elapsedRealtime() + LAPTOP_WAIT_MS
+        while (true) {
+            setStatus("Perdi a ligação ao portátil. À espera que volte para continuar…")
+            activeBase = ""
+            val ep = resolveLocal()?.first
+            if (ep != null) {
+                AppLog.i("ligação ao portátil recuperada")
+                setStatus(null)
+                return ep
+            }
+            if (android.os.SystemClock.elapsedRealtime() > until) { setStatus(null); return null }
+            delay(8000)
+        }
+    }
+
+    private suspend fun callConnectorOnce(tool: McpTool, args: JSONObject): Pair<String, Boolean> {
         if (tool.connectorId == PhoneTools.ID) return PhoneTools.call(app, tool.callName, args)
         val c = _ui.value.connectors.firstOrNull { it.id == tool.connectorId } ?: return "Conector removido" to false
         var url = connectorUrl(c) ?: return "Sem endereço para ${c.name}" to false
@@ -2040,6 +2082,12 @@ class ChatViewModel(private val app: Application) {
         JSONArray(laptop.call(base, key, "fila")).length() > 0
     }.getOrDefault(true)
 
+    /** A ligacao caiu (nao e o servidor a responder com um erro, nem uma ferramenta que demorou de mais). */
+    private fun isDropped(e: Throwable): Boolean =
+        e is java.net.SocketException || e is UnknownHostException || e is java.io.EOFException ||
+            (e is SocketTimeoutException && e.message.orEmpty().contains("connect")) ||
+            e.message.orEmpty().contains("unexpected end of stream") || (e.cause?.let { isDropped(it) } ?: false)
+
     private fun isConnectionError(e: Throwable): Boolean =
         e is ConnectException || e is SocketTimeoutException || e is UnknownHostException || e is NoRouteToHostException ||
             (e.cause?.let { isConnectionError(it) } ?: false)
@@ -2190,6 +2238,7 @@ class ChatViewModel(private val app: Application) {
                 var modelRetry = false
                 var gpuTry = 0
                 var ramTry = false
+                var linkDrops = 0
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
                     val roundText = StringBuilder()
@@ -2302,6 +2351,15 @@ class ChatViewModel(private val app: Application) {
                                 realModel = alt
                                 continue
                             }
+                        }
+                        // A meio de um trabalho com ferramentas: espera pelo portatil e repete so esta volta
+                        if (!isCloud && round > 0 && linkDrops < 4 && !c.isCanceled() && isDropped(e)) {
+                            linkDrops++
+                            AppLog.i("volta ${round + 1}: ligação perdida (${e.message}), à espera do portátil")
+                            ep = waitForLaptop() ?: throw IOException(LOST_MSG)
+                            synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                            updateAssistant(assistant.id) { it.copy(content = text.toString()) }
+                            continue
                         }
                         // Mudou de rede (casa <-> fora)? Tenta o outro endereco uma vez.
                         val retry = !isCloud && attempt == 0 && firstAt == 0L && !c.isCanceled() && isConnectionError(e)

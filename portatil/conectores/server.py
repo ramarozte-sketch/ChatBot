@@ -1913,8 +1913,21 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
         estado, ach, txt = _usar_pagina(repo, sha, fs)
     if estado == "espera":
         return f"AINDA A REVER {repo}: etapa 4, a app esta a ser usada num telemovel virtual (costuma levar 4 a 8 minutos). Chama ja {outra} para continuar a espera; nao digas que esta pronto."
-    if est.abertos(ach):
-        return parou(4, "uso real", ach, (txt + "\n") if txt else "")
+    if ab := est.abertos(ach):
+        # O mesmo problema em compilacoes diferentes: as alteracoes feitas nao o resolveram, e repetir custa 10 minutos de cada vez
+        ids, p4 = sorted(a["id"] for a in ab), est.d.get("parou4") or {}
+        feitas4 = [x for x in (p4.get("em") or []) if x != compilacao] + [compilacao] if p4.get("ids") == ids else [compilacao]
+        est.d["parou4"] = {"ids": ids, "em": feitas4}
+        est.gravar()
+        aviso4 = ""
+        if len(feitas4) >= 3:
+            return (f"REVISAO DE {repo}: PAROU NA ETAPA 4 DE 5, uso real, pela {len(feitas4)}.a vez com o MESMO problema:\n{revisao.lista(ab)}\n{txt}\n"
+                    "As ultimas alteracoes nao o resolveram. Para aqui: nao mudes mais nada nem chames github_rever outra vez nesta resposta. Diz ao Rui o que o teste mostrou, o que ja tentaste e a causa mais provavel, "
+                    "e pede-lhe que abra o APK e diga o que ve no telemovel dele antes de continuares.")
+        if len(feitas4) == 2:
+            aviso4 = "E o MESMO problema da vez anterior: a alteracao que fizeste nao o resolveu. Nao tentes outra igual: le o codigo que corre ao abrir a app, do principio ao fim, e so muda quando souberes a causa.\n"
+        return parou(4, "uso real", ach, (txt + "\n" if txt else "") + aviso4)
+    est.d.pop("parou4", None)
     feitas.append("4. Uso real: " + txt.lstrip(". ") + "." if estado == "feito" else "4. Uso real: NAO FEITO: " + txt + ".")
 
     # 5. Entrega
@@ -1945,11 +1958,13 @@ async def github_rever(projeto: str = "", passo: int = 0, aceitar: str = "") -> 
     origem, projeto = _contexto_conversa()[2], _da_conversa(projeto)
 
     def f() -> str:
-        if not _a_rever.acquire(timeout=5):
+        # Se a ligacao do telemovel caiu, a revisao anterior continua aqui: espera que acabe e segue do ponto onde ficou
+        t0, total = time.time(), 230 if origem == "web" else 700
+        if not _a_rever.acquire(timeout=total - 60):
             return "Ja ha uma revisao a decorrer. Espera um minuto e chama outra vez com o passo seguinte."
         _EM_REVISAO.set(True)
         try:
-            return _fim_passo("rever", _rever(projeto, passo, aceitar, 230 if origem == "web" else 700))
+            return _fim_passo("rever", _rever(projeto, passo, aceitar, max(60, total - (time.time() - t0))))
         finally:
             _a_rever.release()
     return await asyncio.to_thread(f)
