@@ -33,7 +33,7 @@ jobs:
             if grep -q "Process: $P" c.txt; then diz "FECHOU $1"; grep -A14 "Process: $P" c.txt | sed 's/^.*AndroidRuntime: //' | head -16 | sed 's/^/PILHA /' | tee -a r/resultado.txt; exit 0; fi
             if [ -s a.txt ]; then diz "BLOQUEOU $1"; exit 0; fi
             if [ "$2" = sim ] && ! adb shell pidof $P >/dev/null; then
-              M=$(adb shell dumpsys activity exit-info $P | tr -d '\r' | grep -m1 'reason=' | sed 's/^ *//' | cut -c1-200)
+              M=$(adb shell dumpsys activity exit-info $P | tr -d '\r' | grep -m1 "process=$P reason=" | sed 's/^ *//' | cut -c1-200)
               # Fechada pelo proprio Android (memoria, atualizacao do WebView...): nao e culpa da app, abre-se outra vez
               if [ "${V:-0}" -lt 2 ] && echo "$M" | grep -qE 'reason=(3|10|12|13|14|15|16) '; then V=$((${V:-0}+1)); echo "NOTA o Android fechou-a: $M" | tee -a r/resultado.txt; abrir; sleep 12; viva "$1" sim; return; fi
               diz "SAIU $1"; echo "PILHA motivo dado pelo Android: $M" | tee -a r/resultado.txt; exit 0; fi
