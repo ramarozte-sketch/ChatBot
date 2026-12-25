@@ -1,0 +1,2 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="pt.teste.vazio"><uses-sdk android:minSdkVersion="26" android:targetSdkVersion="33"/>
+<application android:label="Vazio" android:debuggable="true" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"><activity android:name=".M" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter></activity></application></manifest>

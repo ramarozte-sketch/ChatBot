@@ -1,20 +1,21 @@
 name: Revisao IA
 # Posto pela IA local: instala o APK ja compilado num telemovel virtual, usa-o e ve se se fecha. So corre quando a revisao o pede.
 on: { push: { branches: [teste-revisao] } }
-run-name: Revisao teste
+run-name: Revisao vazio
 permissions: { contents: read, actions: read }
 jobs:
   usar:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:
-      - name: Ir buscar o APK
-        env: { GH_TOKEN: "${{ github.token }}", R: "${{ github.repository }}", C: "51771865274" }
+      - uses: actions/checkout@v4
+      - name: APK vazio
         run: |
-          mkdir -p d r; gh run download "$C" -R "$R" -D d || true
-          A=$(find d -name '*.apk' | grep -iE 'universal|x86_64' | head -1); A=${A:-$(find d -name '*.apk' | grep -i debug | head -1)}; A=${A:-$(find d -name '*.apk' | head -1)}
-          if [ -z "$A" ]; then gh release download -R "$R" -p '*.apk' -D d; A=$(find d -name '*.apk' | head -1); fi
-          cp "$A" app.apk; ls -l app.apk
+          B=$(ls -d $ANDROID_HOME/build-tools/*/ | sort -V | tail -1); A=$(ls $ANDROID_HOME/platforms/android-3*/android.jar | sort -V | head -1); mkdir -p r o
+          javac --release 11 -cp $A -d o mini/src/M.java; $B/d8 --lib $A --output . $(find o -name '*.class')
+          $B/aapt package -f -M mini/AndroidManifest.xml -A mini/assets -I $A -F u.apk; $B/aapt add u.apk classes.dex
+          $B/zipalign 4 u.apk z.apk; keytool -genkeypair -keystore k.jks -storepass android -keypass android -alias a -keyalg RSA -validity 99 -dname CN=t
+          $B/apksigner sign --ks k.jks --ks-pass pass:android --out app.apk z.apk
       - name: Preparar
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -45,7 +46,9 @@ jobs:
           sleep 2; foto 2-usar; viva "a carregar em todo o lado"
           adb shell input keyevent HOME; sleep 3; abrir; sleep 5; foto 3-voltar; viva "ao sair e voltar a entrar" sim
           adb shell settings put system font_scale 1.3; sleep 6; foto 4-letra; viva "ao aumentar a letra do telemovel"
-          adb logcat -d | grep -iE 'chromium.*(CONSOLE|ERROR)|GLSurfaceView|libEGL|OpenGLRenderer|System.err|SceneView|filament|Unity|godot' | grep -iE 'error|exception|fail|uncaught|undefined|not found|denied|CONSOLE' | sed 's/^.\{31\}//' | cut -c1-260 | awk '!v[$0]++' | head -12 | sed 's/^/CONSOLA /' >> r/resultado.txt
+          # So o que a propria app escreveu (o Android enche o registo de erros que nao sao dela)
+          Q=$(adb shell pidof $P | tr -d '\r' | awk '{print $1}')
+          [ -n "$Q" ] && adb logcat -d --pid=$Q | grep -iE 'CONSOLE|error|exception|fail|uncaught|not found|denied' | grep -vE '101010-2|EGL_SUCCESS|GraphicsEnvironment|ashmem|userfaultfd|hiddenapi|variations_seed|cr_' | sed 's/^.\{31\}//' | cut -c1-260 | awk '!v[$0]++' | head -12 | sed 's/^/CONSOLA /' >> r/resultado.txt
           diz "FIM"
           FIM
           cat > cor.py <<'FIM'
