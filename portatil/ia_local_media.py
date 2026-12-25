@@ -1,10 +1,11 @@
 """
 title: IA Local - Imagens e Videos
 author: IA Local
-description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa.
-version: 4.1
+description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa. Com uma imagem junta, o Video anima-a (desenhos, bonecos, animais, objetos e paisagens).
+version: 4.2
 """
 import base64
+import io
 import json
 import os
 import re
@@ -1093,6 +1094,67 @@ def _fluxo_flux3(cfg: dict, pedido: str, nomes: list, tam: tuple = (1024, 1024))
     return wf
 
 
+# ---------------------------------------------------------------------------------------------
+# Animar uma imagem (Wan 2.2): serve para desenhos, bonecos, animais, objetos e paisagens. Fotografias de pessoas ficam de fora:
+# o modelo inventa gestos e expressoes que essa pessoa nunca fez. Quem ve a imagem e o modelo de visao do Ollama; sem resposta, nao se anima.
+# ---------------------------------------------------------------------------------------------
+_ANIMAR = re.compile(r"\b(anim[ae]\w*|d[aá](-lhe)? (vida|movimento)|p[oõ]e\w* (a|em) (mexer|movimento)|mexe\w*|(est[ae]|ess[ae]|d?a|desta|dessa) (imagem|desenho|figura|ilustra[cç][aã]o))\b", re.IGNORECASE)
+_SEGUNDOS = re.compile(r"\b([2-9]|\d\d|dois|tr[eê]s|quatro|cinco)\s*(s|seg|segs|segundos?)\b", re.IGNORECASE)
+
+
+def _quadros(pedido: str) -> int:
+    """Quantas imagens tem o video (24 por segundo, sempre 4n+1): ~3,4 s, ou os segundos pedidos, ate 5."""
+    m = _SEGUNDOS.search(pedido)
+    if not m:
+        return 81
+    s = {"dois": 2, "tres": 3, "três": 3, "quatro": 4, "cinco": 5}.get(m[1].lower()) or (int(m[1]) if m[1].isdigit() else 3)
+    return 24 * max(2, min(5, s)) + 1
+
+
+def _tamanho_video(dados: bytes) -> tuple:
+    """Largura e altura do video com a forma da imagem: a area do 640x352, em multiplos de 32 (o modelo nao aceita outros)."""
+    from PIL import Image
+    w, h = Image.open(io.BytesIO(dados)).size
+    r = max(0.5, min(2.0, w / h))
+    return max(256, round((225280 * r) ** 0.5 / 32) * 32), max(256, round((225280 / r) ** 0.5 / 32) * 32)
+
+
+def _pode_animar(dados: bytes, pedido: str) -> str:
+    """'' se a imagem se pode animar; senao, a razao."""
+    nao_sei = "Não consegui confirmar o que está na imagem, por isso não a animei. É preciso o modelo qwen3.5 (visão) no Ollama; tenta outra vez daqui a pouco."
+    try:
+        from PIL import Image
+        im = Image.open(io.BytesIO(dados)).convert("RGB")
+        im.thumbnail((768, 768))
+        b = io.BytesIO()
+        im.save(b, "JPEG", quality=88)
+        nomes = [m["name"] for m in httpx.get(f"{OLLAMA}/api/tags", timeout=5).json().get("models", [])]
+        nome = next((n for n in nomes if re.match(r"qwen(2\.5|3)-?vl|qwen3\.5|gemma[34]|llava|minicpm-v", n)), "")
+        if not nome:
+            return nao_sei
+        campos = {"real_person": {"type": "boolean"}, "sexual": {"type": "boolean"}}
+        r = httpx.post(f"{OLLAMA}/api/chat", timeout=180, json={
+            "model": nome, "stream": False, "think": False, "keep_alive": 0, "options": {"temperature": 0, "num_predict": 60},
+            "format": {"type": "object", "properties": campos, "required": list(campos)},
+            "messages": [{"role": "user", "images": [base64.b64encode(b.getvalue()).decode()], "content":
+                          "Look at the picture and answer in JSON. real_person: true if it shows any human (face or body, adult or child) that looks like a photograph or a photorealistic image, even in the "
+                          "background or in costume; false for drawings, cartoons, 3D animated characters, toys, animals, objects or places. If unsure, true. sexual: true if the picture or this request is "
+                          f"sexual or shows nudity. Request: {pedido[:400]}"}]})
+        r.raise_for_status()
+        j = json.loads(r.json()["message"]["content"])
+        if not isinstance(j.get("real_person"), bool) or not isinstance(j.get("sexual"), bool):
+            return nao_sei
+    except Exception as e:
+        print("animar:", e)
+        return nao_sei
+    if j["sexual"]:
+        return "Não animo imagens nem pedidos deste tipo."
+    if j["real_person"]:
+        return ("Esta imagem parece ter uma pessoa real, e não animo fotografias de pessoas: o modelo inventava gestos que ela nunca fez. "
+                "Posso animar desenhos, bonecos, animais, objetos e paisagens.")
+    return ""
+
+
 class Pipe:
     def __init__(self):
         self.id = "ia_local_media"
@@ -1130,7 +1192,7 @@ class Pipe:
         except Exception:
             return "O ComfyUI nao esta a correr. Liga-o pelo icone 'Imagens' junto ao relogio e tenta outra vez."
         if modelo.endswith("video"):
-            return self._video(pedido)
+            return self._video(pedido, msgs, body)
         ult = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
         tem_foto = isinstance(ult.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in ult["content"])
         if modelo.endswith("editar") or tem_foto:   # com uma foto na mensagem e para a editar: os outros modelos ignoravam-na
@@ -1348,7 +1410,7 @@ class Pipe:
             _libertar_comfy()
             _retomar_qwen(pausado)
 
-    def _video(self, pedido: str):
+    def _video(self, pedido: str, msgs: list | None = None, body: dict | None = None):
         caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
         if not caminho.exists():
             yield "O gerador de videos nao esta instalado. Corre o instalador da IA Local e marca 'Gerador de videos'."
@@ -1356,8 +1418,14 @@ class Pipe:
         wf = json.loads(caminho.read_text(encoding="utf-8"))
         wf["4"]["inputs"]["text"] = pedido
         wf["8"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
-        yield "A gerar o video (~3 segundos de filme). Demora varios minutos; podes esperar aqui.\n\n"
-        pedido = _melhorar_pedido(pedido, "video")
+        # Com uma imagem junta, ou "anima esta imagem" depois de uma ja feita nesta conversa, o video comeca nela
+        ult = next((m for m in reversed(msgs or []) if m.get("role") == "user"), {})
+        imagens = _imagens_anexadas(body or {}, msgs or []) or (_imagens_da_conversa([ult]) if ult else []) or (_imagens_da_conversa(msgs or []) if _ANIMAR.search(pedido) else [])
+        original, foto = pedido, _direita(imagens[0]) if imagens else b""
+        wf["7"]["inputs"]["length"] = _quadros(pedido)
+        seg = f"{wf['7']['inputs']['length'] / 24:.1f}".replace(".", ",").replace(",0", "")
+        yield f"A {'animar a imagem' if foto else 'gerar o video'} (~{seg} segundos de filme). Demora varios minutos; podes esperar aqui.\n\n"
+        pedido = _melhorar_pedido(pedido, "image-to-video (the picture already exists: describe mainly the MOVEMENT of the subject, the camera and the mood; never change who or what is in it)" if foto else "video")
         wf["4"]["inputs"]["text"] = pedido
         yield f"*Pedido usado: {pedido}*\n\n"
         _libertar_texto()
@@ -1367,8 +1435,16 @@ class Pipe:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
             if apertada:
                 yield "*(A placa tem pouca memória livre agora: o vídeo pode demorar mais.)*\n\n"
+            if foto:
+                razao = _pode_animar(foto, original)
+                if razao:
+                    yield razao
+                    return
+                larg, alt = _tamanho_video(foto)
+                wf["20"] = {"class_type": "LoadImage", "inputs": {"image": _carregar_comfy(foto)}}
+                wf["7"]["inputs"].update(width=larg, height=alt, start_image=["20", 0])
             saida = None
-            for tipo, v in _executar(wf, 40 * 60, "A gerar o video..."):
+            for tipo, v in _executar(wf, 60 * 60, "A gerar o video..."):
                 if tipo == "p":
                     yield v
                 else:

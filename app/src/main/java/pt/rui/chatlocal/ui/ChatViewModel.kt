@@ -2229,8 +2229,12 @@ class ChatViewModel(private val app: Application) {
                 }
                 // Editar fotos: com uma foto anexada (ou a continuar a imagem anterior) o pedido vai para o editor do portatil,
                 // mesmo que o modelo escolhido seja o Flux, que so cria imagens novas e ignorava a foto
-                val aEditar = if (isCloud || resume != null) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
-                if (aEditar.isNotEmpty()) {
+                val aAnimar = if (isCloud || resume != null) null else withContext(Dispatchers.IO) { imagemAAnimar(history, realModel) }
+                val aEditar = if (aAnimar != null) listOf(aAnimar) else if (isCloud || resume != null) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
+                if (aAnimar != null) {
+                    realModel = VIDEO_MODEL
+                    updateAssistant(assistant.id) { it.copy(model = realModel) }
+                } else if (aEditar.isNotEmpty()) {
                     // O FLUX 3, se estiver instalado; o Qwen-Image-Edit quando e escolhido no seletor
                     if (realModel != EDIT_MODEL && FLUX3_MODEL in _ui.value.models) realModel = FLUX3_MODEL else realModel = EDIT_MODEL
                     updateAssistant(assistant.id) { it.copy(model = realModel) }
@@ -3200,6 +3204,15 @@ class ChatViewModel(private val app: Application) {
         return if (model == EDIT_MODEL || continua) listOfNotNull(ultimaImagem(history)) else emptyList()
     }
 
+    /** Imagem a por em movimento: a anexada ou, em "anima esta imagem", a ultima da conversa. null = nao e para animar. */
+    private fun imagemAAnimar(history: List<Message>, model: String): Attachment? {
+        if (VIDEO_MODEL !in _ui.value.models) return null
+        val user = history.lastOrNull { it.role == "user" } ?: return null
+        val foto = user.attachments.firstOrNull { it.isImage }
+        if (foto != null && user.content.isNotBlank() && (model == VIDEO_MODEL || WorkRules.animates(user.content))) return foto
+        return if (foto == null && WorkRules.animates(user.content)) ultimaImagem(history) else null
+    }
+
     /** A imagem mais recente da conversa, gerada ou anexada (os videos sao webp e ficam de fora). */
     private fun ultimaImagem(history: List<Message>): Attachment? {
         for (m in history.asReversed()) {
@@ -3256,7 +3269,7 @@ class ChatViewModel(private val app: Application) {
     /** Com a imagem pronta, tira as linhas de andamento ("A processar... 42s", instrucao em ingles, pausa do Qwen4). */
     private fun limparProgresso(t: String): String = t.lines().filterNot { l ->
         val x = l.trim()
-        !x.startsWith("![") && (x.startsWith("A editar ") || x.startsWith("A processar") || x.startsWith("A gerar ") || x.startsWith("A preparar ") || x.startsWith("A perceber ") ||
+        !x.startsWith("![") && (x.startsWith("A editar ") || x.startsWith("A processar") || x.startsWith("A gerar ") || x.startsWith("A animar ") || x.startsWith("A preparar ") || x.startsWith("A perceber ") ||
             x.startsWith("Sem imagem anexada") || x.startsWith("*Instrucao usada") || x.startsWith("*Desenho:") || x.startsWith("*Pedido usado") || x.startsWith("*(O Qwen4"))
     }.joinToString("\n").replace(Regex("\\n{3,}"), "\n\n").trim()
 

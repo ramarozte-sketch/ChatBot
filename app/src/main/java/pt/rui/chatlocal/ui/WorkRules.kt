@@ -68,6 +68,14 @@ internal object WorkRules {
     const val LAST_STEPS = "Estás no limite de passos desta resposta. Não comeces nada novo nem voltes a medir: compila já o código atual com github_compilar, corrige só o que impedir a compilação e responde com o resultado e o que ficou por fazer."
     const val AGAIN = "NÃO REPETI: já fizeste exatamente isto duas vezes e nada mudou desde então; o resultado está acima. Se há um erro, corrige-o já; se está bem, compila (se mudaste código) e responde. O que não conseguiste confirmar, diz que não testaste."
 
+    private val ANIMATE = Regex("\\b(anima(-[ao]s?|r|da)?|d[aá](-lhe)? (vida|movimento) (a|à|ao|a est[ae]|a ess[ae])|(faz|cria|gera)(-me)? (um )?v[ií]deo (com|a partir|d)\\s?\\w* ?(\\w+ )?(imagem|foto|desenho|fotografia|figura))\\b", RegexOption.IGNORE_CASE)
+
+    /** "Anima esta imagem", "faz um video com este desenho": um pedido curto sobre a imagem que ha, nao codigo com animacoes. */
+    fun animates(text: String): Boolean {
+        val t = text.trim()
+        return t.length in 4..600 && !t.endsWith("?") && !t.startsWith("/") && !PROJECT.containsMatchIn(t) && ANIMATE.containsMatchIn(t)
+    }
+
     /** Conta as leituras e medidas iguais desde a ultima alteracao, mesmo alternadas com outras. */
     class Repeats {
         private val seen = HashMap<String, Int>()

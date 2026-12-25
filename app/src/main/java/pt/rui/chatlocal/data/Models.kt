@@ -208,6 +208,7 @@ const val AUTO_MODEL = "✦ Automático"
 /** Editor de imagens do portátil (Qwen-Image-Edit), servido pelo Open WebUI. */
 const val EDIT_MODEL = "ia_local_media.editar"
 const val FLUX3_MODEL = "ia_local_media.flux3"
+const val VIDEO_MODEL = "ia_local_media.video"
 const val IMAGE_MODEL = "ia_local_media.imagem_auto"
 
 /** Nome do modelo para mostrar (os do portátil têm nomes técnicos). */

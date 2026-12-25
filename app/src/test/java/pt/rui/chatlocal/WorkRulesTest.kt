@@ -53,6 +53,11 @@ class WorkRulesTest {
         repeat(5) { assertFalse(r.again("github_compilar", "x")); assertFalse(r.again("casa_estado", "x")) }
     }
 
+    @Test fun animarImagens() {
+        for (t in listOf("Anima esta imagem", "anima-a a acenar, 5 segundos", "Dá vida a este desenho", "Faz um vídeo com esta imagem", "cria um vídeo a partir da imagem", "Quero animar o dragão")) assertTrue(t, WorkRules.animates(t))
+        for (t in listOf("Muda o fundo para azul", "Põe uma animação no jogo", "Anima o menu da app", "Como se anima uma imagem?", "Estou muito animado", "Faz um vídeo de um barco no mar")) assertFalse(t, WorkRules.animates(t))
+    }
+
     @Test fun comecarJa() {
         val ask = "Plano: mudar a câmara e o corpo. Queres que avance com tudo?"
         assertTrue(WorkRules.holdsBack(listOf(done, u(snake)), ask))

@@ -1,0 +1,49 @@
+"""Testa o video com um ComfyUI e um Ollama a fingir: python testar_video.py"""
+import base64,io,json,os,re,sys,tempfile
+from pathlib import Path
+H=tempfile.mkdtemp(); os.environ['HOME']=os.environ['USERPROFILE']=H; sys.dont_write_bytecode=True
+AQ=Path(__file__).resolve().parent.parent; sys.path.insert(0,str(AQ))
+import ia_local_media as M
+from PIL import Image
+d=Path(H)/'ComfyUI'/'workflows-ia'; d.mkdir(parents=True)
+s=(AQ/'Setup-IA.ps1').read_text(encoding='utf-8-sig'); (d/'wan22-ti2v-5b.json').write_text(re.search(r"wan22-ti2v-5b\.json'\) @'\r?\n(.*?)\r?\n'@",s,re.S)[1],encoding='utf-8')
+def png(w,h): b=io.BytesIO(); Image.new('RGB',(w,h),(90,120,200)).save(b,'PNG'); return b.getvalue()
+def uri(x): return 'data:image/png;base64,'+base64.b64encode(x).decode()
+visto={'real_person':False,'sexual':False}; feitos=[]; modelos=['qwen3.5:9b']; perguntas=[]; retomas=[]
+class R:
+    status_code=200
+    def __init__(s,j): s.j=j
+    def json(s): return s.j
+    def raise_for_status(s): pass
+def get(u,**k): return R({'models':[{'name':n,'size':9} for n in modelos]} if u.endswith('/api/tags') else {})
+def post(u,**k):
+    if u.endswith('/api/chat'): perguntas.append(k['json']); return R({'message':{'content':visto if isinstance(visto,str) else json.dumps(visto)}})
+    return R({'name':'foto.png'})
+M.httpx.get,M.httpx.post=get,post
+M._melhorar_pedido=lambda p,t,*a:t[:14]+'|'+p; M._preparar_placa=lambda n:(True,False); M._retomar_qwen=lambda p:retomas.append(p); M._libertar_texto=M._libertar_comfy=lambda:None
+M._bytes=lambda i:b'RIFFxxxxWEBP'
+def ex(wf,t,a): feitos.append(json.loads(json.dumps(wf))); yield ('p','10s\n'); yield ('r',[{'filename':'v.webp'}])
+M._executar=ex
+maus=0
+def ok(n,c,e=''):
+    global maus; maus+=not c; print('OK  ' if c else 'MAU ',n,'' if c else str(e)[:500],flush=True)
+def pede(t,img=None,antes=()):
+    feitos.clear(); perguntas.clear(); retomas.clear()
+    c=[{'type':'text','text':t}]+([{'type':'image_url','image_url':{'url':uri(img)}}] if img else [])
+    return ''.join(M.Pipe()._pipe_sync({'model':'ia_local_media.video','messages':list(antes)+[{'role':'user','content':c if img else t}]})),(feitos[0] if feitos else None)
+t,w=pede('um gato a correr'); ok('so texto: como antes',w and '20' not in w and 'start_image' not in w['7']['inputs'] and w['7']['inputs']['length']==81 and w['7']['inputs']['width']==640 and not perguntas and 'image/webp' in t,(t,w))
+t,w=pede('a pirata acena, 5 segundos',png(512,960)); i=w['7']['inputs'] if w else {}
+ok('imagem ao alto, 5 s',w and i['length']==121 and i['start_image']==['20',0] and w['20']['inputs']['image']=='foto.png' and i['height']>i['width'] and i['width']%32==0==i['height']%32 and '~5 segundos' in t,(t,i))
+ok('o modelo ve a imagem e o pedido',perguntas and perguntas[0]['images' if 0 else 'messages'][0]['images'] and 'acena' in perguntas[0]['messages'][0]['content'],perguntas[:1])
+for w0,h0 in ((1920,1080),(1000,1000),(4000,500),(300,3000)):
+    a,b=M._tamanho_video(png(w0,h0)); ok(f'tamanho {w0}x{h0} -> {a}x{b}',a%32==0==b%32 and 150000<a*b<290000 and (a>b)==(w0>h0))
+visto={'real_person':True,'sexual':False}; t,w=pede('poe-a a dancar',png(600,800)); ok('pessoa real: recusa e larga a placa',not w and 'pessoa real' in t and retomas==[True],(t,retomas))
+visto={'real_person':False,'sexual':True}; t,w=pede('anima',png(600,800)); ok('intimo: recusa',not w and 'deste tipo' in t,t)
+for v in ('nao sei','{}','{"real_person":"nao","sexual":false}'):
+    visto=v; t,w=pede('anima',png(600,800)); ok('sem resposta certa: nao anima '+v[:14],not w and 'confirmar' in t,t)
+visto={'real_person':False,'sexual':False}; modelos[:]=['llama3.2:3b']; t,w=pede('anima',png(600,800)); ok('sem modelo de visao: nao anima',not w and 'confirmar' in t,t); modelos[:]=['llama3.2:3b','qwen3.5:9b']
+antes=[{'role':'user','content':'desenha um dragao'},{'role':'assistant','content':'![imagem]('+uri(png(1024,1024))+')'}]
+t,w=pede('anima esta imagem',None,antes); ok('anima a imagem anterior',w and w['7']['inputs'].get('start_image'),t)
+t,w=pede('um barco no mar ao por do sol',None,antes); ok('outro assunto: video novo',w and 'start_image' not in w['7']['inputs'],t)
+for p,n in (('3 segundos',73),('de 20 segundos',121),('cinco segundos',121),('em 1080p',81)): ok('duracao '+p,M._quadros(p)==n,M._quadros(p))
+print('\nTUDO CERTO' if not maus else f'\n{maus} FALHAS',flush=True); os._exit(1 if maus else 0)
