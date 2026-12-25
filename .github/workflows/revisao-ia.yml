@@ -52,7 +52,7 @@ jobs:
           adb shell settings put system font_scale 1.3; sleep 6; foto 4-letra; viva "ao aumentar a letra do telemovel"
           # So o que a propria app escreveu (o Android enche o registo de erros que nao sao dela)
           Q=$(adb shell pidof $P | tr -d '\r' | awk '{print $1}')
-          [ -n "$Q" ] && adb logcat -d --pid=$Q | grep -iE 'CONSOLE|error|exception|fail|uncaught|not found|denied' | grep -vE '101010-2|EGL_SUCCESS|GraphicsEnvironment|ashmem|userfaultfd|hiddenapi|variations_seed|cr_' | sed 's/^.\{31\}//' | cut -c1-260 | awk '!v[$0]++' | head -12 | sed 's/^/CONSOLA /' >> r/resultado.txt
+          [ -n "$Q" ] && adb logcat -d --pid=$Q | grep -iE 'CONSOLE|error|exception|fail|uncaught|not found|denied' | grep -vE '101010-2|EGL_SUCCESS|GraphicsEnvironment|ashmem|userfaultfd|hiddenapi|variations_seed|cr_|Entry not found|DnsConfig' | sed 's/^.\{31\}//' | cut -c1-260 | awk '!v[$0]++' | awk '/CONSOLE/{print;next}{o=o $0 "\n"}END{printf "%s",o}' | head -12 | sed 's/^/CONSOLA /' >> r/resultado.txt
           diz "FIM"
           FIM
           cat > cor.py <<'FIM'
