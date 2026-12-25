@@ -109,7 +109,7 @@ r = S.github_escrever("snake", "app/src/main/res/values/strings.xml", "<resource
 ok("XML partido recusado", "NAO gravei" in r and "strings.xml" not in str(list(FI)), r)
 
 r = S._compilar("snake", 5, 0.02)
-ok("cria a compilacao que falta", "Compilado com sucesso" in r and FI.get(Y) == S._YAML_APK.encode() and "faltava" in r, r)
+ok("cria a compilacao que falta", "snake.apk" in r and FI.get(Y) == S._YAML_APK.encode() and "faltava" in r, r)
 FI[Y] = FALSO.encode(); empurrar()
 r = S._compilar("snake", 5, 0.02)
 ok("compilacao a fingir trocada", FI[Y] == S._YAML_APK.encode() and "nao compilava nada" in r, r)
