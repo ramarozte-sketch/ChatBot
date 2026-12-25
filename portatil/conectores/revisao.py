@@ -72,6 +72,7 @@ def ligacoes(ficheiros: dict, erros_js=None) -> list:
     ach += _escrita(ficheiros, erros_js)
     ach += _kotlin(ficheiros)
     ach += _recursos(ficheiros)
+    ach += _binarios(ficheiros)
     vistos, unicos = set(), []
     for a in ach:
         if a["id"] not in vistos:
@@ -80,9 +81,24 @@ def ligacoes(ficheiros: dict, erros_js=None) -> list:
     return unicos
 
 
+def binario_certo(caminho: str, inicio: bytes) -> bool:
+    """Uma imagem ou um .jar escritos em texto por um modelo tem o nome certo, mas por dentro nao sao nada disso."""
+    x = caminho.lower().rsplit(".", 1)[-1]
+    return {"png": inicio.startswith(b"\x89PNG"), "jpg": inicio.startswith(b"\xff\xd8"), "jpeg": inicio.startswith(b"\xff\xd8"),
+            "webp": inicio.startswith(b"RIFF"), "jar": inicio.startswith(b"PK")}.get(x, True)
+
+
+def _binarios(ficheiros: dict) -> list:
+    return [_achado(c, 0, "tem nome de " + ("biblioteca" if c.endswith(".jar") else "imagem") + " mas por dentro e texto: a app nao compila. " +
+                    ("Apaga-o com github_apagar e faz antes um desenho vetorial em res/drawable/*.xml (muda tambem quem o usa, ex.: android:icon)" if not c.endswith(".jar") else "Apaga-o com github_apagar"), "binario", True)
+            for c in ficheiros.get("//falsos") or []]
+
+
 def _escrita(ficheiros: dict, erros_js) -> list:
     ach = []
     for c, t in ficheiros.items():
+        if c.startswith("//"):
+            continue
         x = c.lower()
         if x.endswith(".json") and not re.search(r"(^|/)(tsconfig|\.vscode)", x):
             try:
@@ -164,7 +180,7 @@ def _recursos(ficheiros: dict) -> list:
     yml = "\n".join(t for c, t in ficheiros.items() if c.endswith((".yml", ".yaml", ".kts", ".gradle")))   # os que a compilacao vai buscar
     assets = {c.split("/assets/", 1)[1] for c in nomes if "/assets/" in c}
     for c, t in ficheiros.items():
-        if c == "//todos" or _TESTE.search(c):
+        if c.startswith("//") or _TESTE.search(c):
             continue
         if c.endswith((".kt", ".java")):
             for m in re.finditer(r"(?:assets\s*,\s*|assets\.open(?:Fd)?\(\s*|file:///android_asset/)\"?([\w./-]+\.\w{2,5})", t):
@@ -215,7 +231,7 @@ def assinaturas(ficheiros: dict, menos: str, limite: int = 6000) -> str:
     """O que os outros ficheiros oferecem, para se perceberem as ligacoes sem os ler todos."""
     out, gasto = [], 0
     for c, t in ficheiros.items():
-        if c == menos or c == "//todos" or not c.lower().endswith(CODIGO) or _TESTE.search(c):
+        if c == menos or c.startswith("//") or not c.lower().endswith(CODIGO) or _TESTE.search(c):
             continue
         ls = [l.strip()[:150] for l in t.split("\n") if re.match(r"\s*(?:@\w+\s+)*(?:(?:public|private|internal|override|open|data|enum|sealed|abstract|static|async|export|default|const|lateinit|suspend|inline)\s+)*"
                                                                 r"(?:class|object|interface|fun|function|def|val|var)\s+\w+", l) and not re.match(r"\s{12,}", l)]

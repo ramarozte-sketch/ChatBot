@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.6
+version: 7.7
 """
 import asyncio
 import difflib
@@ -71,8 +71,8 @@ PEDE_ZIP = re.compile(r"\b(d[aá]|manda|envia|quero|preciso|faz|cria|gera|p[oõ]
 DICA_ZIP = ("[Para entregar ficheiros que ja existem no portatil usa a ferramenta ficheiros_entregar: com o caminho de uma pasta faz um .zip com tudo, com o caminho de um ficheiro entrega esse "
             "ficheiro, e com o caminho vazio junta os ficheiros desta conversa. O caminho e o da pasta onde os criaste ou de que se tem falado. Nao escrevas os ficheiros no chat nem digas que nao consegues enviar um zip.]")
 DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Se e um projeto NOVO, comeca por github_criar_repositorio e escreve tudo nesse; nunca o ponhas dentro do repositorio de outro projeto. Senao: 1) github_listar para ver os ficheiros "
-             "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que "
-             "compila e entrega o APK. Se devolver erros, corrige-os e compila outra vez; 5) num projeto novo, numa alteracao grande, ou se pedirem para rever ou para nao ter erros: github_rever, que verifica por etapas; corrige o que ela apontar e volta a chama-la com o passo indicado ate dizer REVISAO COMPLETA. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
+             "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que cria a compilacao se faltar (nao escrevas ficheiros em .github/workflows, nem gradlew, nem imagens .png), "
+             "compila e entrega o APK; se responder PAROU, para tu tambem e explica ao Rui. Se devolver erros, corrige-os e compila outra vez; 5) num projeto novo, numa alteracao grande, ou se pedirem para rever ou para nao ter erros: github_rever, que verifica por etapas; corrige o que ela apontar e volta a chama-la com o passo indicado ate dizer REVISAO COMPLETA. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
 
 
 # "faz uma revisao completa ao codigo", "garante que o jogo nao tem erros": num projeto do GitHub e a revisao por etapas
@@ -608,8 +608,21 @@ def _caber(msgs: list, limite: int, contar=None, chat: str = "") -> tuple:
         # A meio de um pedido com ferramentas: o pedido e o que ja se fez nele ficam inteiros; so os resultados antigos encolhem
         max_corte = next((i for i in range(len(antigos) - 1, -1, -1) if antigos[i].get("role") == "user"), len(antigos))
         if total(resto[max_corte:]) > limite // 2:
-            fica = max(1500, limite * 3 // 2 // max(1, len(resto) - max_corte))
-            antigos = antigos[:max_corte] + [com(m, cortar(_texto(m), fica)) if m.get("role") == "tool" else m for m in antigos[max_corte:]]
+            # Os resultados mais recentes ficam inteiros (e com eles que se esta a trabalhar); os antigos encolhem muito, e uma
+            # leitura repetida do mesmo ficheiro so conta uma vez. Cortar todos por igual fazia o modelo ler o mesmo vezes sem conta.
+            sobra, vistos, novos = max(3000, limite * 3 // 2), {_texto(ultimo)}, []
+            for m in reversed(antigos[max_corte:]):
+                t = _texto(m)
+                if m.get("role") == "tool" and len(t) > 600:
+                    if t in vistos:
+                        m = com(m, "[igual ao resultado mais recente desta mesma leitura, mais abaixo]")
+                    elif len(t) <= sobra:
+                        vistos.add(t)
+                        sobra -= len(t)
+                    else:
+                        m, sobra = com(m, cortar(t, 600)), min(sobra, 3000)
+                novos.append(m)
+            antigos = antigos[:max_corte] + novos[::-1]
     lim_mem, lim_rec = limite // 5, limite // 10
     custo = [contar(_texto(m)) + 8 for m in antigos]
     fixo = total(sist) + contar(_texto(ultimo)) + 8 + lim_rec

@@ -595,6 +595,12 @@ def _ler_repo(repo: str, caminho: str, ref: str = "") -> tuple:
 def _verificar_codigo(caminho: str, antes: bytes, novo: str) -> tuple:
     """(recusar, nota). So recusa o que estraga: um ficheiro que ja estava partido pode ser arranjado aos poucos."""
     nav = getattr(pessoal, "navegador", None)
+    if revisao and caminho.lower().endswith((".xml", ".json")):
+        partido = lambda t: next((a["texto"] for a in revisao._escrita({caminho: t}, None)), "")
+        e = partido(novo)
+        if e and not (antes and partido(antes.decode("utf-8", "replace"))):
+            return f"NAO gravei: {e}. Corrige e tenta outra vez.", ""
+        return "", ""
     if not nav or not caminho.lower().endswith((".html", ".htm", ".js", ".mjs")):
         return "", ""
     try:
@@ -723,10 +729,12 @@ def github_listar(repositorio: str, pasta: str = "") -> str:
 
 
 @mcp.tool(title="GitHub: ler ficheiro", annotations=READ)
-def github_ler(repositorio: str, caminho: str, procurar: str = "", linha_inicial: int = 1) -> str:
+def github_ler(repositorio: str = "", caminho: str = "", procurar: str = "", linha_inicial: int = 1) -> str:
     """Le um ficheiro de um projeto do GitHub (tambem dentro de um .zip: 'raspadinha.zip/raspadinha/app/build.gradle.kts'; chega o fim do
     caminho, ex.: 'MainActivity.kt'). Num ficheiro grande usa procurar='texto' para ver so as zonas onde aparece, ou linha_inicial para continuar."""
-    repo = _nome_repo(repositorio)
+    if not caminho.strip():
+        return "Falta o campo caminho. Usa github_listar para veres os ficheiros."
+    repo = _nome_repo(_da_conversa(repositorio))
     git, _, dentro, dados, _ = _ler_repo(repo, caminho)
     onde = f"{git}/{dentro}" if dentro else git
     if b"\0" in dados[:4000]:
@@ -1027,7 +1035,9 @@ def github_criar_repositorio(nome: str, descricao: str = "", publico: bool = Fal
         except RuntimeError as e:
             return fim + f"Mas nao consegui copiar os ficheiros de {copiar_de}: {e}. O repositorio ficou criado e vazio."
         return fim + f"Copiei {q} ficheiros de {origem}/{pasta}, que ficou como estava. Agora usa github_compilar com o projeto '{n}'."
-    return fim + f"Escreve la os ficheiros com github_escrever (repositorio '{n}'). Numa app Android cria tambem .github/workflows/apk.yml com este conteudo:\n" + _YAML_APK
+    return fim + (f"Escreve la os ficheiros com github_escrever (repositorio '{n}'), um de cada vez. Numa app Android: settings.gradle.kts, build.gradle.kts, app/build.gradle.kts, gradle.properties, o manifesto e o codigo. "
+                  "NAO escrevas .github/workflows, gradlew nem gradle-wrapper: o github_compilar trata da compilacao. O icone e um desenho vetorial em res/drawable (um .png nao se escreve em texto). "
+                  "Divide o codigo por varios ficheiros com menos de 300 linhas cada, para depois se poderem alterar.")
 
 
 # Em que repositorio cada conversa tem estado a trabalhar. O modelo trocava-os: escreveu um jogo dentro do repositorio de outro, e
@@ -1062,8 +1072,74 @@ def _lembrar_repo(repo: str) -> None:
             pass
 
 
+_BINARIO = re.compile(r"(?i)\.(png|jpe?g|webp|gif|ico|jar|apk|aar|so|dex|keystore|jks|ttf|otf|woff2?|mp3|ogg|wav|m4a|mp4|zip|pdf)$")
+_GRADLE_A_SERIO = re.compile(r"(?m)^\s*(?:-\s*)?(?:run:\s*)?(?!#)[^#\n]*\bgradlew?\b[^\n]*\b\w*(assemble|bundle|build|package)\w*", re.I)
+
+
+def _so_gradle(repo: str, ramo: str) -> list:
+    """Caminhos do projeto, se for uma app Android na raiz do repositorio; senao, lista vazia."""
+    cam = [p for p, _, _ in _arvore(repo, ramo)]
+    return cam if any(re.fullmatch(r"settings\.gradle(\.kts)?", p) for p in cam) and any(re.fullmatch(r"[^/]+/build\.gradle(\.kts)?", p) for p in cam) else []
+
+
+def _nao_se_escreve(repo: str, git: str, conteudo: str, ramo: str) -> str:
+    """O que um modelo de texto nao pode escrever: imagens e outros binarios, o Gradle do projeto, e uma "compilacao" que so finge que faz o APK."""
+    if _BINARIO.search(git):
+        img = re.search(r"/res/(mipmap|drawable)[^/]*/(\w+)\.\w+$", git)
+        return (f"NAO gravei {git}: e um ficheiro binario e daqui so sai texto; ficava estragado e a app nao compilava. " +
+                (f"Faz o icone em desenho vetorial: res/drawable/{img[2]}.xml com <vector>, e no manifesto android:icon=\"@drawable/{img[2]}\". Nao cries versoes por densidade." if img else
+                 "Desenha ou gera isso no codigo (Canvas, som sintetizado) em vez de um ficheiro."))
+    if re.search(r"(^|/)(gradlew(\.bat)?|gradle/wrapper/[^/]+)$", git):
+        return f"NAO gravei {git}: nao faz falta. O github_compilar ja traz o Gradle dele; continua com o resto."
+    if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", git) and re.search(r"apk|android", git + conteudo, re.I) and not _GRADLE_A_SERIO.search(conteudo) and _so_gradle(repo, ramo):
+        return (f"NAO gravei {git}: isso nao compila a app (falta o Gradle), so produzia um ficheiro com nome de APK que nenhum telemovel instala. "
+                "Nao escrevas ficheiros de compilacao: chama github_compilar, que trata disso sozinho. Se a compilacao falhar, o erro esta no codigo e e la que se corrige.")
+    return ""
+
+
+def _por_compilacao(repo: str, ramo: str) -> str:
+    """Garante que uma app Android tem uma compilacao a serio no GitHub. Devolve o que mudou, ou "". """
+    cam = _so_gradle(repo, ramo)
+    if not cam:
+        return ""
+    ymls = [p for p in cam if re.fullmatch(r"\.github/workflows/[^/]+\.ya?ml", p) and "revisao-ia" not in p]
+    alvo, porque = "", ""
+    if not ymls:
+        alvo, porque = ".github/workflows/apk.yml", "pus a compilacao no GitHub, que faltava"
+    else:
+        txt = {p: _gh_bytes(repo, p, ramo).decode("utf-8", "replace") for p in ymls}
+        do_apk = [p for p in ymls if re.search(r"apk|android|gradle", p + txt[p], re.I)]
+        sem_wrapper = not any(p == "gradle/wrapper/gradle-wrapper.jar" and t > 20_000 for p, _, t in _arvore(repo, ramo))   # um .jar escrito em texto nao conta
+        bons = [p for p in do_apk if _GRADLE_A_SERIO.search(txt[p]) and not (sem_wrapper and re.search(r"\./gradlew|gradlew\b", txt[p]))]
+        if do_apk and not bons:
+            p = do_apk[0]
+            if re.search(r"\b(curl|wget|secrets\.)", txt[p]):
+                return ""   # tem passos proprios que se iam perder
+            alvo, porque = p, ("troquei a compilacao que la estava, porque usava um Gradle que o projeto nao tem" if _GRADLE_A_SERIO.search(txt[p])
+                               else "troquei a compilacao que la estava, porque nao compilava nada: so criava um ficheiro com nome de APK")
+        elif not do_apk:
+            return ""
+    if not alvo:
+        return ""
+    agp = max([int(x) for p in cam if p.endswith((".gradle", ".gradle.kts", ".versions.toml")) for x in
+               re.findall(r"(?:com\.android\.(?:application|tools\.build:gradle)[^\n\d]{0,30}|\bagp\s*=\s*[\"'])(\d+)\.", _gh_bytes(repo, p, ramo).decode("utf-8", "replace"))] or [8])
+    s = next((s for p, s, _ in _arvore(repo, ramo) if p == alvo), "")
+    _gravar_repo(repo, alvo, s, "", (_YAML_APK if agp < 9 else _YAML_APK.replace("8.11.1", "9.1.0")).encode("utf-8"), b"", "Compilacao do APK (posta pela IA local)", ramo)
+    return porque
+
+
+def _da_conversa(repositorio: str) -> str:
+    """O modelo esquece-se de dizer o repositorio a meio do trabalho: vale o desta conversa."""
+    if str(repositorio or "").strip():
+        return repositorio
+    if r := _repos_conversas().get(_contexto_conversa()[0], ""):
+        return r
+    raise RuntimeError("Falta dizer o repositorio (campo repositorio).")
+
+
 def _repo_para_escrever(repositorio: str) -> tuple:
     """(repositorio, recusa). Para gravar, o nome tem de ser mesmo o de um repositorio: "parecido" serve para ler, nao para escrever."""
+    repositorio = _da_conversa(repositorio)
     r = re.sub(r"^(https?://)?github\.com/", "", str(repositorio or "").strip().strip("/")).removesuffix(".git")
     achado = _achar_repo(r)["full_name"]
     if _simples(achado.split("/")[-1]) != _simples(r.split("/")[-1]):
@@ -1132,14 +1208,19 @@ def _projeto_estranho(repo: str, git: str, ramo: str) -> str:
 
 
 @mcp.tool(title="GitHub: escrever ficheiro", annotations=ACT)
-def github_escrever(repositorio: str, caminho: str, conteudo: str, mensagem: str, ramo: str = "", mesmo_nesta_pasta: bool = False, mudar_de_repositorio: bool = False) -> str:
+def github_escrever(repositorio: str = "", caminho: str = "", conteudo: str = "", mensagem: str = "", ramo: str = "", mesmo_nesta_pasta: bool = False, mudar_de_repositorio: bool = False) -> str:
     """Cria um ficheiro NOVO (ou substitui um pequeno por inteiro) num projeto do GitHub e faz commit. Para alterar um ficheiro que ja existe
     usa github_editar. Um projeto novo leva um repositorio novo (github_criar_repositorio). Aceita caminhos dentro de um .zip do repositorio. Depois das alteracoes, github_compilar compila e entrega o APK."""
     repo, recusa = _repo_para_escrever(repositorio)
     if recusa:
         return recusa
+    if not caminho.strip() or not conteudo.strip():
+        return (f"NAO gravei: faltou o campo {'caminho' if not caminho.strip() else 'conteudo'}. Se estavas a reescrever um ficheiro grande que ja existe, nao o mandes inteiro: "
+                "usa github_editar, uma zona de cada vez (procurar = o excerto atual, substituir = o novo). Para acrescentar muito codigo, poe-no num ficheiro novo a parte.")
     git, dentro = _partir(caminho)
     if recusa := _repo_errado(repo, git, mudar_de_repositorio):
+        return recusa
+    if recusa := _nao_se_escreve(repo, git, conteudo, ramo):
         return recusa
     if not dentro and not mesmo_nesta_pasta and (estranho := _projeto_estranho(repo, git, ramo)):
         return estranho
@@ -1204,13 +1285,15 @@ def _trocar(texto: str, procurar: str, substituir: str) -> tuple:
 
 
 @mcp.tool(title="GitHub: alterar código", annotations=ACT)
-def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str, mensagem: str = "", ramo: str = "", mudar_de_repositorio: bool = False) -> str:
+def github_editar(repositorio: str = "", caminho: str = "", procurar: str = "", substituir: str = "", mensagem: str = "", ramo: str = "", mudar_de_repositorio: bool = False) -> str:
     """Altera o codigo de um projeto do GitHub: troca um excerto por outro num ficheiro e faz commit (tambem dentro de um .zip).
     procurar = excerto EXATO e unico do ficheiro (le-o antes com github_ler); substituir = o texto que fica no lugar dele.
     Uma chamada por cada zona a mudar. No fim de todas as alteracoes usa github_compilar, que compila e entrega o APK."""
     repo, recusa = _repo_para_escrever(repositorio)
     if recusa:
         return recusa
+    if not caminho.strip():
+        return "NAO alterei nada: faltou o campo caminho."
     git, sha, dentro, atual, dados = _ler_repo(repo, caminho, ramo)
     if recusa := _repo_errado(repo, git, mudar_de_repositorio):
         return recusa
@@ -1225,6 +1308,8 @@ def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str
     if novo == texto.replace("\r\n", "\n"):
         return "Nada mudou: o texto novo e igual ao que la estava."
     final = (novo.replace("\n", "\r\n") if crlf else novo).encode("utf-8")
+    if recusa := not dentro and _nao_se_escreve(repo, git, novo, ramo):
+        return recusa
     recusa, nota = _verificar_codigo(dentro or git, atual, novo)
     if recusa:
         return recusa
@@ -1232,6 +1317,22 @@ def github_editar(repositorio: str, caminho: str, procurar: str, substituir: str
     _lembrar_repo(repo)
     _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual, final)
     return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''} alterado. Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK." + nota
+
+
+@mcp.tool(title="GitHub: apagar ficheiro", annotations=ACT)
+def github_apagar(repositorio: str, caminho: str, mensagem: str = "") -> str:
+    """Apaga UM ficheiro de um projeto do GitHub (ex.: uma imagem estragada ou um ficheiro que ja nao se usa). caminho = completo. Fica no historico do Git."""
+    repo, recusa = _repo_para_escrever(repositorio)
+    git = caminho.strip().strip("/")
+    if recusa := recusa or _repo_errado(repo, git, False):
+        return recusa
+    sha = next((s for p, s, _ in _arvore(repo) if p == git), "")
+    if not sha:
+        return f"Nao apaguei nada: {git} nao existe em {repo} (e preciso o caminho completo de um ficheiro)."
+    from urllib.parse import quote
+    c = str(_gh("DELETE", f"/repos/{repo}/contents/{quote(git)}", json={"message": mensagem.strip() or f"Apaga {git}", "sha": sha}).json().get("commit", {}).get("sha") or "")
+    _lembrar_repo(repo)
+    return f"Commit {c[:7]} feito em {repo}: {git} apagado."
 
 
 _YAML_APK = """name: Compilar APK
@@ -1255,11 +1356,11 @@ jobs:
 
 # Nao altera codigo nem apaga nada (so pede ao GitHub que compile), por isso nao pede confirmacao
 @mcp.tool(title="GitHub: compilar e obter APK", annotations=READ)
-async def github_compilar(projeto: str) -> str:
+async def github_compilar(projeto: str = "", repositorio: str = "") -> str:
     """Compila no GitHub o codigo atual de um projeto Android do Rui, espera que acabe e entrega o APK nesta conversa, pronto a instalar.
     Usa-a depois de github_editar/github_escrever ou quando pedirem para compilar. Se a compilacao falhar devolve os erros: corrige-os com
-    github_editar e volta a chama-la. projeto = nome do projeto (ex.: 'raspadinha')."""
-    origem = _contexto_conversa()[2]
+    github_editar e volta a chama-la. projeto = nome do projeto (ex.: 'raspadinha'). Se o projeto nao tiver ficheiro de compilacao, esta ferramenta cria-o."""
+    origem, projeto = _contexto_conversa()[2], _da_conversa(projeto or repositorio)
     # O Open WebUI desiste de uma ferramenta ao fim de 5 minutos; a app do telemovel espera 15
     return await asyncio.to_thread(_compilar, projeto, 240 if origem == "web" else 720)
 
@@ -1284,6 +1385,32 @@ def _falta_kotlin(repo: str, ramo: str) -> str:
             "Depois chama github_compilar outra vez.")
 
 
+def _ha_minutos(run: dict) -> int:
+    import calendar
+    try:
+        return int((time.time() - calendar.timegm(time.strptime(str(run.get("run_started_at") or run["created_at"])[:19], "%Y-%m-%dT%H:%M:%S"))) / 60)
+    except (KeyError, ValueError):
+        return 0
+
+
+def _sem_apk(repo: str, sha: str, detalhe: str) -> str:
+    return (f"NAO HA APK ({repo}, commit {sha[:7]}): a compilacao do GitHub acabou sem erros, mas nao produziu nenhum APK que se possa instalar. {detalhe} "
+            "Nao digas que esta pronto. Quase sempre e o ficheiro em .github/workflows que nao corre 'gradle assembleDebug' ou nao publica o resultado de **/build/outputs/apk.")
+
+
+def _antes_de_compilar(repo: str, sha: str) -> str:
+    """Erros que se veem logo e que so apareciam ao fim de uns minutos de compilacao: XML e JSON que nao se leem, imagens que nao sao imagens."""
+    if not revisao:
+        return ""
+    try:
+        fs = _codigo_do_commit(repo, sha)
+    except Exception as e:
+        print("antes de compilar:", e)
+        return ""
+    ach = [a for a in revisao._escrita({c: t for c, t in fs.items() if "/src/main/" in "/" + c and c.endswith((".xml", ".json"))}, None)] + revisao._binarios(fs)
+    return f"NAO COMPILEI {repo}: ha ficheiros que nao deixam a app compilar. Corrige-os e chama github_compilar outra vez.\n{revisao.lista(ach)}" if ach else ""
+
+
 def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = True) -> str:
     """entregar=False: so interessa saber se compila; devolve 'COMPILOU <numero da compilacao>'."""
     fim = time.time() + espera
@@ -1291,6 +1418,14 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
     nome, ramo = repo["full_name"], repo.get("default_branch") or "main"
     if falta := _falta_kotlin(nome, ramo):
         return falta
+    try:
+        arranjo = _por_compilacao(nome, ramo)
+    except (RuntimeError, httpx.HTTPError) as e:
+        if "GitHub 403" in str(e) or "GitHub 404" in str(e):
+            return ("NAO COMPILEI: o projeto precisa do ficheiro .github/workflows/apk.yml e o token do GitHub guardado no portatil nao o pode criar. Diz ao Rui para, em "
+                    "github.com/settings/personal-access-tokens, dar ao token a permissao 'Workflows: Read and write'. Nao tentes outra maneira.")
+        raise
+    arranjo = f" ({arranjo[0].upper() + arranjo[1:]}.)" if arranjo else ""
     sha = _gh("GET", f"/repos/{nome}/commits/{ramo}").json()["sha"]
     if outro := _outro_projeto(nome, ramo, sha):
         return outro
@@ -1331,8 +1466,10 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
                 return f"COMPILOU {run['id']}"
             if not arts or any(not a.get("expired") for a in arts):
                 r = _obter_apk(nome, run)
+                if not r.startswith("Aqui"):
+                    return _sem_apk(nome, sha, r)
                 if r.startswith("Aqui"):
-                    return f"O codigo atual de {nome} (commit {sha[:7]}) ja estava compilado. " + r + _experimentar_projeto(repo, sha) + _falta_rever(repo, sha)
+                    return f"O codigo atual de {nome} (commit {sha[:7]}) ja estava compilado.{arranjo} " + r + _experimentar_projeto(repo, sha) + _falta_rever(repo, sha)
                 return r
         run = None   # cancelada, ou o APK ja foi apagado pelo GitHub: compila outra vez
     if run and run["status"] == "completed" and run.get("conclusion") == "failure" and (run.get("updated_at") or "") < time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 1800)):
@@ -1341,18 +1478,33 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
         except RuntimeError:
             pass
     if not run:
+        if partidos := _antes_de_compilar(nome, sha):
+            return partidos
         run = lancar()
     while run and run["status"] != "completed" and time.time() < fim:
         time.sleep(passo)
         run = _gh("GET", f"/repos/{nome}/actions/runs/{run['id']}").json()
+    if run and run["status"] != "completed" and (parado := _ha_minutos(run)) >= 20:
+        fila = run["status"] != "in_progress"
+        if not fila:
+            try:
+                _gh("POST", f"/repos/{nome}/actions/runs/{run['id']}/cancel")
+            except RuntimeError:
+                pass
+        return (f"PAROU: a compilacao de {nome} esta ha {parado} minutos " + ("a espera de vez no GitHub, que hoje esta lento ou sem minutos disponiveis na conta. " if fila else
+                "a correr sem acabar, e isso nao e normal; cancelei-a. ") + f"NAO chames github_compilar outra vez agora. Diz ao Rui que o codigo ficou guardado, que falta o APK, e que daqui a um bocado basta "
+                f"pedir para compilar. Pode ver o estado em {run.get('html_url')}")
     if not run or run["status"] != "completed":
         return f"AINDA A COMPILAR no GitHub ({nome}). Chama github_compilar outra vez com o mesmo projeto para continuar a espera; nao digas que ja esta pronto."
     if run.get("conclusion") == "success":
         if not entregar:
             return f"COMPILOU {run['id']}"
-        return f"Compilado com sucesso: {nome}, commit {sha[:7]}. " + _obter_apk(nome, run) + _experimentar_projeto(repo, sha) + _falta_rever(repo, sha)
+        r = _obter_apk(nome, run)
+        if not r.startswith("Aqui"):
+            return _sem_apk(nome, sha, r)
+        return f"Compilado com sucesso: {nome}, commit {sha[:7]}.{arranjo} " + r + _experimentar_projeto(repo, sha) + _falta_rever(repo, sha)
     if run.get("conclusion") == "failure":
-        return (f"A COMPILACAO FALHOU ({nome}, commit {sha[:7]}). Corrige estes erros com github_editar e volta a chamar github_compilar; "
+        return (f"A COMPILACAO FALHOU ({nome}, commit {sha[:7]}).{arranjo} Corrige estes erros com github_editar e volta a chamar github_compilar; "
                 "nao entregues um APK antigo como se fosse o novo.\n" + _erros_run(nome, run["id"], 9000))
     return f"A compilacao terminou sem APK (estado: {run.get('conclusion')}). Ve em {run.get('html_url')}"
 
@@ -1428,10 +1580,12 @@ def _codigo_do_commit(repo: str, sha: str) -> dict:
     out: dict = {}
     with _abrir_zip(_gh("GET", f"/repos/{repo}/zipball/{sha}").content) as z:
         infos = [i for i in z.infolist() if not i.is_dir()]
-        todos = []
+        todos, falsos = [], []
         for i in infos:
             c = i.filename.split("/", 1)[-1]
             todos.append(c)
+            if re.search(r"(?i)\.(png|jpe?g|webp|jar)$", c) and not c.endswith("gradle-wrapper.jar") and not revisao.binario_certo(c, z.open(i).read(16)):
+                falsos.append(c)
             if revisao.interessa(c, i.file_size):
                 out[c] = z.read(i).decode("utf-8", "replace").replace("\r\n", "\n")
             elif c.lower().endswith(".zip") and i.file_size < 30_000_000:   # projeto guardado dentro de um zip do repositorio
@@ -1445,7 +1599,7 @@ def _codigo_do_commit(repo: str, sha: str) -> dict:
                                     out[f"{c}/{k.filename}"] = dentro.read(k).decode("utf-8", "replace").replace("\r\n", "\n")
                 except Exception as e:
                     print("zip por ler na revisao:", c, e)
-        out["//todos"] = todos
+        out["//todos"], out["//falsos"] = todos, falsos
     return out
 
 
@@ -1575,7 +1729,7 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
             ach.insert(0, revisao._achado("projeto", 0, aviso.replace("NAO COMPILEI: ", ""), aviso[:40], True))
     if est.abertos(ach):
         return parou(1, "ligacoes entre ficheiros", ach)
-    feitas.append(f"1. Ligacoes: {len(fs) - 1} ficheiros vistos, nada partido nem por ligar.")
+    feitas.append(f"1. Ligacoes: {len(fs) - 2} ficheiros vistos, nada partido nem por ligar.")
 
     # 2. Compilacao
     android = any(re.search(r"(^|/)build\.gradle(\.kts)?$", c) for c in fs)
@@ -1666,13 +1820,13 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
 
 
 @mcp.tool(title="GitHub: rever o projeto por etapas", annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False))
-async def github_rever(projeto: str, passo: int = 0, aceitar: str = "") -> str:
+async def github_rever(projeto: str = "", passo: int = 0, aceitar: str = "") -> str:
     """Revisao completa de um projeto do GitHub, em 5 etapas: ligacoes entre ficheiros, compilacao, leitura de cada ficheiro a procura de erros, uso num telemovel virtual (ou no Chrome) e entrega.
     Usa-a quando pedirem para rever ou garantir que nao ha erros, e no fim de um projeto novo ou de uma alteracao grande. Para na primeira etapa com problemas: corrige-os e volta a chama-la com o passo que
     a resposta indicar, ate dizer REVISAO COMPLETA. aceitar = dispensar um aviso que confirmaste nao ser problema ('codigo: razao'). Acrescenta ao projeto o ficheiro .github/workflows/revisao-ia.yml."""
     if not revisao:
         return "Falta o revisao.py na pasta dos conectores: corre o instalador da IA local."
-    origem = _contexto_conversa()[2]
+    origem, projeto = _contexto_conversa()[2], _da_conversa(projeto)
 
     def f() -> str:
         if not _a_rever.acquire(timeout=5):
@@ -1682,6 +1836,15 @@ async def github_rever(projeto: str, passo: int = 0, aceitar: str = "") -> str:
         finally:
             _a_rever.release()
     return await asyncio.to_thread(f)
+
+
+# O modelo ve estes campos como obrigatorios; se mesmo assim faltar um, a ferramenta resolve ou explica, em vez de dar um erro que ele nao percebe
+for _f, _c in {"github_ler": ["repositorio", "caminho"], "github_escrever": ["repositorio", "caminho", "conteudo", "mensagem"],
+               "github_editar": ["repositorio", "caminho", "procurar", "substituir"], "github_compilar": ["projeto"], "github_rever": ["projeto"]}.items():
+    try:
+        mcp._tool_manager._tools[_f].parameters["required"] = _c
+    except (AttributeError, KeyError) as _e_req:
+        print("campos obrigatorios:", _f, _e_req)
 
 
 # ======================================================================

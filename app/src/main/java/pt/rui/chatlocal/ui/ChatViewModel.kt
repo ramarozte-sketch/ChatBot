@@ -2059,6 +2059,8 @@ class ChatViewModel(private val app: Application) {
                 var noTools = false          // ja so falta a resposta em texto
                 var lastCalls = ""
                 var sameCalls = 0
+                var waiting = false     // a ultima ferramenta pediu para ser chamada outra vez
+                var repeated = false
                 var modelFallback = false
                 var modelRetry = false
                 var gpuTry = 0
@@ -2176,6 +2178,18 @@ class ChatViewModel(private val app: Application) {
                         setStatus("A pedir a resposta…")
                         continue
                     }
+                    // A mesma resposta palavra por palavra (chegou a da-la tres vezes, a pedidos diferentes): pede-se outra, uma vez
+                    val dito = roundText.toString().trim()
+                    if (calls.isEmpty() && !repeated && !c.isCanceled() && dito.length > 300 &&
+                        history.any { it.role == "assistant" && it.id != assistant.id && it.content.contains(dito) }) {
+                        repeated = true
+                        AppLog.i("resposta igual a uma anterior: pedida outra")
+                        synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                        payload.put(JSONObject().put("role", "user").put("content", "Essa resposta é igual a uma que já me deste. Responde ao meu último pedido: o que mudou desde então, o que ficou mesmo por fazer e porquê. Não digas que fizeste o que as ferramentas não confirmaram."))
+                        setStatus("A pedir a resposta…")
+                        continue
+                    }
                     if (calls.isEmpty() || !offerTools) break
 
                     // O modelo pediu ferramentas: executa-as e volta a perguntar
@@ -2184,7 +2198,9 @@ class ChatViewModel(private val app: Application) {
                     val pending = calls.values.toList()
                     // A repetir exatamente o mesmo pedido (chegou a faze-lo centenas de vezes): corta-se, e responde com o que ja tem
                     val sig = pending.joinToString("|") { it.name + it.args }
-                    sameCalls = if (sig == lastCalls) sameCalls + 1 else 1
+                    // Compilar e rever pedem para ser chamadas outra vez enquanto o GitHub trabalha: ai repetir e o certo
+                    sameCalls = if (sig == lastCalls && !waiting) sameCalls + 1 else 1
+                    waiting = false
                     lastCalls = sig
                     if (sameCalls >= 3) { noTools = true; AppLog.i("ferramentas cortadas: a mesma chamada $sameCalls vezes (${pending.first().name})") }
                     val tcArr = JSONArray()
@@ -2224,6 +2240,9 @@ class ChatViewModel(private val app: Application) {
                         val args = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
                         val outcome: Pair<String, Boolean> = when {
                             tool == null -> "Ferramenta desconhecida: ${pc.name}" to false
+                            // Ler o mesmo duas vezes seguidas nao traz nada de novo: da-se-lhe o empurrao em vez de o deixar as voltas
+                            sameCalls == 2 && tool.readOnly && tool.callName.endsWith("_ler") ->
+                                "Acabaste de ler exatamente isto e não mudou: está no resultado anterior. Passa à ação: se é para alterar, usa já a ferramenta de editar, uma zona de cada vez; se não, responde." to true
                             // Depois de ler e-mails confirma-se sempre: um e-mail pode trazer ordens escondidas
                             (s.confirmActions || leuEmail) && !tool.readOnly && !askConfirm(tool, args) ->
                                 "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
@@ -2244,6 +2263,7 @@ class ChatViewModel(private val app: Application) {
                                 }
                             }
                         }
+                        if (outcome.first.startsWith("AINDA A ")) waiting = true
                         toolUses += ToolUse(tool?.title ?: pc.name, args.toString(), outcome.first.take(3000), outcome.second)
                         updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
                         payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(28000)))
