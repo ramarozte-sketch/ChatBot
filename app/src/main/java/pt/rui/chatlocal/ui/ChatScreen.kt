@@ -1265,7 +1265,7 @@ private fun AttachmentPreview(a: Attachment, onRemove: (() -> Unit)?) {
 // ------------------------------------------------------------------ Mensagens a meio da resposta
 
 @Composable
-private fun QueuedMessages(items: List<Queued>, onEdit: (Queued) -> Unit, onRemove: (Queued) -> Unit, onNow: () -> Unit) {
+internal fun QueuedMessages(items: List<Queued>, onEdit: (Queued) -> Unit, onRemove: (Queued) -> Unit, onNow: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.secondaryContainer, modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(start = 16.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {

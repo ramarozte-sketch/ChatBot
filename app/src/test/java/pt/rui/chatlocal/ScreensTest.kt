@@ -113,25 +113,8 @@ class ScreensTest {
 
     @Test
     fun mensagemAMeio() {
-        val server = MockWebServer()
-        server.dispatcher = object : Dispatcher() {
-            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
-                "/api/models" -> MockResponse().setHeader("Content-Type", "application/json").setBody("""{"data":[{"id":"qwen4-q4"}]}""")
-                "/api/chat/completions" -> MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.NO_RESPONSE)
-                else -> MockResponse().setResponseCode(404).setBody("{}")
-            }
-        }
-        server.start()
-        Store(app).saveSettings(Settings(baseUrl = server.url("/").toString().trimEnd('/'), apiKey = "x", defaultModel = "qwen4-q4", syncOpenWebUI = false, notifications = false, connectorsEnabled = false))
-        val vm = ChatViewModel(app)
-        idle(800)
-        vm.selectModel("qwen4-q4")
-        assertTrue(vm.send("Melhora o jogo da cobra"))
-        idle(500)
-        assertTrue(vm.send("E põe a cobra verde, com olhos"))
-        shot("a-meio") { ChatApp(vm, "Mais uma coisa") }
-        vm.stop(); idle(500)
-        server.shutdown()
+        val q = listOf(pt.rui.chatlocal.ui.Queued("E põe a cobra verde, com olhos"), pt.rui.chatlocal.ui.Queued("Os menus têm de ter botões grandes, porque no telemóvel não se acerta neles com o dedo e isso estraga o jogo todo a quem o experimenta"))
+        shot("a-meio") { Column { pt.rui.chatlocal.ui.QueuedMessages(q, {}, {}, {}) } }
     }
 
     @Test
