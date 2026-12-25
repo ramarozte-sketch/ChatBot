@@ -1772,7 +1772,7 @@ class ChatViewModel(private val app: Application) {
                 val latest = _ui.value.let { st -> st.current?.takeIf { it.id == convId } ?: st.bg?.takeIf { it.id == convId } ?: st.conversations.firstOrNull { it.id == convId } }
                 if (latest != null && !latest.temporary && _ui.value.genConvId != convId) store.saveLater(latest)
                 val apk = names.lastOrNull { it.endsWith(".apk", true) }?.let { phoneFile(convId, it) }?.takeIf { it.isFile }
-                if (apk != null && _ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "APK pronto", "${apk.name}\n${latest?.title.orEmpty()}", convId, apk)
+                if (apk != null && _ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "APK pronto", "${apk.name}\nEstá em Transferências › Chat Local. ${latest?.title.orEmpty()}", convId)
                 toast(if (names.size == 1) "${names[0]} guardado no telemóvel" else "${names.size} ficheiros guardados no telemóvel")
             }.onFailure { toast("O ficheiro ficou no portátil; passa para o telemóvel quando houver ligação") }
         }
@@ -1840,6 +1840,9 @@ class ChatViewModel(private val app: Application) {
             if (write(u)) filePrefs.edit().putString(k, u.toString()).apply()
         }
     }
+
+    /** Poe um ficheiro em Transferencias > Chat Local, para se abrir fora da app. */
+    suspend fun toDownloads(f: File) = withContext(Dispatchers.IO) { publish("portatil", f) }
 
     /** Traz um ficheiro do portatil para a app (pasta temporaria partilhavel). */
     suspend fun fetchLaptopFile(folder: String, name: String, progress: (Int) -> Unit): Result<File> = safely {

@@ -49,6 +49,16 @@ internal fun openFile(ctx: Context, f: File, share: Boolean): String? {
     return try { ctx.startActivity(i); null } catch (e: ActivityNotFoundException) { "Não há nenhuma app para abrir este ficheiro" }
 }
 
+private fun isApk(name: String) = name.endsWith(".apk", true)
+
+/**
+ * A app nao instala outras apps (nem tem autorizacao para isso): o APK fica em Transferencias > Chat Local e abre-se de la.
+ * Mostra as Transferencias do telemovel; devolve um aviso se nao conseguir.
+ */
+internal fun showDownloads(ctx: Context): String? = try {
+    ctx.startActivity(Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)); null
+} catch (e: ActivityNotFoundException) { "Abre a app Os meus ficheiros › Transferências › Chat Local e toca no APK" }
+
 /** Ficheiros entregues pelos conectores nesta resposta. */
 @Composable
 fun LaptopFileCards(vm: ChatViewModel, uses: List<ToolUse>) {
@@ -76,15 +86,16 @@ fun PhoneFileCard(f: File) {
             Text(f.name, style = MaterialTheme.typography.titleSmall)
             Text(if (f.isFile) "Guardado no telemóvel · %.1f KB".format(f.length() / 1024.0) else "Já não está no telemóvel", style = MaterialTheme.typography.bodySmall)
             if (f.isFile) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { error = openFile(ctx, f, false) }) { Text(if (f.name.endsWith(".apk", true)) "Instalar" else "Abrir") }
+                Button(onClick = { error = if (isApk(f.name)) showDownloads(ctx) else openFile(ctx, f, false) }) { Text(if (isApk(f.name)) "Ver nas Transferências" else "Abrir") }
                 OutlinedButton(onClick = { error = openFile(ctx, f, true) }) { Text("Partilhar") }
             }
+            if (f.isFile && isApk(f.name)) Text("Para instalar: pasta Chat Local, toca no ficheiro.", style = MaterialTheme.typography.bodySmall)
             error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
         }
     }
 }
 
-/** Cartao de um ficheiro do portatil: descarrega para a app e abre (num APK, abre o instalador do Android). */
+/** Cartao de um ficheiro do portatil: descarrega para a app e abre (um APK fica nas Transferencias). */
 @Composable
 fun LaptopFileCard(vm: ChatViewModel, folder: String, name: String) {
     val ctx = LocalContext.current
@@ -96,7 +107,7 @@ fun LaptopFileCard(vm: ChatViewModel, folder: String, name: String) {
         progress = 0; error = null
         scope.launch {
             vm.fetchLaptopFile(folder, name) { progress = it }
-                .onSuccess { error = openFile(ctx, it, share) }
+                .onSuccess { error = if (!share && isApk(name)) { vm.toDownloads(it); showDownloads(ctx) } else openFile(ctx, it, share) }
                 .onFailure { error = it.message ?: "Não consegui descarregar" }
             progress = null
         }
@@ -105,7 +116,7 @@ fun LaptopFileCard(vm: ChatViewModel, folder: String, name: String) {
         Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(name, style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { get(false) }, enabled = progress == null) { Text(if (name.endsWith(".apk", true)) "Instalar" else "Abrir") }
+                Button(onClick = { get(false) }, enabled = progress == null) { Text(if (isApk(name)) "Guardar nas Transferências" else "Abrir") }
                 OutlinedButton(onClick = { get(true) }, enabled = progress == null) { Text("Partilhar") }
             }
             progress?.let { p ->

@@ -75,7 +75,7 @@ class ChatLocalApp : Application() {
         }
 
         /** Notificacao "resposta pronta" (so quando a app nao esta visivel). */
-        fun notifyDone(ctx: Context, title: String, text: String, convId: String? = null, apk: java.io.File? = null) {
+        fun notifyDone(ctx: Context, title: String, text: String, convId: String? = null) {
             if (inForeground) return
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -87,13 +87,6 @@ class ChatLocalApp : Application() {
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
                 .setContentIntent(openAppIntent(ctx, convId))
                 .setAutoCancel(true)
-                .apply {
-                    if (apk != null) runCatching {
-                        val u = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fotos", apk)
-                        val i = Intent(Intent.ACTION_VIEW).setDataAndType(u, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
-                        addAction(0, "Instalar", PendingIntent.getActivity(ctx, 2, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
-                    }
-                }
                 .build()
             runCatching { NotificationManagerCompat.from(ctx).notify(DONE_ID, n) }
         }
