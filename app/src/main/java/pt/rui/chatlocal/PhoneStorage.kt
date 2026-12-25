@@ -43,17 +43,18 @@ object PhoneStorage {
         if (!hasAccess(c)) return Info(total, free, false, mapOf("outros" to total - free), emptyList())
         val pm = c.packageManager
         val me = Process.myUserHandle()
-        var code = 0L; var data = 0L; var cache = 0L; var games = 0L
+        // Os totais vem do proprio Android; a lista so tem as apps que se podem abrir (nao se pede para ver todas)
+        val u = s.queryStatsForUser(id, me)
+        var games = 0L
         val apps = pm.getInstalledApplications(0).mapNotNull { a ->
             runCatching {
                 val x = s.queryStatsForPackage(id, a.packageName, me)
-                code += x.appBytes; data += x.dataBytes; cache += x.cacheBytes
                 if (a.category == android.content.pm.ApplicationInfo.CATEGORY_GAME) games += x.appBytes + x.dataBytes - x.cacheBytes
                 App(a.packageName, a.loadLabel(pm).toString(), x.appBytes + x.dataBytes, x.cacheBytes)
             }.getOrNull()
         }.sortedByDescending { it.bytes }
         val e = s.queryExternalStatsForUser(id, me)
-        return Info(total, free, true, split(total - free, code, data, cache, e.totalBytes, e.audioBytes, e.videoBytes, e.imageBytes, e.appBytes, games), apps)
+        return Info(total, free, true, split(total - free, u.appBytes, u.dataBytes, u.cacheBytes, e.totalBytes, e.audioBytes, e.videoBytes, e.imageBytes, e.appBytes, games), apps)
     }
 
     /** Resumo para a pagina do portatil. */
