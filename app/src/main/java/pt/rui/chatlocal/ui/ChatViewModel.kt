@@ -136,6 +136,8 @@ data class UiState(
     /** Copia da conversa em geracao enquanto o utilizador esta noutra conversa. */
     val bg: Conversation? = null,
     val status: String? = null,
+    /** Trabalho num projeto do GitHub: em que passo vai. */
+    val work: WorkStep? = null,
     val attachments: List<Attachment> = emptyList(),
     val addingAttachment: Boolean = false,
     val loadingModels: Boolean = false,
@@ -582,6 +584,7 @@ class ChatViewModel(private val app: Application) {
     private suspend fun askConfirm(tool: McpTool, args: JSONObject): Boolean {
         val d = CompletableDeferred<Boolean>()
         confirmDeferred = d
+        if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "À espera da tua autorização", tool.title, _ui.value.genConvId)
         val details = args.keys().asSequence().joinToString("\n") { k -> "$k: ${args.opt(k)}" }
         _ui.update { it.copy(confirm = ToolConfirm(tool.title, details)) }
         return try {
@@ -724,6 +727,29 @@ class ChatViewModel(private val app: Application) {
     fun toggleTemporary() {
         if (_ui.value.current?.messages?.isNotEmpty() == true) return
         _ui.update { it.copy(temporary = !it.temporary) }
+    }
+
+    val montage = MontageState()
+
+    /** Carregaram num aviso: abre a conversa dele, mesmo que a app ainda esteja a ler as conversas guardadas. */
+    fun openFromNotice(id: String) { viewModelScope.launch { loaded.join(); openChat(id) } }
+
+    /** Mostra em que passo vai o trabalho, no ecra e na notificacao. */
+    private fun setWork(w: WorkStep?) {
+        if (w == _ui.value.work) return
+        _ui.update { it.copy(work = w) }
+        if (w != null) GenerationService.update(app, "${WorkStep.NAMES[w.stage]}: ${w.text}")
+    }
+
+    /** Enquanto uma ferramenta do GitHub trabalha, pergunta ao portatil em que passo vai. */
+    private suspend fun followWork(convId: String) {
+        val t0 = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            delay(4000)
+            val (base, key) = laptopTarget() ?: return
+            val j = safely { JSONObject(laptop.call(base, key, "passo?c=" + java.net.URLEncoder.encode(convId, "UTF-8"))) }.getOrElse { return }   // portatil antigo
+            WorkStep.fromLaptop(j, (android.os.SystemClock.elapsedRealtime() - t0) / 1000 + 3)?.let { setWork(it) }
+        }
     }
 
     fun openChat(id: String) {
@@ -1564,7 +1590,7 @@ class ChatViewModel(private val app: Application) {
             }
             updateAssistant(assistant.id) { it.copy(content = text, toolUses = uses, error = false) }
             val quickDone = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
-            _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null) }
+            _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null, work = null) }
             quickDone?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
             if (uses.any { FILE_MARK.containsMatchIn(it.result) }) syncFiles(conv.id, assistant.id)
             if (_ui.value.voice == VoiceState.THINKING) speakForVoice(text)
@@ -1597,6 +1623,12 @@ class ChatViewModel(private val app: Application) {
     suspend fun laptopAction(action: String, service: String = ""): Result<String> = safely {
         val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
         laptop.action(base, key, action, service)
+    }
+
+    /** O que se pode limpar no portatil, com os tamanhos. */
+    suspend fun laptopCleanable(): Result<List<JSONObject>> = safely {
+        val (base, key) = laptopTarget() ?: throw IOException("Configura primeiro o portátil")
+        JSONArray(laptop.call(base, key, "limpar")).let { a -> (0 until a.length()).map { a.getJSONObject(it) } }
     }
 
     /** Espaco em disco do portatil (medido la; ver espaco.py). */
@@ -1642,6 +1674,8 @@ class ChatViewModel(private val app: Application) {
                 }
                 val latest = _ui.value.let { st -> st.current?.takeIf { it.id == convId } ?: st.bg?.takeIf { it.id == convId } ?: st.conversations.firstOrNull { it.id == convId } }
                 if (latest != null && !latest.temporary && _ui.value.genConvId != convId) store.saveLater(latest)
+                val apk = names.lastOrNull { it.endsWith(".apk", true) }?.let { phoneFile(convId, it) }?.takeIf { it.isFile }
+                if (apk != null && _ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "APK pronto", "${apk.name}\n${latest?.title.orEmpty()}", convId, apk)
                 toast(if (names.size == 1) "${names[0]} guardado no telemóvel" else "${names.size} ficheiros guardados no telemóvel")
             }.onFailure { toast("O ficheiro ficou no portátil; passa para o telemóvel quando houver ligação") }
         }
@@ -2023,6 +2057,21 @@ class ChatViewModel(private val app: Application) {
             var stopped = false
             val toolUses = mutableListOf<ToolUse>()
             var lastUi = 0L
+            var aliveAt = android.os.SystemClock.elapsedRealtime()
+            var inTool = false
+            // Se nada acontece ha muito tempo, avisa em vez de deixar o telemovel calado
+            val stall = viewModelScope.launch {
+                var told = false
+                while (true) {
+                    delay(30_000)
+                    val quiet = (android.os.SystemClock.elapsedRealtime() - aliveAt) / 60_000
+                    if (quiet < (if (inTool) 14 else 8)) { told = false; continue }
+                    if (told) continue
+                    told = true
+                    AppLog.i("sem novidades ha $quiet minutos")
+                    if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "Parece encravado", "Há $quiet minutos sem novidades. Abre a app para veres ou parares.", conv.id)
+                }
+            }
             var firstAt = 0L
             var usage = 0
             var err: String? = null
@@ -2173,6 +2222,7 @@ class ChatViewModel(private val app: Application) {
                                 if (now - lastUi > 50) text.toString() to think.toString() else null
                             }
                             if (snap != null) {
+                                aliveAt = android.os.SystemClock.elapsedRealtime()
                                 lastUi = now
                                 updateAssistant(assistant.id) { it.copy(content = snap.first, thinking = snap.second) }
                             }
@@ -2356,6 +2406,9 @@ class ChatViewModel(private val app: Application) {
                                 "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
                             else -> {
                                 setStatus("A usar: ${tool.title}…")
+                                aliveAt = android.os.SystemClock.elapsedRealtime(); inTool = true
+                                WorkStep.start(tool.callName, tool.title)?.let { setWork(it) }
+                                val follow = if (tool.callName == "github_compilar" || tool.callName == "github_rever") viewModelScope.launch { followWork(conv.remoteId?.takeIf { conv.fromLaptop } ?: conv.id) } else null
                                 if (tool.callName.startsWith("email_")) leuEmail = true
                                 val toolAt = android.os.SystemClock.elapsedRealtime()
                                 try {
@@ -2368,10 +2421,14 @@ class ChatViewModel(private val app: Application) {
                                 } catch (e: Exception) {
                                     AppLog.e("ferramenta ${tool.callName} ao fim de ${android.os.SystemClock.elapsedRealtime() - toolAt} ms: ${e.message}")
                                     ("Erro ao usar o conector: ${e.message}") to false
+                                } finally {
+                                    follow?.cancel()
+                                    inTool = false; aliveAt = android.os.SystemClock.elapsedRealtime()
                                 }
                             }
                         }
                         if (outcome.first.startsWith("AINDA A ")) waiting = true
+                        if (tool != null) WorkStep.end(tool.callName, outcome.first)?.let { setWork(it) }
                         toolUses += ToolUse(tool?.title ?: pc.name, args.toString(), outcome.first.take(3000), outcome.second)
                         updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
                         payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(28000)))
@@ -2402,6 +2459,7 @@ class ChatViewModel(private val app: Application) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
                 if (stopAsked) stopped = true
+                stall.cancel()
                 watcher.cancel()
                 if (qwenPaused) viewModelScope.launch { laptopAction("retomar-llama") }
                 _ui.update { it.copy(laptopBusy = null) }
@@ -2431,15 +2489,16 @@ class ChatViewModel(private val app: Application) {
                 AppLog.i("resposta: ${finalText.length} caracteres em $genMs ms, modelo $realModel" + (if (stopped) ", parada por ti" else "") + (if (toolUses.isEmpty()) "" else ", ${toolUses.size} ferramentas") + (err?.let { ", erro: $it" } ?: ""))
                 if (err != null && !failed) toast("Resposta interrompida: $err")
                 val done = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
-                _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null) }
+                _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null, work = null) }
                 done?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
                 call = null
                 GenerationService.stop(app)
                 val s = _ui.value.settings
-                if (s.notifications && finalText.isNotBlank() && done != null) {
-                    ChatLocalApp.notifyDone(app, done.title, speakable(finalText).take(300))
-                } else if (s.notifications && failed) {
-                    ChatLocalApp.notifyDone(app, "A resposta falhou", (err ?: "Erro desconhecido").take(200))
+                if (s.notifications && finalText.isNotBlank() && done != null && !stopped) {
+                    val what = WorkStep.summary(toolUses)
+                    ChatLocalApp.notifyDone(app, what ?: done.title, (if (what != null) done.title + "\n" else "") + speakable(finalText).take(300), conv.id)
+                } else if (s.notifications && failed && !stopped) {
+                    ChatLocalApp.notifyDone(app, "A resposta falhou", (err ?: "Erro desconhecido").take(200), conv.id)
                 }
                 if (_ui.value.voice == VoiceState.THINKING) {
                     speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)

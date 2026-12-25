@@ -10,6 +10,7 @@ Endereco: http://<portatil>:8765/mcp  (protegido pela "token" do config.json)
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import base64
 import io
 import json
@@ -1250,6 +1251,7 @@ def github_escrever(repositorio: str = "", caminho: str = "", conteudo: str = ""
     c = _gravar_repo(repo, git, sha, dentro, conteudo.encode("utf-8"), dados, mensagem, ramo)
     _lembrar_repo(repo)
     _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual if atual or (sha and not dentro) else None, conteudo.encode("utf-8"))
+    _passo("codigo", f"Gravei {git.rsplit('/', 1)[-1]}")
     return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''}. Para obter o APK com esta alteracao usa github_compilar." + nota
 
 
@@ -1316,6 +1318,7 @@ def github_editar(repositorio: str = "", caminho: str = "", procurar: str = "", 
     c = _gravar_repo(repo, git, sha, dentro, final, dados, mensagem or f"Altera {(dentro or git).split('/')[-1]}", ramo)
     _lembrar_repo(repo)
     _historico("github", {"repo": repo, "git": git, "dentro": dentro, "ramo": ramo}, atual, final)
+    _passo("codigo", f"Alterei {git.rsplit('/', 1)[-1]}")
     return f"Commit {c[:7]} feito em {repo}: {git}{'/' + dentro if dentro else ''} alterado. Se nao faltar mais nenhuma alteracao, usa github_compilar para obter o APK." + nota
 
 
@@ -1362,7 +1365,7 @@ async def github_compilar(projeto: str = "", repositorio: str = "") -> str:
     github_editar e volta a chama-la. projeto = nome do projeto (ex.: 'raspadinha'). Se o projeto nao tiver ficheiro de compilacao, esta ferramenta cria-o."""
     origem, projeto = _contexto_conversa()[2], _da_conversa(projeto or repositorio)
     # O Open WebUI desiste de uma ferramenta ao fim de 5 minutos; a app do telemovel espera 15
-    return await asyncio.to_thread(_compilar, projeto, 240 if origem == "web" else 720)
+    return await asyncio.to_thread(lambda: _fim_passo("compilar", _compilar(projeto, 240 if origem == "web" else 720)))
 
 
 def _falta_kotlin(repo: str, ramo: str) -> str:
@@ -1383,6 +1386,58 @@ def _falta_kotlin(repo: str, ramo: str) -> str:
     return ("NAO COMPILEI: o projeto tem codigo Kotlin (.kt) mas falta o plugin de Kotlin. Assim compilava sem erros, mas a app fechava-se logo ao abrir, porque o codigo nao entrava no APK. "
             "Em app/build.gradle.kts, dentro de plugins { }, junta a linha: id(\"org.jetbrains.kotlin.android\") version \"1.9.24\" . No fim do mesmo ficheiro, numa linha nova, junta: kotlin { jvmToolchain(17) } . "
             "Depois chama github_compilar outra vez.")
+
+
+# ---- em que passo vai o trabalho num projeto (mostrado na app e no chat do PC) ----
+_PASSOS: dict = {}      # pasta da conversa -> {etapa, texto, erro, t}
+_EM_REVISAO = contextvars.ContextVar("em_revisao", default=False)
+
+
+def _passo(etapa: str, texto: str, erro: bool = False) -> None:
+    try:
+        if len(_PASSOS) > 60:
+            for k in sorted(_PASSOS, key=lambda k: _PASSOS[k]["t"])[:30]:
+                _PASSOS.pop(k, None)
+        _PASSOS[_contexto_conversa()[0]] = {"etapa": "rever" if _EM_REVISAO.get() else etapa, "texto": texto[:140], "erro": erro, "t": time.time()}
+    except Exception as e:
+        print("passo:", e)
+
+
+def _com_idade(p: dict | None) -> dict:
+    return {**p, "ha": int(time.time() - p["t"])} if p else {}
+
+
+def _fim_passo(etapa: str, res: str) -> str:
+    """Como acabou a compilacao ou a revisao, para se ver sem ler a resposta."""
+    if res.startswith("AINDA A "):
+        return res
+    if m := re.search(r"PAROU NA ETAPA (\d) DE 5, ([^:.]+)", res):
+        _passo("rever", f"A revisão encontrou o que corrigir (etapa {m[1]} de 5)", True)
+    elif res.startswith("PAROU"):
+        _passo(etapa, "O GitHub não acabou a compilação", True)
+    elif res.startswith(("A COMPILACAO FALHOU", "NAO COMPILEI", "NAO HA APK", "A compilacao terminou")):
+        _passo(etapa, "A compilação falhou: a corrigir", True)
+    elif res.startswith("REVISAO COMPLETA"):
+        _EM_REVISAO.set(False)
+        _passo("entregar", "Revisto e pronto")
+    elif "FALTA A REVISAO" in res:
+        _passo("compilar", "APK compilado, falta rever")
+    elif "Compilado com sucesso" in res or "ja estava compilado" in res:
+        _passo("entregar", "APK pronto")
+    return res
+
+
+def _a_fazer(repo: str, run: dict) -> str:
+    """O que a compilacao esta a fazer agora, em portugues."""
+    if run["status"] != "in_progress":
+        return "À espera de vez no GitHub"
+    try:
+        js = _gh("GET", f"/repos/{repo}/actions/runs/{run['id']}/jobs").json().get("jobs") or []
+        n = next((s["name"] for j in js for s in j.get("steps") or [] if s.get("status") == "in_progress"), "")
+    except Exception:
+        n = ""
+    m = _ha_minutos(run)
+    return "A compilar no GitHub" + (f" há {m} min" if m else "") + (f" ({n[:50]})" if n else "")
 
 
 def _ha_minutos(run: dict) -> int:
@@ -1414,6 +1469,7 @@ def _antes_de_compilar(repo: str, sha: str) -> str:
 def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = True) -> str:
     """entregar=False: so interessa saber se compila; devolve 'COMPILOU <numero da compilacao>'."""
     fim = time.time() + espera
+    _passo("compilar", "A preparar a compilação")
     repo = _achar_repo(projeto)
     nome, ramo = repo["full_name"], repo.get("default_branch") or "main"
     if falta := _falta_kotlin(nome, ramo):
@@ -1481,7 +1537,11 @@ def _compilar(projeto: str, espera: float, passo: float = 6, entregar: bool = Tr
         if partidos := _antes_de_compilar(nome, sha):
             return partidos
         run = lancar()
+    voltas = 0
     while run and run["status"] != "completed" and time.time() < fim:
+        if voltas % 4 == 0:
+            _passo("compilar", _a_fazer(nome, run))
+        voltas += 1
         time.sleep(passo)
         run = _gh("GET", f"/repos/{nome}/actions/runs/{run['id']}").json()
     if run and run["status"] != "completed" and (parado := _ha_minutos(run)) >= 20:
@@ -1554,6 +1614,7 @@ def _modelo_revisor():
                     "messages": [{"role": "system", "content": sis}, {"role": "user", "content": ped}]})
                 r.raise_for_status()
                 return limpo(r.json()["choices"][0]["message"].get("content"))
+            q4.onde = "8081"
             return nome, q4
     except httpx.HTTPError:
         pass
@@ -1573,6 +1634,56 @@ def _modelo_revisor():
         r.raise_for_status()
         return limpo(r.json()["message"].get("content"))
     return nome, ol
+
+
+PROVA_REVISAO = Path.home() / "IA-Local-registos" / "prova-revisao.json"
+
+
+def _provas() -> dict:
+    try:
+        return json.loads(PROVA_REVISAO.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _confia(modelo: str) -> bool:
+    """Na prova com codigo conhecido, o modelo apontou erros em codigo certo? Entao as suspeitas dele passam a notas e nao travam a revisao."""
+    p = _provas().get(modelo)
+    return not p or p["falsos"] * 2 < p["certos"]
+
+
+def provar_revisao() -> dict:
+    """Mede a leitura (etapa 3) com os modelos deste portatil: codigo com um erro conhecido e codigo certo. Fica em prova-revisao.json."""
+    if not _a_rever.acquire(blocking=False):
+        return {"erro": "ha uma revisao a decorrer"}
+    try:
+        res = _provas()
+        nome, perguntar = _modelo_revisor()
+        vai = [(nome, perguntar)]
+        parou = False
+        if "8081" in getattr(perguntar, "onde", ""):
+            for m in vai:
+                res[m[0]] = {**revisao.prova(m[1]), "quando": time.strftime("%Y-%m-%d %H:%M"), "versao": revisao.VERSAO_PROVA}
+            # O Automatico usa o modelo rapido nos projetos do GitHub: mede-se esse tambem, com a placa livre
+            libertar_gpu(True)
+            parou, vai = True, []
+            for _ in range(10):
+                time.sleep(3)
+                n2, p2 = _modelo_revisor()
+                if n2 != nome:
+                    vai = [(n2, p2)]
+                    break
+        try:
+            for n2, p2 in vai:
+                res[n2] = {**revisao.prova(p2), "quando": time.strftime("%Y-%m-%d %H:%M"), "versao": revisao.VERSAO_PROVA}
+        finally:
+            if parou:
+                retomar_llama()
+        PROVA_REVISAO.parent.mkdir(parents=True, exist_ok=True)
+        PROVA_REVISAO.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        return res
+    finally:
+        _a_rever.release()
 
 
 def _codigo_do_commit(repo: str, sha: str) -> dict:
@@ -1719,6 +1830,7 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
                 (f"Se depois de leres o codigo tiveres a certeza de que uma nao e um problema, dispensa-a com aceitar='codigo: razao' (ex.: aceitar='{next(a['id'] for a in ab if not a['certo'])}: so se usa nos testes'); o Rui ve essa lista. " if disp else "") +
                 f"Depois chama {outra}. O que ja passou nao se repete.")
 
+    _passo("rever", "1 de 5: a ver as ligações entre ficheiros")
     fs = _codigo_do_commit(repo, sha)
     feitas = []
     nav = getattr(pessoal, "navegador", None)
@@ -1769,6 +1881,7 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
                     est.gravar()
                 return respostas[chave]
             for k, c in enumerate(falta):
+                _passo("rever", f"3 de 5: a ler {c.rsplit('/', 1)[-1]} ({len(alvo) - len(falta) + k + 1} de {len(alvo)})")
                 antes = lidos.get(c) or {}
                 voltas = int(antes.get("voltas") or 0) + 1
                 try:
@@ -1777,7 +1890,8 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
                     return f"AINDA A REVER {repo}: etapa 3, li {len(alvo) - len(falta) + k} de {len(alvo)} ficheiros. Chama ja {outra} para continuar; nao digas que esta pronto."
                 respostas.clear()
                 # A terceira leitura do mesmo ficheiro ja nao trava: um modelo pequeno arranja sempre mais qualquer coisa para apontar
-                lidos[c] = {"v": impressao(c), "voltas": voltas, "achados": novos if voltas < 3 else [], "notas": novos if voltas >= 3 else []}
+                trava = voltas < 3 and _confia(nome_m)
+                lidos[c] = {"v": impressao(c), "voltas": voltas, "achados": novos if trava else [], "notas": [] if trava else novos}
                 est.d["leitor"] = nome_m
                 est.gravar()
         except (RuntimeError, httpx.HTTPError, KeyError, ValueError) as e:
@@ -1790,6 +1904,7 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
     feitas.append(f"3. Leitura: {len(alvo)} ficheiros lidos por {est.d.get('leitor') or 'modelo local'}, sem erros por resolver." + (f" Ficaram {len(ler) - len(alvo)} por ler (o projeto e grande)." if len(ler) > len(alvo) else ""))
 
     # 4. Uso real
+    _passo("rever", "4 de 5: a usar a app num telemóvel virtual" if android else "4 de 5: a experimentar a página")
     if sem_virtual:
         estado, ach, txt = "nao", [], sem_virtual
     elif android:
@@ -1803,6 +1918,7 @@ def _rever(projeto: str, passo_n: int, aceitar: str, espera: float, passo: float
     feitas.append("4. Uso real: " + txt.lstrip(". ") + "." if estado == "feito" else "4. Uso real: NAO FEITO: " + txt + ".")
 
     # 5. Entrega
+    _passo("rever", "5 de 5: a preparar a entrega")
     entrega = ""
     if android:
         entrega = _compilar(repo, max(30, fim - time.time()), min(passo, 6))
@@ -1831,8 +1947,9 @@ async def github_rever(projeto: str = "", passo: int = 0, aceitar: str = "") -> 
     def f() -> str:
         if not _a_rever.acquire(timeout=5):
             return "Ja ha uma revisao a decorrer. Espera um minuto e chama outra vez com o passo seguinte."
+        _EM_REVISAO.set(True)
         try:
-            return _rever(projeto, passo, aceitar, 230 if origem == "web" else 700)
+            return _fim_passo("rever", _rever(projeto, passo, aceitar, 230 if origem == "web" else 700))
         finally:
             _a_rever.release()
     return await asyncio.to_thread(f)
@@ -4295,6 +4412,10 @@ class ChaveDeAcesso:
             return
         # Aba "Ficheiros" de uma conversa do chat web: /f/web-<id da conversa>/ (o id e um UUID, por isso o endereco nao se adivinha;
         # o Funnel so publica /mcp, /tts, /estado e /stt, por isso isto so abre no portatil e na rede de casa)
+        if path == "/f/passo" and scope.get("method") == "GET":   # em que passo vai o trabalho (chat do PC): so quem sabe o id da conversa
+            p = _com_idade(_PASSOS.get(_pasta_web((query.get("c") or ["-"])[0])))
+            await self._resp(send, 200, json.dumps(p, ensure_ascii=False).encode())
+            return
         if path.startswith("/f/web-") and scope.get("method") == "GET":
             from urllib.parse import unquote as _unq
             import html as _html
@@ -4376,6 +4497,18 @@ class ChaveDeAcesso:
                 await self._resp(send, 200, json.dumps({"resultado": res}, ensure_ascii=False).encode())
             except Exception as e:
                 await self._resp(send, 500, json.dumps({"error": str(e)}, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/prova-revisao") and scope.get("method") == "GET":
+            await self._resp(send, 200, json.dumps({"provas": _provas(), "versao": revisao.VERSAO_PROVA if revisao else 0, "a_medir": _a_rever.locked()}, ensure_ascii=False).encode())
+            return
+        if path.rstrip("/").endswith("/estado/passo") and scope.get("method") == "GET":
+            cid = (query.get("c") or [""])[0]
+            velha, nova = "telemovel-" + _slug(cid), "web-" + _slug("app-" + cid)
+            p = _com_idade(_PASSOS.get("web-" + _slug(cid)) or _PASSOS.get(nova) or _PASSOS.get(velha))
+            await self._resp(send, 200, json.dumps(p, ensure_ascii=False).encode())
+            return
+        if espaco and path.rstrip("/").endswith("/estado/limpar") and scope.get("method") == "GET":
+            await self._resp(send, 200, json.dumps(await asyncio.to_thread(espaco.lista_limpar), ensure_ascii=False).encode())
             return
         if espaco and path.rstrip("/").endswith("/estado/disco") and scope.get("method") == "GET":
             await self._resp(send, 200, json.dumps(await asyncio.to_thread(espaco.estado), ensure_ascii=False).encode())
@@ -4531,6 +4664,11 @@ class ChaveDeAcesso:
                     res = retomar_llama()
                 elif a == "disco" and espaco:
                     res = await asyncio.to_thread(espaco.comecar)
+                elif a == "provar-revisao" and revisao:
+                    threading.Thread(target=provar_revisao, daemon=True).start()
+                    res = "A medir a revisao de codigo."
+                elif a == "limpar" and espaco:
+                    res = await asyncio.to_thread(espaco.limpar, sv)
                 elif a == "energia":
                     res = await asyncio.to_thread(energia_mudar, sv)
                 elif a == "dormir":

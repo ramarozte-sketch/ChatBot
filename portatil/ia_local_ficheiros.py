@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 7.7
+version: 7.8
 """
 import asyncio
 import difflib
@@ -73,6 +73,28 @@ DICA_ZIP = ("[Para entregar ficheiros que ja existem no portatil usa a ferrament
 DICA_REPO = ("[Isto faz-se no projeto do GitHub, com as ferramentas github_*; nao escrevas o codigo no chat nem cries ficheiros soltos. Se e um projeto NOVO, comeca por github_criar_repositorio e escreve tudo nesse; nunca o ponhas dentro do repositorio de outro projeto. Senao: 1) github_listar para ver os ficheiros "
              "(o codigo pode estar dentro de um .zip do repositorio); 2) github_ler no que vais mudar; 3) github_editar, uma vez por zona, com o excerto exato; para ficheiros novos ou um repositorio vazio, github_escrever, um ficheiro de cada vez; 4) no fim, github_compilar, que cria a compilacao se faltar (nao escrevas ficheiros em .github/workflows, nem gradlew, nem imagens .png), "
              "compila e entrega o APK; se responder PAROU, para tu tambem e explica ao Rui. Se devolver erros, corrige-os e compila outra vez; 5) num projeto novo, numa alteracao grande, ou se pedirem para rever ou para nao ter erros: github_rever, que verifica por etapas; corrige o que ela apontar e volta a chama-la com o passo indicado ate dizer REVISAO COMPLETA. Nao uses pc_executar para isto (nem git nem gradle no portatil). So dizes que esta feito o que as ferramentas confirmaram.]")
+
+
+# Mensagem escrita a meio de um trabalho com ferramentas que e para o largar, e nao para o continuar
+LARGA = re.compile(r"^\W*(p[aá]ra\b(?! (de|o|a|os|as|que|ser)\b)|esquece|deixa (estar|isso|l[aá])|cancela|desiste|n[aã]o (fa[cç]as|continues)|stop)\b", re.IGNORECASE)
+
+
+def _a_meio(msgs: list) -> list:
+    """O Open WebUI acaba a resposta no passo seguinte quando chega uma mensagem a meio, e trata-a como um pedido novo. Devolve os pedidos que
+    ficaram por acabar (o mais antigo primeiro), ou nada se a resposta anterior chegou mesmo ao fim."""
+    pedidos, i = [], len(msgs) - 1
+    if i < 2 or msgs[i].get("role") != "user":
+        return []
+    while i > 0:
+        antes = msgs[i - 1]
+        if not (antes.get("role") == "tool" or antes.get("role") == "assistant" and antes.get("tool_calls") and not _texto(antes).strip()):
+            break
+        j = next((k for k in range(i - 1, -1, -1) if msgs[k].get("role") == "user"), None)
+        if j is None:
+            break
+        pedidos.insert(0, _pedido_limpo(_texto(msgs[j])))
+        i = j
+    return [p for p in pedidos if p]
 
 
 # "faz uma revisao completa ao codigo", "garante que o jogo nao tem erros": num projeto do GitHub e a revisao por etapas
@@ -2455,6 +2477,18 @@ class Filter:
             msgs0 = body.get("messages") or []
             u0 = next((m for m in reversed(msgs0) if m.get("role") == "user"), None)
             chat0, tok0, modelo0 = _chat_id(body), _token(), real
+            por_acabar = _a_meio(msgs0) if msgs0 and u0 is msgs0[-1] else []
+            if por_acabar and not LARGA.search(_pedido_limpo(_texto(u0))):
+                usadas = {str((t.get("function") or {}).get("name")) for m in msgs0 for t in m.get("tool_calls") or []}
+                if not body.get("tools"):
+                    body["tool_ids"] = list(dict.fromkeys(list(body.get("tool_ids") or []) + [self.valves.ferramenta_id]))
+                if any("github_" in n for n in usadas) or _e_repo(por_acabar[0], [], False):
+                    _juntar_instrucao(u0, DICA_REPO + _repo_da_conversa(_chat_id(body)))
+                _juntar_instrucao(u0, "\n\n[Escrevi isto a meio do teu trabalho; o pedido que tinhas em maos ainda NAO esta acabado: " + " / ".join(p[:1500] for p in por_acabar[-3:]) +
+                                  ". Continua-o a partir dos resultados que ja tens, sem repetir o que esta feito, e junta o que acabei de pedir.]")
+                body["messages"] = msgs0
+                _log("pedido: mensagem a meio de um trabalho -> continua-se com as duas coisas")
+                return body
             tem_anexos = bool(body.get("files") or (body.get("metadata") or {}).get("files"))
             anexos = (await self._anexos(body)) if tem_anexos else ""
             txt0 = _pedido_limpo(_texto(u0)) if u0 else ""

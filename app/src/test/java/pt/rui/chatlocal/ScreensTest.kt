@@ -117,11 +117,68 @@ class ScreensTest {
         shot("a-meio") { Column { pt.rui.chatlocal.ui.QueuedMessages(q, {}, {}, {}) } }
     }
 
+    private fun photo(w: Int, h: Int, a: Int, b: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { x ->
+        Canvas(x).apply { drawColor(a); drawCircle(w / 2f, h / 2f, minOf(w, h) / 3f, android.graphics.Paint().apply { color = b }) }
+    }
+
+    @Test
+    fun montagem() {
+        val red = 0xFFCC0000.toInt(); val blue = 0xFF0000CC.toInt(); val green = 0xFF00AA00.toInt()
+        val ph = listOf(photo(400, 300, red, blue), photo(300, 600, blue, green), photo(500, 500, green, red)).map { pt.rui.chatlocal.ui.MontagePhoto(it) }
+        // Todas as disposicoes: as fotos nunca se sobrepoem nem saem da imagem, e cada uma fica no seu lugar
+        for (l in pt.rui.chatlocal.ui.MontageLayout.entries) for (f in pt.rui.chatlocal.ui.MontageFormat.entries) for (n in 1..6) for (txt in listOf("", "Feliz Natal a toda a família!")) {
+            val s = pt.rui.chatlocal.ui.MontageSpec(layout = l, format = f, text = txt, textOnTop = n % 2 == 0)
+            val (fr, area) = pt.rui.chatlocal.ui.Montage.frames(s, n, 400)
+            assertEquals(n, fr.size)
+            fr.forEachIndexed { i, r ->
+                assertTrue("$l $f $n $r", r.width() > 20 && r.height() > 20 && r.left >= 0 && r.top >= 0 && r.right <= 400.5f && r.bottom <= 400f * f.h / f.w + 0.5f)
+                fr.drop(i + 1).forEach { o -> assertFalse("$l $f $n", android.graphics.RectF.intersects(r, o)) }
+                area?.let { assertFalse("texto por cima $l $f $n", android.graphics.RectF.intersects(r, it)) }
+            }
+        }
+        val s = pt.rui.chatlocal.ui.MontageSpec(text = "Feliz Natal!", color = 0xFFB3261E.toInt(), font = pt.rui.chatlocal.ui.MontageFont.SERIF)
+        val b = pt.rui.chatlocal.ui.Montage.render(ph, s)
+        assertEquals(2048 to 2048, b.width to b.height)
+        assertEquals(0xFFB3261E.toInt(), b.getPixel(3, 3))
+        val fr = pt.rui.chatlocal.ui.Montage.frames(s, 3, 2048).first
+        assertEquals(listOf(blue, green, red), fr.map { b.getPixel(it.centerX().toInt(), it.centerY().toInt()) })
+        // Arrastar mostra outra parte, sem nunca deixar buracos
+        val r = fr[0]
+        val moved = pt.rui.chatlocal.ui.Montage.moved(ph[0], r, 5000f, 0f, 1f)
+        assertEquals(0f, moved.fx); assertEquals(0.5f, moved.fy)
+        assertEquals(5f, pt.rui.chatlocal.ui.Montage.moved(ph[0], r, 0f, 0f, 99f).zoom)
+        val st = pt.rui.chatlocal.ui.MontageState().apply { photos = ph; spec = s.copy(layout = pt.rui.chatlocal.ui.MontageLayout.FEATURE, corner = 0.03f) }
+        shot("montagem") { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) { pt.rui.chatlocal.ui.MontageEditor(st) } }
+    }
+
+    @Test
+    fun passosDoTrabalho() {
+        val w = pt.rui.chatlocal.ui.WorkStep
+        assertEquals(null, w.start("pc_ler", "x"))
+        assertEquals("Alterar código", w.start("github_editar", "GitHub: alterar código")!!.text)
+        assertTrue(w.end("github_compilar", "A COMPILACAO FALHOU (r/x, commit 1)")!!.error)
+        assertEquals(null, w.end("github_compilar", "AINDA A COMPILAR no GitHub (x)."))
+        assertEquals(3, w.end("github_rever", "REVISAO COMPLETA de r/x")!!.stage)
+        assertEquals(2, w.end("github_rever", "REVISAO DE r/x (commit 1): PAROU NA ETAPA 1 DE 5, ligacoes: 2 coisa(s)")!!.stage)
+        assertEquals("APK compilado, falta rever", w.end("github_compilar", "Compilado com sucesso: r/x. FALTA A REVISAO: x")!!.text)
+        assertEquals(null, w.fromLaptop(JSONObject("""{"etapa":"rever","texto":"x","ha":500}"""), 60))
+        assertEquals("3 de 5", w.fromLaptop(JSONObject("""{"etapa":"rever","texto":"3 de 5","ha":5}"""), 60)!!.text)
+        assertEquals(null, w.fromLaptop(JSONObject("{}"), 60))
+        fun use(r: String) = listOf(pt.rui.chatlocal.data.ToolUse("GitHub: compilar e obter APK", "{}", r, true))
+        assertEquals("APK pronto", w.summary(use("Compilado com sucesso: r/x. Aqui esta")))
+        assertEquals("Ficou por acabar: o GitHub não acabou a compilação", w.summary(use("PAROU: a compilacao")))
+        assertEquals(null, w.summary(emptyList()))
+        shot("passos") { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            pt.rui.chatlocal.ui.WorkStages(pt.rui.chatlocal.ui.WorkStep(1, "A compilar no GitHub há 2 min (Compilar)"))
+            pt.rui.chatlocal.ui.WorkStages(pt.rui.chatlocal.ui.WorkStep(2, "A revisão encontrou o que corrigir (etapa 3 de 5)", true))
+        } }
+    }
+
     @Test
     fun espacoEmDisco() {
         val g = 1_000_000_000L
-        val c = PhoneStorage.split(used = 200 * g, appCode = 30 * g, appData = 50 * g, appCache = 10 * g, ext = 90 * g, audio = 2 * g, video = 40 * g, image = 25 * g, extApp = 8 * g)
-        assertEquals(listOf(70, 25, 38, 10, 40, 2, 15).map { it * g }, c.values.toList())   // apps, fotos, sistema, caches, videos, audio, outros
+        val c = PhoneStorage.split(used = 200 * g, appCode = 30 * g, appData = 50 * g, appCache = 10 * g, ext = 90 * g, audio = 2 * g, video = 40 * g, image = 25 * g, extApp = 8 * g, games = 20 * g)
+        assertEquals(listOf(40, 50, 20, 25, 38, 10, 17).map { it * g }, c.values.toList())   // videos, apps, jogos, fotos, sistema, caches, outros (com o audio)
         assertEquals(200 * g, c.values.sum())
         assertEquals("1,02 TB", pt.rui.chatlocal.ui.diskSize(1_020_000_000_000)); assertEquals("7,4 GB", pt.rui.chatlocal.ui.diskSize(7_400_000_000))
         val i = PhoneStorage.Info(256 * g, 56 * g, true, c, listOf(PhoneStorage.App("a", "WhatsApp", 21 * g, 900_000_000), PhoneStorage.App("b", "Jogo com um nome bastante comprido para uma linha", 14 * g, 0), PhoneStorage.App("c", "YouTube", 3 * g, 2 * g)))
@@ -129,7 +186,7 @@ class ScreensTest {
         shot("disco-telemovel") { androidx.compose.foundation.layout.Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { pt.rui.chatlocal.ui.PhoneDisk(i) } }
         shot("disco-sem-acesso") { Column(Modifier.padding(16.dp)) { pt.rui.chatlocal.ui.PhoneDisk(i.copy(access = false, cats = mapOf("outros" to 200 * g))) } }
         val d = JSONObject("""{"quando":1798100000,"discos":[{"raiz":"C:\\","total":1023000000000,"livre":212000000000,"nao_medido":31000000000,
-            "categorias":{"ia":214000000000,"ia_prog":48000000000,"apps":236000000000,"pessoais":151000000000,"sistema":62000000000,"caches":38000000000,"outros":31000000000},
+            "categorias":{"ia":214000000000,"ia_prog":48000000000,"apps":96000000000,"jogos":140000000000,"pessoais":151000000000,"sistema":62000000000,"caches":38000000000,"outros":31000000000},
             "pastas":[{"n":"ChatBotIA","b":262000000000,"c":"ia_prog","f":[{"n":"IA-Local","b":262000000000,"c":"ia_prog","f":[]}]},{"n":"Users","b":290000000000,"c":"outros","f":[]}],
             "maiores":[{"p":"C:\\ChatBotIA\\IA-Local\\modelos-q4\\qwen4.basalt","b":36000000000,"c":"ia","t":1}]}]}""")
         shot("disco-portatil") { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { pt.rui.chatlocal.ui.LaptopDisk(d) } }

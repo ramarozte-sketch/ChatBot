@@ -107,6 +107,10 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
             BackHandler { screen = "chat" }
             ImagesScreen(vm, st, onBack = { screen = "chat" })
         }
+        "montage" -> {
+            BackHandler { screen = "chat" }
+            MontageScreen(vm, onBack = { screen = "chat" }, onAttached = { screen = "chat" })
+        }
         "videos" -> {
             BackHandler { screen = "chat" }
             VideoScreen(vm, st, onBack = { screen = "chat" })
@@ -116,6 +120,7 @@ fun ChatApp(vm: ChatViewModel, sharedText: String?) {
             openSettings = { screen = "settings" },
             openImages = { screen = "images" },
             openVideos = { screen = "videos" },
+            openMontage = { screen = "montage" },
             openLaptop = { screen = "laptop" },
         )
     }
@@ -129,6 +134,7 @@ private fun ChatScreen(
     openSettings: () -> Unit,
     openImages: () -> Unit,
     openVideos: () -> Unit,
+    openMontage: () -> Unit,
     openLaptop: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -266,6 +272,7 @@ private fun ChatScreen(
                         onVoiceMode = { startVoiceMode() },
                         onGitHub = { githubDialog = true },
                         onImage = { vm.setImagePrompt(input); openImages() },
+                        onMontage = openMontage,
                         modifier = Modifier,
                     )
                   }
@@ -847,6 +854,7 @@ private fun MessageList(
                         sources = sources,
                         streaming = streaming && isLast,
                         status = if (isLast) st.status else null,
+                        work = if (isLast && streaming) st.work else null,
                         canRegenerate = isLast && !streaming,
                         canCloud = isLast && !streaming && st.settings.hasCloud && !m.displayed().model.startsWith(CLOUD_PREFIX),
                         speaking = st.speakingId == m.id,
@@ -965,6 +973,7 @@ private fun AssistantMessage(
     sources: List<Source>,
     streaming: Boolean,
     status: String?,
+    work: WorkStep? = null,
     canRegenerate: Boolean,
     canCloud: Boolean,
     speaking: Boolean,
@@ -1031,6 +1040,8 @@ private fun AssistantMessage(
         if (m.shown == -1 && m.toolUses.isNotEmpty()) {
             ToolUsesView(m.toolUses)
         }
+
+        work?.let { WorkStages(it) }
 
         if (answer.isBlank() && streaming) {
             if (thinking.isEmpty() || status != null) {
@@ -1300,6 +1311,7 @@ private fun Composer(
     onVoiceMode: () -> Unit,
     onGitHub: () -> Unit,
     onImage: () -> Unit,
+    onMontage: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val ctx = LocalContext.current
@@ -1477,6 +1489,11 @@ private fun Composer(
                                 text = { Text("Gerar imagem") },
                                 leadingIcon = { Icon(Icons.Outlined.Brush, null) },
                                 onClick = { attachMenu = false; onImage() },
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Montagem de fotografias") },
+                                leadingIcon = { Icon(Icons.Outlined.GridView, null) },
+                                onClick = { attachMenu = false; onMontage() },
                             )
                             DropdownMenuItem(
                                 text = { Text("Página web (link)") },

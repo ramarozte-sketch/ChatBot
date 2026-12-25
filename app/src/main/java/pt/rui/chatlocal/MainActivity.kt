@@ -79,6 +79,7 @@ class MainActivity : FragmentActivity() {
 
     /** Atalhos do ecra inicial e conteudo partilhado de outras apps. Devolve texto partilhado, se houver. */
     private fun handleIntent(i: Intent?): String? {
+        i?.getStringExtra(ChatLocalApp.EXTRA_CONV)?.let { id -> i.removeExtra(ChatLocalApp.EXTRA_CONV); vm.openFromNotice(id) }
         when (i?.action) {
             ACTION_NEW, ACTION_VOICE, ACTION_IMAGE -> vm.setPendingAction(i.action)
             // Tecla lateral / gesto de assistente: abre logo o modo de voz

@@ -65,13 +65,17 @@ class ChatLocalApp : Application() {
         /** Ja se decidiu bloquear neste processo? Rodar o ecra recria a Activity e nao deve voltar a pedir a impressao digital. */
         @Volatile var lockDecided = false
 
-        fun openAppIntent(ctx: Context): PendingIntent {
+        const val EXTRA_CONV = "conversa"
+
+        /** Abre a app; com [convId], logo na conversa de que o aviso fala. */
+        fun openAppIntent(ctx: Context, convId: String? = null): PendingIntent {
             val i = Intent(ctx, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-            return PendingIntent.getActivity(ctx, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            if (convId != null) i.putExtra(EXTRA_CONV, convId)
+            return PendingIntent.getActivity(ctx, if (convId == null) 0 else 1, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         }
 
         /** Notificacao "resposta pronta" (so quando a app nao esta visivel). */
-        fun notifyDone(ctx: Context, title: String, text: String) {
+        fun notifyDone(ctx: Context, title: String, text: String, convId: String? = null, apk: java.io.File? = null) {
             if (inForeground) return
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
@@ -81,8 +85,15 @@ class ChatLocalApp : Application() {
                 .setContentTitle(title)
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(text))
-                .setContentIntent(openAppIntent(ctx))
+                .setContentIntent(openAppIntent(ctx, convId))
                 .setAutoCancel(true)
+                .apply {
+                    if (apk != null) runCatching {
+                        val u = androidx.core.content.FileProvider.getUriForFile(ctx, "${ctx.packageName}.fotos", apk)
+                        val i = Intent(Intent.ACTION_VIEW).setDataAndType(u, "application/vnd.android.package-archive").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                        addAction(0, "Instalar", PendingIntent.getActivity(ctx, 2, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    }
+                }
                 .build()
             runCatching { NotificationManagerCompat.from(ctx).notify(DONE_ID, n) }
         }

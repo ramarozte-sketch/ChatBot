@@ -297,6 +297,145 @@ def ler(caminho: str, ficheiros: dict, perguntar) -> list:
     return ach
 
 
+# ---------------- prova: quantos erros conhecidos encontra, e quantos inventa ----------------
+
+VERSAO_PROVA = 1
+# (nome, linguagem, codigo, texto da linha com o erro ou "" se o codigo estiver certo)
+PROVAS = [
+    ("forca do lancador", "kt", """class Lancador {
+    private var forca = 0f
+    private var aCarregar = false
+    fun tocar() { aCarregar = true }
+    fun passo(dt: Float) {
+        if (aCarregar) forca = (forca + dt * 2f).coerceAtMost(1f)
+    }
+    fun largar(bola: Bola) {
+        aCarregar = false
+        forca = 0f
+        bola.vy = -forca * 1800f
+    }
+}
+class Bola { var x = 0f; var y = 0f; var vx = 0f; var vy = 0f }""", "bola.vy = -forca * 1800f"),
+    ("fim da lista", "kt", """class Cobra {
+    val corpo = ArrayList<Pair<Int, Int>>()
+    init { corpo.add(5 to 5); corpo.add(4 to 5) }
+    fun cabeca() = corpo[0]
+    fun bateuNoCorpo(): Boolean {
+        val c = cabeca()
+        for (i in 1..corpo.size) {
+            if (corpo[i] == c) return true
+        }
+        return false
+    }
+}""", "for (i in 1..corpo.size) {"),
+    ("vidas nunca acabam", "js", """let vidas = 3, pontos = 0, estado = 'jogo';
+function perdeVida() {
+  vidas = vidas - 1;
+  if (vidas = 0) {
+    estado = 'fim';
+    guardaRecorde(pontos);
+  }
+}
+function guardaRecorde(p) {
+  const r = Number(localStorage.getItem('recorde') || 0);
+  if (p > r) localStorage.setItem('recorde', String(p));
+}""", "if (vidas = 0) {"),
+    ("media sem notas", "py", """def media(notas):
+    total = 0
+    for n in notas:
+        total += n
+    return total / len(notas)
+
+
+def resumo(alunos):
+    # um aluno novo ainda nao tem notas: {"nome": "Ana", "notas": []}
+    return {a["nome"]: round(media(a["notas"]), 1) for a in alunos}
+""", "return total / len(notas)"),
+    ("som que se acumula", "js", """const botao = document.getElementById('jogar');
+let ciclo = null;
+function desenha() { /* desenha o ecra */ }
+function comecar() {
+  ciclo = setInterval(desenha, 16);
+}
+function pausar() {
+  clearInterval(ciclo);
+}
+botao.addEventListener('click', comecar);   // o botao fica visivel e pode ser carregado varias vezes
+""", "ciclo = setInterval(desenha, 16);"),
+    ("certo: placar", "kt", """class Placar {
+    var pontos = 0
+        private set
+    var recorde = 0
+        private set
+    fun somar(n: Int) {
+        if (n <= 0) return
+        pontos += n
+        if (pontos > recorde) recorde = pontos
+    }
+    fun novoJogo() { pontos = 0 }
+}""", ""),
+    ("certo: relogio", "js", """let ciclo = null;
+function tique() { document.title = new Date().toLocaleTimeString('pt-PT'); }
+function ligar() {
+  if (ciclo !== null) return;
+  ciclo = setInterval(tique, 1000);
+}
+function desligar() {
+  if (ciclo === null) return;
+  clearInterval(ciclo);
+  ciclo = null;
+}
+ligar();""", ""),
+    ("certo: leitura", "py", """import json
+from pathlib import Path
+
+
+def ler_definicoes(caminho):
+    try:
+        d = json.loads(Path(caminho).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return d if isinstance(d, dict) else {}
+
+
+def volume(caminho):
+    v = ler_definicoes(caminho).get("volume", 50)
+    return max(0, min(100, int(v))) if isinstance(v, (int, float)) else 50
+""", ""),
+    ("certo: fila", "kt", """class Fila(private val maximo: Int = 20) {
+    private val itens = ArrayDeque<String>()
+    @Synchronized fun por(s: String): Boolean {
+        if (itens.size >= maximo) return false
+        itens.addLast(s)
+        return true
+    }
+    @Synchronized fun tirar(): String? = itens.removeFirstOrNull()
+    @Synchronized fun tamanho() = itens.size
+}""", ""),
+]
+
+
+def prova(perguntar) -> dict:
+    """Passa os exemplos pela mesma leitura dos projetos. Devolve erros encontrados, falsos alarmes e tempo."""
+    import time
+    t0, viu, inventou, falhas = time.time(), [], [], 0
+    for nome, ext, codigo, linha in PROVAS:
+        c = f"src/Exemplo.{ext}"
+        try:
+            ach = ler(c, {c: codigo}, perguntar)
+        except Exception:
+            falhas += 1
+            continue
+        ls = codigo.split("\n")
+        certa = next((i + 1 for i, l in enumerate(ls) if linha and linha in l), 0)
+        if linha and any(abs(a["linha"] - certa) <= 2 for a in ach):   # as vezes aponta a linha ao lado (forca = 0f antes de a usar)
+            viu.append(nome)
+        elif not linha and ach:
+            inventou.append(nome)
+    return {"erros": sum(1 for p in PROVAS if p[3]), "vistos": len(viu), "certos": sum(1 for p in PROVAS if not p[3]), "falsos": len(inventou), "falhas": falhas,
+            "por_ver": [p[0] for p in PROVAS if p[3] and p[0] not in viu], "segundos": round(time.time() - t0)}
+
+
 # ---------------- etapa 4 ----------------
 
 YAML = r"""name: Revisao IA

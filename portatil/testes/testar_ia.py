@@ -436,6 +436,34 @@ def t_chat_qwen4(res):
     assert not estranhas, "Mistura de linguas na resposta: " + ", ".join(estranhas)
 
 
+@teste("revisao", "Revisao de codigo: quantos erros conhecidos encontra e quantos inventa", rapido=False)
+def t_revisao(res):
+    h = {"Authorization": f"Bearer {CON_KEY}"}
+    if os.environ.get("GITHUB_ACTIONS"):   # sem placa grafica demorava uma hora
+        return "saltado"
+    try:
+        d = httpx.get(CON + "/estado/prova-revisao", headers=h, timeout=20).json()
+    except ValueError:
+        d = {}
+    if "versao" not in d:
+        res["detalhe"] = "os conectores ainda nao sabem isto"
+        return "saltado"
+    if INSTALACAO and any(p.get("versao") == d["versao"] for p in d["provas"].values()):
+        return "saltado"   # ja foi medido neste portatil: so se repete no teste completo
+    httpx.post(CON + "/estado/acao?a=provar-revisao", headers=h, timeout=20)
+    time.sleep(3)
+    fim = time.time() + 900
+    while time.time() < fim:
+        d = httpx.get(CON + "/estado/prova-revisao", headers=h, timeout=20).json()
+        if not d.get("a_medir"):
+            break
+        time.sleep(5)
+    res["dados"] = d.get("provas") or {}
+    assert res["dados"], "A medicao nao deu resultado"
+    res["detalhe"] = "; ".join(f"{m}: encontrou {p['vistos']} de {p['erros']} erros, {p['falsos']} falso(s) alarme(s) em {p['certos']} ficheiros certos, {p['segundos']} s" +
+                               (f", {p['falhas']} sem resposta" if p.get("falhas") else "") for m, p in res["dados"].items())
+
+
 # Palavras que nao existem em portugues mas aparecem quando o modelo mistura espanhol/ingles
 _ESTRANGEIRAS = {"conocida", "conocido", "también", "muy", "pero", "ciudad", "playa", "playas", "aguas", "hermosa", "hermoso",
                  "nuestro", "nuestra", "puede", "tiene", "donde", "cuando", "julio", "agosto", "julyo", "junho de", "the", "and",
@@ -796,7 +824,7 @@ def t_ficheiro(res):
 
 
 # Depois de instalar: o essencial, em poucos minutos
-T_INSTALACAO = [t_servicos, t_modelos, t_chat_auto, t_ficheiro, t_mcp, t_imagem]
+T_INSTALACAO = [t_servicos, t_modelos, t_chat_auto, t_ficheiro, t_mcp, t_imagem, t_revisao]
 TESTES = [t_servicos, t_modelos, t_chat_auto, t_chat_qwen4, t_velocidade, t_contexto, t_mcp, t_rss, t_html_criar, t_html_editar, t_anexo,
           t_casa, t_desligar, t_excel, t_word, t_pptx, t_pdf, t_csv, t_web, t_noticias, t_imagem, t_editar_foto]
 

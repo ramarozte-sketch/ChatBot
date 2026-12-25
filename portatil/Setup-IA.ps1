@@ -3450,14 +3450,14 @@ if (-not (Test-Path $pyT) -or -not (Test-Path $scT)) { Aviso "Teste ignorado: fa
 else {
   $eapT = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
   try {
-    Write-Host "  A experimentar a IA (2 a 7 minutos)..."; Emitir 'INFO' 'Ja esta instalado. A experimentar a IA (2 a 7 minutos)'
+    Write-Host "  A experimentar a IA (2 a 7 minutos; na primeira vez ate 15, para medir a revisao de codigo)..."; Emitir 'INFO' 'Ja esta instalado. A experimentar a IA (2 a 7 minutos)'
     if ($apiKey) { $env:IA_OW_KEY = [string]$apiKey }
     $env:IA_CON_KEY = [string]$tokenConectores; $env:PYTHONIOENCODING = 'utf-8'; $env:PYTHONUTF8 = '1'
     $descT = ''; $okT = 0; $malT = 0
     $null | & $pyT -u $scT --instalacao 2>&1 | ForEach-Object {
       $l = [string]$_
       if ($l -match '^>> (.+)$') { $descT = $Matches[1]; Emitir 'INFO' "A experimentar: $descT" }
-      elseif ($l -match '^\s+OK \((.+?) s\)') { $okT++; Ok "$descT ($($Matches[1]) s)" }
+      elseif ($l -match '^\s+OK \((.+?) s\)\s*(.*)$') { $okT++; Ok ("$descT ($($Matches[1]) s) $($Matches[2])").Trim() }
       elseif ($l -match '^\s+(?:FALHOU|ERRO) \(.+? s\)\s*(.*)$') { $malT++; Aviso "$descT - FALHOU: $($Matches[1])" }
       elseif ($l -match '^\s+saltado') { }
       elseif ($l -match 'chave API') { Aviso $l }

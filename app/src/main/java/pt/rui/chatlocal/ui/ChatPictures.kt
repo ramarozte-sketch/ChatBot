@@ -84,7 +84,7 @@ fun pictureBitmap(p: ChatPicture, maxSide: Int): ImageBitmap? {
     return bmp
 }
 
-private suspend fun savePicture(ctx: Context, p: ChatPicture): Boolean = withContext(Dispatchers.IO) {
+internal suspend fun savePicture(ctx: Context, p: ChatPicture): Boolean = withContext(Dispatchers.IO) {
     runCatching {
         if (Build.VERSION.SDK_INT < 29) error("Android antigo")
         val data = p.bytes() ?: error("sem dados")
@@ -98,7 +98,7 @@ private suspend fun savePicture(ctx: Context, p: ChatPicture): Boolean = withCon
     }.isSuccess
 }
 
-private suspend fun sharePicture(ctx: Context, p: ChatPicture) {
+internal suspend fun sharePicture(ctx: Context, p: ChatPicture) {
     val uri = withContext(Dispatchers.IO) {
         runCatching {
             val f = File(File(ctx.cacheDir, "partilha").apply { mkdirs() }, "imagem_${System.currentTimeMillis()}.${p.ext}")

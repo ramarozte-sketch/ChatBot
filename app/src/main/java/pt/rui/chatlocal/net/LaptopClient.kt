@@ -161,7 +161,7 @@ class LaptopClient {
     suspend fun action(base: String, key: String, action: String, service: String = ""): String = withContext(Dispatchers.IO) {
         val req = Request.Builder().url("$base/estado/acao?a=$action&s=$service")
             .header("Authorization", "Bearer $key").post(ByteArray(0).toRequestBody()).build()
-        val cli = if (action == "atualizar") http.newBuilder().readTimeout(120, TimeUnit.SECONDS).build() else http
+        val cli = if (action == "atualizar" || action == "limpar") http.newBuilder().readTimeout(120, TimeUnit.SECONDS).build() else http
         cli.newCall(req).execute().use { r ->
             val o = runCatching { JSONObject(r.body?.string().orEmpty()) }.getOrElse { JSONObject() }
             if (!r.isSuccessful) throw IOException(o.optString("error").ifBlank { "O portátil respondeu ${r.code}" })

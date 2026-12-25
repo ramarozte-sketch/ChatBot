@@ -40,16 +40,16 @@ import java.util.Locale
 // Uma cor fixa por tipo (claro, escuro); as mesmas da pagina do portatil. Validadas para daltonismo nesta ordem
 private val DISK_COLORS = mapOf(
     "ia" to (0xFF257DE0 to 0xFF338CED), "ia_prog" to (0xFFF47230 to 0xFFE76624), "apps" to (0xFF00B894 to 0xFF00A888),
-    "pessoais" to (0xFFF2A600 to 0xFFD28E05), "fotos" to (0xFFF2A600 to 0xFFD28E05), "sistema" to (0xFFEE7FAC to 0xFFE24D8B),
-    "caches" to (0xFF008A17 to 0xFF0AAC23), "videos" to (0xFF6A4CE2 to 0xFF9887EF), "audio" to (0xFFEC4647 to 0xFFEB6263), "outros" to (0xFF8F8D86 to 0xFF8F8D86),
+    "jogos" to (0xFF6A4CE2 to 0xFF9887EF), "pessoais" to (0xFFF2A600 to 0xFFD28E05), "fotos" to (0xFFF2A600 to 0xFFD28E05), "sistema" to (0xFFEE7FAC to 0xFFE24D8B),
+    "caches" to (0xFF008A17 to 0xFF0AAC23), "videos" to (0xFFEC4647 to 0xFFEB6263), "outros" to (0xFF8F8D86 to 0xFF8F8D86),
 )
 private val LAPTOP_NAMES = linkedMapOf(
-    "ia" to "Modelos de IA", "ia_prog" to "Programas da IA", "apps" to "Aplicações", "pessoais" to "Ficheiros pessoais",
+    "ia" to "Modelos de IA", "ia_prog" to "Programas da IA", "apps" to "Aplicações", "jogos" to "Jogos", "pessoais" to "Ficheiros pessoais",
     "sistema" to "Windows", "caches" to "Temporários e caches", "outros" to "Outros",
 )
 private val PHONE_NAMES = linkedMapOf(
-    "apps" to "Aplicações", "fotos" to "Fotografias", "sistema" to "Android e outros", "caches" to "Caches das aplicações",
-    "videos" to "Vídeos", "audio" to "Áudio", "outros" to "Outros ficheiros",
+    "videos" to "Vídeos", "apps" to "Aplicações", "jogos" to "Jogos", "fotos" to "Fotografias", "sistema" to "Android e outros",
+    "caches" to "Caches das aplicações", "outros" to "Áudio e outros ficheiros",
 )
 
 fun diskSize(b: Long): String {
@@ -123,6 +123,48 @@ private fun DiskRows(rows: List<DiskRow>) {
 private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 
 @Composable
+private fun PhoneCleaner() {
+    val ctx = LocalContext.current
+    var own by remember { mutableStateOf(runCatching { PhoneStorage.ownCache(ctx) }.getOrDefault(0L)) }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(onClick = { PhoneStorage.openCleaner(ctx) }) { Text("Limpar…") }
+        if (own > 1_000_000) OutlinedButton(onClick = { runCatching { PhoneStorage.clearOwnCache(ctx) }; own = runCatching { PhoneStorage.ownCache(ctx) }.getOrDefault(0L) }) { Text("Cache da Chat Local: ${diskSize(own)}") }
+    }
+    Text("«Limpar» abre a limpeza do Android: só ele pode apagar dados de outras aplicações.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+}
+
+/** Limpar o portatil: mostra o que se pode apagar e so apaga o que ficar escolhido. */
+@Composable
+internal fun LaptopCleaner(items: List<JSONObject>?, message: String?, working: Boolean, onClean: (List<String>) -> Unit, onClose: () -> Unit) {
+    var chosen by remember(items) { mutableStateOf(items.orEmpty().filter { it.optBoolean("sim") && it.optLong("b") > 0 }.map { it.optString("k") }.toSet()) }
+    val sum = items.orEmpty().filter { it.optString("k") in chosen }.sumOf { it.optLong("b") }
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text("Limpar o portátil") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Text(message ?: if (items == null) "A ver o que se pode limpar…" else "Escolhe o que queres apagar. Os teus documentos, fotografias e modelos de IA não estão nesta lista.")
+                if (working || items == null && message == null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
+                if (message == null) items?.forEach { x ->
+                    val k = x.optString("k")
+                    val on = x.optLong("b") > 0
+                    Row(Modifier.fillMaxWidth().clickable(enabled = on && !working) { chosen = if (k in chosen) chosen - k else chosen + k }.padding(vertical = 8.dp), verticalAlignment = Alignment.Top) {
+                        Checkbox(checked = k in chosen, onCheckedChange = null, enabled = on && !working)
+                        Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                            Text(x.optString("n"), style = MaterialTheme.typography.bodyLarge)
+                            Text(x.optString("d"), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Text(diskSize(x.optLong("b")), style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+            }
+        },
+        confirmButton = { if (message == null) TextButton(enabled = chosen.isNotEmpty() && !working, onClick = { onClean(chosen.toList()) }) { Text(if (sum > 0) "Limpar ${diskSize(sum)}" else "Limpar") } },
+        dismissButton = { TextButton(onClick = onClose) { Text("Fechar") } },
+    )
+}
+
+@Composable
 internal fun PhoneDisk(i: PhoneStorage.Info) {
     val ctx = LocalContext.current
     var all by remember { mutableStateOf(false) }
@@ -134,7 +176,7 @@ internal fun PhoneDisk(i: PhoneStorage.Info) {
         }
         return
     }
-    DiskCard("Telemóvel", i.total, i.free, i.cats, PHONE_NAMES)
+    DiskCard("Telemóvel", i.total, i.free, i.cats, PHONE_NAMES) { PhoneCleaner() }
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp)) {
             Text("Aplicações maiores", style = MaterialTheme.typography.titleMedium)
@@ -197,6 +239,20 @@ fun DiskDialog(vm: ChatViewModel, onClose: () -> Unit) {
     var laptopError by remember { mutableStateOf<String?>(null) }
     var tab by remember { mutableIntStateOf(0) }
     var tick by remember { mutableIntStateOf(0) }
+    var cleaning by remember { mutableStateOf(false) }
+    if (cleaning) {
+        var items by remember { mutableStateOf<List<JSONObject>?>(null) }
+        var message by remember { mutableStateOf<String?>(null) }
+        var working by remember { mutableStateOf(false) }
+        LaunchedEffect(Unit) { vm.laptopCleanable().onSuccess { items = it }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; message = "Não consegui ver: ${it.message}" } }
+        LaptopCleaner(items, message, working, onClean = { ks ->
+            working = true
+            scope.launch {
+                message = vm.laptopAction("limpar", ks.joinToString(",")).getOrElse { "O portátil não respondeu a tempo. Pode estar ainda a limpar; vê o espaço daqui a um minuto." }
+                working = false; tick++
+            }
+        }, onClose = { cleaning = false })
+    }
     // Ao voltar das definicoes do Android (acesso dado, cache limpa) le outra vez
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { tick++ }
     LaunchedEffect(tick) {
@@ -242,6 +298,7 @@ fun DiskDialog(vm: ChatViewModel, onClose: () -> Unit) {
                                         else "Ainda por medir",
                                         Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    if (m == null) TextButton(onClick = { cleaning = true }) { Text("Limpar…") }
                                     if (m == null) TextButton(onClick = { scope.launch { vm.laptopAction("disco").onFailure { laptopError = it.message }; delay(800); tick++ } }) { Text("Medir de novo") }
                                 }
                                 LaptopDisk(d)

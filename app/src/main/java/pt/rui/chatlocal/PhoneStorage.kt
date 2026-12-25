@@ -26,11 +26,13 @@ object PhoneStorage {
     }
 
     /** Parte cada tipo sem contar nada duas vezes. [extApp] sao os dados das apps no armazenamento partilhado, ja contados nas apps. */
-    fun split(used: Long, appCode: Long, appData: Long, appCache: Long, ext: Long, audio: Long, video: Long, image: Long, extApp: Long): Map<String, Long> {
-        val apps = (appCode + appData - appCache).coerceAtLeast(0)
+    fun split(used: Long, appCode: Long, appData: Long, appCache: Long, ext: Long, audio: Long, video: Long, image: Long, extApp: Long, games: Long = 0): Map<String, Long> {
+        val all = (appCode + appData - appCache).coerceAtLeast(0)
+        val play = games.coerceIn(0, all)
+        val apps = all - play
         val others = (ext - audio - video - image - extApp).coerceAtLeast(0)
-        val system = (used - apps - appCache - audio - video - image - others).coerceAtLeast(0)
-        return linkedMapOf("apps" to apps, "fotos" to image, "sistema" to system, "caches" to appCache, "videos" to video, "audio" to audio, "outros" to others)
+        val system = (used - all - appCache - audio - video - image - others).coerceAtLeast(0)
+        return linkedMapOf("videos" to video, "apps" to apps, "jogos" to play, "fotos" to image, "sistema" to system, "caches" to appCache, "outros" to others + audio)
     }
 
     fun read(c: Context): Info {
@@ -41,16 +43,17 @@ object PhoneStorage {
         if (!hasAccess(c)) return Info(total, free, false, mapOf("outros" to total - free), emptyList())
         val pm = c.packageManager
         val me = Process.myUserHandle()
-        var code = 0L; var data = 0L; var cache = 0L
+        var code = 0L; var data = 0L; var cache = 0L; var games = 0L
         val apps = pm.getInstalledApplications(0).mapNotNull { a ->
             runCatching {
                 val x = s.queryStatsForPackage(id, a.packageName, me)
                 code += x.appBytes; data += x.dataBytes; cache += x.cacheBytes
+                if (a.category == android.content.pm.ApplicationInfo.CATEGORY_GAME) games += x.appBytes + x.dataBytes - x.cacheBytes
                 App(a.packageName, a.loadLabel(pm).toString(), x.appBytes + x.dataBytes, x.cacheBytes)
             }.getOrNull()
         }.sortedByDescending { it.bytes }
         val e = s.queryExternalStatsForUser(id, me)
-        return Info(total, free, true, split(total - free, code, data, cache, e.totalBytes, e.audioBytes, e.videoBytes, e.imageBytes, e.appBytes), apps)
+        return Info(total, free, true, split(total - free, code, data, cache, e.totalBytes, e.audioBytes, e.videoBytes, e.imageBytes, e.appBytes, games), apps)
     }
 
     /** Resumo para a pagina do portatil. */
@@ -63,6 +66,16 @@ object PhoneStorage {
         runCatching { c.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS, Uri.parse("package:${c.packageName}")).addFlags(flags)) }
             .onFailure { runCatching { c.startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS).addFlags(flags)) } }
     }
+
+    /** A limpeza do proprio Android (ficheiros grandes, apps que nao se usam). Numa app normal, so ele pode limpar as outras. */
+    fun openCleaner(c: Context): Boolean {
+        val f = Intent.FLAG_ACTIVITY_NEW_TASK
+        return runCatching { c.startActivity(Intent(StorageManager.ACTION_MANAGE_STORAGE).addFlags(f)) }.recoverCatching { c.startActivity(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS).addFlags(f)) }.isSuccess
+    }
+
+    /** O que a propria Chat Local pode largar: copias temporarias que se voltam a criar. */
+    fun ownCache(c: Context): Long = c.cacheDir.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+    fun clearOwnCache(c: Context): Long = ownCache(c).also { c.cacheDir.listFiles()?.forEach { it.deleteRecursively() } } - ownCache(c)
 
     fun openApp(c: Context, pkg: String) {
         runCatching { c.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$pkg")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }

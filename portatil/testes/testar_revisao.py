@@ -82,6 +82,23 @@ g = ["x" * 60] * 1200
 ps = R._bocados(g)
 ok("ficheiro grande em partes, sem buracos", len(ps) > 2 and all(ps[i + 1][0] <= ps[i][0] + len(ps[i][1]) for i in range(len(ps) - 1)) and ps[-1][0] + len(ps[-1][1]) == 1200)
 
+# ---------- a prova que mede o modelo ----------
+def perfeito(sis, ped, maximo):
+    if sis != R._SIS:
+        return '{"real": true}'
+    alvo = next((x for x in R.PROVAS if x[2].split("\n")[1].strip() in ped and x[2].split("\n")[0] in ped), None)
+    return json.dumps({"erros": [{"linha": 1, "codigo": alvo[3], "problema": "p"}] if alvo and alvo[3] else []})
+
+
+p = R.prova(perfeito)
+ok("prova: modelo perfeito", (p["vistos"], p["falsos"], p["falhas"]) == (5, 0, 0), p)
+p = R.prova(lambda s, q, m: '{"real": true}' if s != R._SIS else json.dumps({"erros": [{"linha": 4, "codigo": q.rstrip().split("\n")[-3][5:].strip() or "xxxxxxx", "problema": "p"}]}))
+ok("prova: modelo que inventa", p["falsos"] >= 2, p)
+S.PROVA_REVISAO.parent.mkdir(parents=True, exist_ok=True)
+S.PROVA_REVISAO.write_text(json.dumps({"mau": {"falsos": 3, "certos": 4}, "bom": {"falsos": 1, "certos": 4}}))
+ok("quem inventa nao trava a revisao", not S._confia("mau") and S._confia("bom") and S._confia("novo"))
+S._PASSOS.clear()
+
 # ---------- etapa 4 sozinha ----------
 ach, bem = R.resultado_uso("APP x\nOK ao abrir\nFECHOU a carregar em todo o lado\nPILHA java.lang.NullPointerException\nPILHA \tat pt.jogo.Main.onX(Main.kt:9)\n")
 ok("queda com a linha do codigo", len(ach) == 1 and "Main.kt:9" in ach[0]["texto"] and bem == ["ao abrir"], ach)
@@ -209,6 +226,9 @@ est["runs"][-1]["status"] = "completed"
 d = len(est["disp"])
 r = rever(7)
 ok("completa", "REVISAO COMPLETA" in r and "jogo.apk" in r and ident in r and "Nao digas que nao tem erros" in r and "1-abrir" in r, r)
+ok("fim da revisao", S._fim_passo("rever", r) == r and S._PASSOS["c"]["texto"] == "Revisto e pronto", S._PASSOS)
+S._fim_passo("compilar", "A COMPILACAO FALHOU (x)")
+ok("falha a vista", S._PASSOS["c"]["erro"] and "falhou" in S._PASSOS["c"]["texto"])
 ok("nao pediu outro telemovel", len(est["disp"]) == d)
 ok("depois disso compilar nao pede revisao", "FALTA A REVISAO" not in S._compilar("jogo", 5, 0.02))
 import time as _t   # noqa: E402

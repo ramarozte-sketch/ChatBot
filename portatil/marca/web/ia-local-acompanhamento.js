@@ -170,6 +170,9 @@
     '@keyframes ia-junta{0%,100%{transform:scale(1)}50%{transform:scale(.82)}}' +
     '@keyframes ia-faisca{0%,100%{transform:scale(.8) rotate(0)}50%{transform:scale(1.25) rotate(45deg)}}' +
     '@keyframes ia-cor{to{background-position:-300% 0}}' +
+    '.ia-passos{display:flex;flex-wrap:wrap;gap:4px 14px;align-items:center;font-size:.82rem;margin:2px 0 6px;opacity:.95}' +
+    '.ia-passos i{font-style:normal;opacity:.55}.ia-passos i.feito{opacity:.8}.ia-passos i.agora{opacity:1;font-weight:600}.ia-passos i.erro{color:#dc2626}.dark .ia-passos i.erro{color:#f87171}' +
+    '.ia-passos b{font-weight:400;flex-basis:100%;opacity:.8}' +
     // o sinal de espera do proprio Open WebUI, para nao haver dois
     '.ia-tem-pensar .animate-cursor-pulse{display:none}' +
     '@media (prefers-reduced-motion:reduce){.ia-pensar *{animation:none!important}}';
@@ -191,8 +194,37 @@
     return false;
   }
 
+  // Trabalhos nos projetos do GitHub: em que passo vai (codigo, compilacao, revisao, entrega), dito pelos conectores do portatil
+  var ETAPAS = [['codigo', 'Código'], ['compilar', 'Compilação'], ['rever', 'Revisão'], ['entregar', 'Entrega']];
+  var passos = null, desde = 0, falhas = 0;
+  function conversa() { var m = /\/c\/([^/?#]+)/.exec(location.pathname); return m ? m[1] : ''; }
+  function perguntar() {
+    var c = conversa();
+    if (!el || !c || falhas > 2) return;
+    fetch(location.protocol + '//' + location.hostname + ':8765/f/passo?c=' + encodeURIComponent(c)).then(function (r) { return r.json(); }).then(function (p) {
+      falhas = 0;
+      mostrar(p && p.etapa && p.ha < (Date.now() - desde) / 1000 + 2 ? p : null);
+    }).catch(function () { falhas++; });
+  }
+  function mostrar(p) {
+    if (!p || !el) { if (passos) passos.remove(); passos = null; return; }
+    if (!passos) { passos = document.createElement('div'); passos.className = 'ia-passos'; passos.setAttribute('role', 'status'); }
+    if (passos.parentElement !== el.parentElement) el.parentElement.insertBefore(passos, el);
+    var k = ETAPAS.map(function (e) { return e[0]; }).indexOf(p.etapa);
+    passos.textContent = '';
+    ETAPAS.forEach(function (e, i) {
+      var x = document.createElement('i');
+      x.className = i < k ? 'feito' : i === k ? (p.erro ? 'agora erro' : 'agora') : '';
+      x.textContent = (i < k ? '✓ ' : i === k ? (p.erro ? '! ' : '● ') : '○ ') + e[1];
+      passos.appendChild(x);
+    });
+    var t = document.createElement('b'); t.textContent = p.texto; passos.appendChild(t);
+  }
+  setInterval(perguntar, 4000);
+
   var el = null, n = 0, pos = 0;
   function tirar() {
+    if (passos) { passos.remove(); passos = null; }
     if (!el) return;
     if (el.parentElement) { el.parentElement.classList.remove('ia-tem-pensar'); el.remove(); }
     el = null;
@@ -203,7 +235,7 @@
     if (!alvo || !aGerar()) { tirar(); return; }
     var pai = alvo.parentElement;
     if (el && el.parentElement !== pai) tirar();
-    if (!el) { el = criar(); n = 0; pos = Math.floor(Math.random() * PALAVRAS.length); pai.appendChild(el); pai.classList.add('ia-tem-pensar'); }
+    if (!el) { el = criar(); n = 0; desde = Date.now(); pos = Math.floor(Math.random() * PALAVRAS.length); pai.appendChild(el); pai.classList.add('ia-tem-pensar'); }
     else if (pai.lastElementChild !== el) pai.appendChild(el);
     var prosa = alvo.querySelector('.markdown-prose');
     var escreve = ((prosa || alvo).textContent || '').trim().length > 0;

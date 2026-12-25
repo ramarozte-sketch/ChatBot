@@ -22,14 +22,7 @@ class GenerationService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val text = intent?.getStringExtra(EXTRA_TEXT) ?: "A gerar resposta…"
-        val n = NotificationCompat.Builder(this, ChatLocalApp.CH_WORK)
-            .setSmallIcon(R.drawable.ic_stat_chat)
-            .setContentTitle("Chat Local")
-            .setContentText(text)
-            .setOngoing(true)
-            .setProgress(0, 0, true)
-            .setContentIntent(ChatLocalApp.openAppIntent(this))
-            .build()
+        val n = build(this, text)
         if (pending > 0) pending--
         val type = if (Build.VERSION.SDK_INT >= 29) ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC else 0
         try {
@@ -67,6 +60,23 @@ class GenerationService : Service() {
     }
 
     companion object {
+        /** Muda o texto da notificacao em curso (em que passo vai o trabalho), sem som nem vibracao. */
+        fun update(ctx: Context, text: String) {
+            val nm = ctx.getSystemService(android.app.NotificationManager::class.java)
+            if (nm.activeNotifications.none { it.id == NOTIF_ID }) return
+            runCatching { nm.notify(NOTIF_ID, build(ctx, text)) }
+        }
+
+        private fun build(ctx: Context, text: String) = NotificationCompat.Builder(ctx, ChatLocalApp.CH_WORK)
+            .setSmallIcon(R.drawable.ic_stat_chat)
+            .setContentTitle("Chat Local")
+            .setContentText(text)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setProgress(0, 0, true)
+            .setContentIntent(ChatLocalApp.openAppIntent(ctx))
+            .build()
+
         private const val NOTIF_ID = 1
         private const val EXTRA_TEXT = "texto"
 
