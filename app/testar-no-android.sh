@@ -3,14 +3,15 @@
 # A 6.7.5 passou em todos os testes e fechava-se ao enviar: o R8 gerou codigo que o Android recusa (VerifyError), e so um Android o ve.
 P=pt.rui.chatlocal; mau=0
 adb install -r ChatLocal.apk || exit 1
-adb logcat -G 16M; adb logcat -c
-adb shell cmd package compile -m speed -f $P
-sleep 3
-adb logcat -d > verificar.txt
-if grep -E "Verification error|failed to verify|Verifier rejected|Soft verification failures|VFY" verificar.txt | grep -F "$P" | cut -c1-600 | grep .; then echo "MAU: o Android recusa codigo deste APK"; mau=1; else echo "OK verificacao do codigo"; fi
+adb logcat -G 16M; adb root; sleep 4; adb wait-for-device
+# Todas as classes, tambem as dos ecras que este teste nao abre
+A=$(adb shell pm path $P | head -1 | cut -d: -f2 | tr -d '\r')
+adb shell "/apex/com.android.art/bin/dex2oat64 --dex-file=$A --oat-file=/data/local/tmp/x.oat --instruction-set=x86_64 --compiler-filter=verify --runtime-arg -verbose:verifier --runtime-arg -Xuse-stderr-logger -j4; echo saida \$?" > verificar.txt 2>&1
+grep -c "VerifyClass took" verificar.txt
+if ! grep -q "saida 0" verificar.txt || [ "$(grep -c 'VerifyClass took' verificar.txt)" -lt 500 ]; then echo "MAU: a verificacao nao correu"; tail -5 verificar.txt | cut -c1-300; mau=1
+elif grep "Verification failed on class" verificar.txt | cut -c1-700 | grep .; then echo "MAU: o Android recusa codigo deste APK"; mau=1; else echo "OK verificacao do codigo"; fi
 adb logcat -c
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS
-adb root; sleep 3; adb wait-for-device
 adb shell monkey -p $P -c android.intent.category.LAUNCHER 1 >/dev/null; sleep 6; adb shell am force-stop $P
 # aponta a app para o portatil a fingir
 cat > prefs.xml <<'X'
