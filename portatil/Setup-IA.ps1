@@ -1645,6 +1645,13 @@ if ($querVideo -and $okImagens) {
     $destV = Join-Path $dirV $f.nome
     if (-not (Test-Path $destV)) { if (-not (Descarregar $f.url $destV)) { $vidOk = $false } }
   }
+  # Turbo: 4 passos em vez de 30 (332 MB). Sem ele os videos fazem-se na mesma, muito mais devagar
+  $turboV = Join-Path $comfyDir 'models\loras\Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors'
+  New-Item -ItemType Directory -Force (Split-Path $turboV) | Out-Null
+  if (-not (Test-Path $turboV)) {
+    if (Descarregar 'https://huggingface.co/Kijai/WanVideo_comfy/resolve/main/LoRAs/Wan22-Turbo/Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors' $turboV) { Ok "Acelerador dos videos (Turbo) instalado" }
+    else { Aviso "Nao consegui descarregar o acelerador dos videos: ficam lentos ate correres outra vez o instalador" }
+  }
   if ($vidOk) {
     $wfPastaV = Join-Path $comfyDir 'workflows-ia'
     New-Item -ItemType Directory -Force $wfPastaV | Out-Null

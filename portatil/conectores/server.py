@@ -3271,7 +3271,7 @@ def gerar_imagem(descricao: str, formato: str = "quadrado", texto: str = "") -> 
 
 @mcp.tool(title="Videos: gerar", annotations=ACT)
 def gerar_video(descricao: str) -> str:
-    """Comeca a gerar um video curto (~3 segundos, ou os segundos pedidos, ate 5) no portatil com o Wan 2.2 TI2V-5B. Demora 10 a 25 minutos ('rapido' na descricao: menos, com menos qualidade):
+    """Comeca a gerar um video curto (~3 segundos, ou os segundos pedidos, ate 5) no portatil com o Wan 2.2 TI2V-5B. Demora uns minutos ('qualidade maxima' na descricao: 10 a 25 minutos, com mais detalhe):
     esta ferramenta devolve logo e o video fica na pasta IA Local > Videos, no ambiente de trabalho, quando estiver pronto."""
     if not descricao.strip():
         return "Diz como queres o video."
@@ -3505,6 +3505,8 @@ def _escolher_comfy(grande: str, rapido: str, extras: list, remover: list, resp:
         if x in _CATALOGO_COMFY and x not in pedidos:
             resp[_CATALOGO_COMFY[x][2]] = False
             apagar += [Path.home() / "ComfyUI" / f for f in _CATALOGO_COMFY[x][3]]
+            if x == "comfyui:wan2.2-video":   # o acelerador (so existe desde 28/12: nao conta para saber se o Wan esta instalado)
+                apagar.append(Path.home() / "ComfyUI" / "models" / "loras" / "Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors")
     return [x for x in extras if x not in _CATALOGO_COMFY], [x for x in remover if x not in _CATALOGO_COMFY], apagar
 
 

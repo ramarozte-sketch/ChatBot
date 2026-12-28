@@ -2,6 +2,7 @@ package pt.rui.chatlocal.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,11 +45,11 @@ object FilmText {
     const val MAX = 20
     data class Scene(val text: String = "", val follows: Boolean = false)
 
-    fun build(look: String, scenes: List<Scene>, fast: Boolean, tall: Boolean, sound: Boolean = false): String {
+    fun build(look: String, scenes: List<Scene>, fast: Boolean, tall: Boolean, sound: Boolean = false, best: Boolean = false): String {
         val clean = scenes.map { it.copy(text = it.text.replace(Regex("\\s+"), " ").trim()) }.filter { it.text.isNotEmpty() }
         val style = look.replace(Regex("\\s+"), " ").trim()
-        if (clean.size == 1) return (if (fast) "Rápido: " else "") + clean[0].text + (if (style.isEmpty()) "" else ". $style") + (if (tall) ", ao alto" else "") + (if (sound) ", com som" else "") + ", 5 segundos"
-        return (if (fast) "Rápido: filme" else "Filme") + (if (tall) " ao alto" else "") + (if (sound) " com som" else "") + "." + (if (style.isEmpty()) "" else "\nEstilo: $style") + "\n\n" +
+        if (clean.size == 1) return (if (fast) "Rápido: " else "") + clean[0].text + (if (style.isEmpty()) "" else ". $style") + (if (tall) ", ao alto" else "") + (if (sound) ", com som" else "") + (if (best && !fast) ", qualidade máxima" else "") + ", 5 segundos"
+        return (if (fast) "Rápido: filme" else "Filme") + (if (tall) " ao alto" else "") + (if (sound) " com som" else "") + (if (best && !fast) " em qualidade máxima" else "") + "." + (if (style.isEmpty()) "" else "\nEstilo: $style") + "\n\n" +
             clean.mapIndexed { i, s -> "Cena ${i + 1}${if (i > 0 && s.follows) " (continua)" else ""}: ${s.text}" }.joinToString("\n")
     }
 }
@@ -64,6 +65,7 @@ fun VideoScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
     var fast by rememberSaveable { mutableStateOf(false) }
     var tall by rememberSaveable { mutableStateOf(false) }
     var sound by rememberSaveable { mutableStateOf(true) }
+    var best by rememberSaveable { mutableStateOf(false) }
     val canSound = SOUND_VIDEO_MODEL in st.models
     Scaffold(
         topBar = {
@@ -76,19 +78,20 @@ fun VideoScreen(vm: ChatViewModel, st: UiState, onBack: () -> Unit) {
         containerColor = MaterialTheme.colorScheme.background,
     ) { pad ->
         Column(Modifier.padding(pad).imePadding().fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            FilmEditor(look, scenes, fast, tall, VIDEO_MODEL in st.models, { look = it }, { scenes = it }, { fast = it }, { tall = it }, if (canSound) sound else null, { sound = it }) {
-                if (vm.makeFilm(FilmText.build(look, scenes, fast, tall, canSound && sound))) onBack()
+            FilmEditor(look, scenes, fast, tall, VIDEO_MODEL in st.models, { look = it }, { scenes = it }, { fast = it; if (it) best = false }, { tall = it }, if (canSound) sound else null, { sound = it }, best, { best = it; if (it) fast = false }) {
+                if (vm.makeFilm(FilmText.build(look, scenes, fast, tall, canSound && sound, best))) onBack()
             }
         }
     }
 }
 
+@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
 @Composable
 fun FilmEditor(
     look: String, scenes: List<FilmText.Scene>, fast: Boolean, tall: Boolean, ready: Boolean,
     onLook: (String) -> Unit, onScenes: (List<FilmText.Scene>) -> Unit, onFast: (Boolean) -> Unit, onTall: (Boolean) -> Unit,
     /** null = o gerador com som (LTX-2.3) nao esta instalado. */
-    sound: Boolean? = null, onSound: (Boolean) -> Unit = {}, onMake: () -> Unit,
+    sound: Boolean? = null, onSound: (Boolean) -> Unit = {}, best: Boolean = false, onBest: (Boolean) -> Unit = {}, onMake: () -> Unit,
 ) {
     val soft = MaterialTheme.colorScheme.onSurfaceVariant
     val filled = scenes.count { it.text.isNotBlank() }
@@ -108,8 +111,9 @@ fun FilmEditor(
     if (scenes.size < FilmText.MAX) OutlinedButton(onClick = { onScenes(scenes + FilmText.Scene()) }, modifier = Modifier.fillMaxWidth()) {
         Icon(Icons.Filled.Add, null); Text("  Acrescentar cena")
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         FilterChip(fast, { onFast(!fast) }, { Text("Prova rápida") })
+        if (sound != true) FilterChip(best, { onBest(!best) }, { Text("Qualidade máxima") })
         FilterChip(tall, { onTall(!tall) }, { Text("Ao alto") })
         if (sound != null) FilterChip(sound, { onSound(!sound) }, { Text("Com som") })
     }
@@ -119,8 +123,8 @@ fun FilmEditor(
     Text(
         if (!ready) "O gerador de vídeos não está disponível. Liga o portátil ou instala-o em Portátil › Escolher modelos a instalar."
         else if (sound == true) "Imagem e som feitos juntos (LTX-2.3). Na conversa o vídeo aparece mudo: o som está no MP4."
-        else if (fast) "Poucos minutos por cena, com menos qualidade. O andamento e o filme aparecem numa conversa nova."
-        else "10 a 25 minutos por cena. O andamento e o filme aparecem numa conversa nova, e podes sair da app.",
+        else if (fast) "O mais depressa possível, em tamanho pequeno. O andamento e o filme aparecem numa conversa nova."
+        else (if (best) "10 a 25 minutos por cena, com mais detalhe." else "Uns minutos por cena.") + " O andamento e o filme aparecem numa conversa nova, e podes sair da app.",
         style = MaterialTheme.typography.bodySmall, color = soft,
     )
 }

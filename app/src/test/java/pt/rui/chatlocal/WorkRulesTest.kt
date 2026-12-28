@@ -67,6 +67,7 @@ class WorkRulesTest {
         for (t in listOf("continua", "refaz a cena 2: de noite", "Cena 3: o gato dorme", "tira a cena 1", "para o filme", "Então?", "mostra o filme")) assertTrue(t, WorkRules.film(listOf(u(two), made, u(t))))
         for (t in listOf("que horas são?", "faz uma receita de bolo")) assertFalse(t, WorkRules.film(listOf(u(two), made, u(t))))
         assertEquals("Rápido: filme ao alto.\nEstilo: gato laranja\n\nCena 1: acorda\nCena 2 (continua): salta", FilmText.build(" gato laranja\n", listOf(FilmText.Scene("acorda", true), FilmText.Scene(" "), FilmText.Scene("salta", true)), true, true))
+        assertEquals("Filme em qualidade máxima.\n\nCena 1: a\nCena 2: b", FilmText.build("", listOf(FilmText.Scene("a"), FilmText.Scene("b")), false, false, false, true))
         assertEquals("gato salta, com som, 5 segundos", FilmText.build("", listOf(FilmText.Scene("gato salta")), false, false, true))
         assertTrue(WorkRules.film(listOf(u(FilmText.build("", listOf(FilmText.Scene("a cobra"), FilmText.Scene("o rato")), false, false, true)))))
     }

@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa. Com uma imagem junta, o Video anima-a (desenhos, bonecos, animais, objetos e paisagens).
-version: 4.5
+version: 4.6
 """
 import base64
 import io
@@ -1125,24 +1125,79 @@ def _quadros(pedido: str) -> int:
 # O Wan 2.2 5B foi treinado a 1280x704. A 640x352, como estava, saiam cores queimadas, faixas e pernas desfeitas (28/12).
 _VIDEO_BOM, _VIDEO_RAPIDO = (1280, 704, 30), (832, 480, 20)   # largura, altura, passos
 _VIDEO_DEPRESSA = re.compile(r"^\W*r[aá]pid[oa]\b|[,.;:(]\s*r[aá]pid[oa]\W*$|\b(vers[aã]o|modo|v[ií]deo|prova|uma) r[aá]pid[oa]\b|\brascunho\b|\bfaz\w* depressa\b", re.IGNORECASE)
+_VIDEO_MAXIMO = re.compile(r"\b(m[aá]xima|melhor|alta|toda a|mais) qualidade\b|\bqualidade (m[aá]xima|total|alta|no m[aá]ximo)\b", re.IGNORECASE)
+_VIDEO_SUAVE = re.compile(r"\b(cores (mais )?(suaves|naturais)|menos saturad\w*|(pouca|menos) satura[cç][aã]o)\b", re.IGNORECASE)
 _VIDEO_ALTO = re.compile(r"\b(ao alto|vertical|9:16|em p[eé]|reels?|shorts?|tik ?tok|stories)\b", re.IGNORECASE)
 # O texto que os autores do modelo usam para evitar cores queimadas, imagem parada, membros a mais e legendas
 _VIDEO_EVITAR = "\u8272\u8c03\u8273\u4e3d\uff0c\u8fc7\u66dd\uff0c\u9759\u6001\uff0c\u7ec6\u8282\u6a21\u7cca\u4e0d\u6e05\uff0c\u5b57\u5e55\uff0c\u98ce\u683c\uff0c\u4f5c\u54c1\uff0c\u753b\u4f5c\uff0c\u753b\u9762\uff0c\u9759\u6b62\uff0c\u6574\u4f53\u53d1\u7070\uff0c\u6700\u5dee\u8d28\u91cf\uff0c\u4f4e\u8d28\u91cf\uff0cJPEG\u538b\u7f29\u6b8b\u7559\uff0c\u4e11\u964b\u7684\uff0c\u6b8b\u7f3a\u7684\uff0c\u591a\u4f59\u7684\u624b\u6307\uff0c\u753b\u5f97\u4e0d\u597d\u7684\u624b\u90e8\uff0c\u753b\u5f97\u4e0d\u597d\u7684\u8138\u90e8\uff0c\u7578\u5f62\u7684\uff0c\u6bc1\u5bb9\u7684\uff0c\u5f62\u6001\u7578\u5f62\u7684\u80a2\u4f53\uff0c\u624b\u6307\u878d\u5408\uff0c\u9759\u6b62\u4e0d\u52a8\u7684\u753b\u9762\uff0c\u6742\u4e71\u7684\u80cc\u666f\uff0c\u4e09\u6761\u817f\uff0c\u80cc\u666f\u4eba\u5f88\u591a\uff0c\u5012\u7740\u8d70"
 
 
+# Turbo: 4 passos sem CFG em vez de 30 com CFG (4 calculos em vez de 60), com um ficheiro de 332 MB por cima do mesmo modelo
+_TURBO = "Wan22_TI2V_5B_Turbo_lora_rank_64_fp16.safetensors"
+_TEMPOS = Path.home() / "ComfyUI" / "workflows-ia" / "tempos.json"
+
+
+def _modo_video(texto: str) -> str:
+    """maximo (30 passos), turbo (4 passos, o normal) ou rapido (o mais depressa que ha, em pequeno)."""
+    if _VIDEO_DEPRESSA.search(texto):
+        return "rapido"
+    turbo = (Path.home() / "ComfyUI" / "models" / "loras" / _TURBO).is_file()
+    return "turbo" if turbo and not _VIDEO_MAXIMO.search(texto) else "maximo"
+
+
+def _tempo_de(motor: str, modo: str) -> float:
+    """Segundos que uma cena de 5 segundos tem demorado neste portatil (0 = ainda nao se sabe)."""
+    try:
+        return float(json.loads(_TEMPOS.read_text(encoding="utf-8")).get(f"{motor}-{modo}") or 0)
+    except (OSError, ValueError, AttributeError):
+        return 0
+
+
+def _anotar_tempo(motor: str, modo: str, segundos: float, quadros: int) -> None:
+    try:
+        try:
+            j = json.loads(_TEMPOS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            j = {}
+        novo, velho = segundos * 121 / max(quadros, 1), float(j.get(f"{motor}-{modo}") or 0)
+        j[f"{motor}-{modo}"] = round((velho + novo) / 2 if velho else novo)
+        _TEMPOS.write_text(json.dumps(j), encoding="utf-8")
+    except (OSError, ValueError):
+        pass
+
+
+def _quanto_demora(motor: str, modo: str, cenas: int) -> str:
+    t = _tempo_de(motor, modo)
+    if t:
+        return f"Neste portátil tem demorado cerca de {_minutos(t)} por cena" + (f", ou seja, uns {_minutos(t * cenas)} ao todo." if cenas > 1 else ".")
+    if motor == "ltx":
+        return "Quando a primeira cena acabar digo-te quanto falta." if cenas > 1 else "Conta com vários minutos."
+    lo, hi = {"rapido": (1, 4), "turbo": (2, 6), "maximo": (10, 25)}[modo]
+    return f"Conta com {lo} a {hi} minutos" + (f" por cena, ou seja, {_minutos(cenas * lo * 60)} a {_minutos(cenas * hi * 60)}." if cenas > 1 else ".") + (
+        " Se quiseres mais detalhe, sem pressa, pede «qualidade máxima»." if modo == "turbo" else " Para uma prova mais depressa, começa por «Rápido:»." if modo == "maximo" else "")
+
+
 def _afinar_video(wf: dict, original: str, prompt: str, foto: bytes = b"") -> bool:
     """Poe no fluxo o tamanho, os passos e o que evitar. Vale tambem para os fluxos ja instalados. Devolve True se for a versao rapida."""
-    rapido = bool(_VIDEO_DEPRESSA.search(original))
+    modo = _modo_video(original)
+    rapido = modo == "rapido"
     larg, alt, passos = _VIDEO_RAPIDO if rapido else _VIDEO_BOM
+    turbo = modo != "maximo" and (Path.home() / "ComfyUI" / "models" / "loras" / _TURBO).is_file()
     if foto:
         larg, alt = _tamanho_video(foto, larg * alt)
     elif _VIDEO_ALTO.search(original):
         larg, alt = alt, larg
     wf["4"]["inputs"]["text"], wf["5"]["inputs"]["text"] = prompt, _VIDEO_EVITAR
     wf["7"]["inputs"].update(width=larg, height=alt, length=_quadros(original))
-    wf["8"]["inputs"].update(seed=secrets.randbelow(2**31 - 1) + 1, steps=passos, cfg=5.0, sampler_name="uni_pc", scheduler="simple")
+    wf["8"]["inputs"].update(seed=secrets.randbelow(2**31 - 1) + 1, steps=4 if turbo else passos, cfg=1.0 if turbo else 5.0, sampler_name="euler" if turbo else "uni_pc", scheduler="simple")
+    if turbo:
+        wf["50"] = {"class_type": "LoraLoaderModelOnly", "inputs": {"model": ["1", 0], "lora_name": _TURBO, "strength_model": 1.0}}
+        wf["6"]["inputs"].update(model=["50", 0], shift=5.0)
     # Aos bocados: inteiro nao cabe em 8 GB e o Windows passava para a RAM, dezenas de vezes mais lento
-    wf["9"] = {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["8", 0], "vae": ["3", 0], "tile_size": 512, "overlap": 128, "temporal_size": 64, "temporal_overlap": 16}}
+    wf["9"] = {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["8", 0], "vae": ["3", 0], "tile_size": 512, "overlap": 64, "temporal_size": 64, "temporal_overlap": 16}}
+    if _VIDEO_SUAVE.search(original):   # o Turbo as vezes puxa demais pelas cores
+        wf["51"] = {"class_type": "LatentMultiply", "inputs": {"samples": ["8", 0], "multiplier": 0.85}}
+        wf["9"]["inputs"]["samples"] = ["51", 0]
     try:   # MP4 com a qualidade toda para guardar; na conversa vai uma copia mais leve
         if all(httpx.get(f"{COMFY}/object_info/{n}", timeout=10).json().get(n) for n in ("CreateVideo", "SaveVideo")):
             wf["30"] = {"class_type": "CreateVideo", "inputs": {"images": ["9", 0], "fps": 24}}
@@ -1622,6 +1677,7 @@ def _fazer_filme(j: dict) -> None:
                 ficheiro(c).write_bytes(_bytes(bom))
                 _gravar_filme(j)
                 tempos.append(time.time() - t0)
+                _anotar_tempo(j.get("motor") or "wan", _modo_video(j["opcoes"]), tempos[-1], c["quadros"])
                 resto = len(faltam) - i - 1
                 _dizer(f"Cena {k + 1} pronta em {_minutos(tempos[-1])}." + (f" Faltam {resto}, cerca de {_minutos(resto * sum(tempos) / len(tempos))}." if resto else "") + "\n")
     except Exception as e:
@@ -1786,11 +1842,10 @@ def _filme_novo(pedido: str, intro: str, cenas: list, msgs: list, body: dict, co
     if fotos:
         (_FILMES / j["pasta"] / "inicio.png").write_bytes(_direita(fotos[0]))
     _gravar_filme(j)
-    rapido, varias = bool(_VIDEO_DEPRESSA.search(j["opcoes"])), len(cenas) > 1
+    varias = len(cenas) > 1
     seg = round(sum(c["quadros"] for c in cenas) / 24)
     yield ((f"Vou fazer um filme com {len(cenas)} cenas (~{seg} segundos) e uni-las no fim" if varias else f"Vou fazer um vídeo de {seg} segundos") + (", **com som** (LTX-2.3). " if motor == "ltx" else ". ") +
-           ("Quando a primeira cena acabar digo-te quanto falta." if motor == "ltx" and varias else "Conta com vários minutos." if motor == "ltx" else "Versão rápida: poucos minutos por cena." if rapido else
-            f"Conta com 10 a 25 minutos por cena, ou seja {_minutos(len(cenas) * 600)} a {_minutos(len(cenas) * 1500)}. Para uma prova mais depressa, começa por «Rápido:».") +
+           _quanto_demora(motor, _modo_video(j["opcoes"]), len(cenas)) +
            ("\n\n*(Pediste som, mas o gerador que o faz, o LTX-2.3, não está instalado: sai sem som. Instala-se em Portátil › Escolher modelos › comfyui:ltx-2.3-som.)*" if motor == "wan" and _COM_SOM.search(pedido) and not _SEM_SOM.search(pedido) else "") +
            f"\n\nPodes sair da app: o filme continua no portátil e basta escreveres «continua» para o veres. Para o cancelar, «para o filme».\n\n*{j['pasta']}*\n\n")
     yield from _arrancar_filme(j)
@@ -2115,8 +2170,8 @@ class Pipe:
                 yield razao
                 return
         seg = f"{_quadros(original) / 24:.1f}".replace(".", ",").replace(",0", "")
-        yield (f"A {'animar a imagem' if foto else 'gerar o vídeo'} (~{seg} segundos de filme" + (", versão rápida). Demora poucos minutos.\n\n" if _VIDEO_DEPRESSA.search(original) else
-               ", qualidade máxima). Conta com 10 a 25 minutos; podes sair da app. Para uma prova mais depressa, pede «rápido».\n\n"))
+        modo = _modo_video(original)
+        yield f"A {'animar a imagem' if foto else 'gerar o vídeo'} (~{seg} segundos de filme" + {"rapido": ", versão rápida", "turbo": "", "maximo": ", qualidade máxima"}[modo] + "). " + _quanto_demora("wan", modo, 1) + " Podes sair da app.\n\n"
         pedido = _melhorar_pedido(pedido, "image-to-video (the picture already exists: describe mainly the MOVEMENT of the subject, the camera and the mood; never change who or what is in it)" if foto else "video")
         _afinar_video(wf, original, pedido, foto)
         yield f"*Pedido usado: {pedido}*\n\n"
@@ -2134,12 +2189,13 @@ class Pipe:
                     return
                 wf["20"] = {"class_type": "LoadImage", "inputs": {"image": _carregar_comfy(foto)}}
                 wf["7"]["inputs"]["start_image"] = ["20", 0]
-            saida = None
+            saida, t0 = None, time.time()
             for tipo, v in _executar(wf, 90 * 60, "A gerar o vídeo..."):
                 if tipo == "p":
                     yield v
                 else:
                     saida = v
+            _anotar_tempo("wan", modo, time.time() - t0, wf["7"]["inputs"]["length"])
             leve = next((x for x in saida if str(x["filename"]).lower().endswith(".webp")), saida[0])
             bom = next((x for x in saida if str(x["filename"]).lower().endswith(".mp4")), leve)
             dados = _bytes(leve)
