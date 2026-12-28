@@ -704,36 +704,43 @@ def github_experimentar(projeto: str = "", medir: str = "", toques: str = "") ->
     _passo("codigo", "A experimentar no Chrome")
     sha = _gh("GET", f"/repos/{repo}/commits/{ramo}").json()["sha"]
     pasta = _contexto_conversa()
-    # O modelo chegou a alternar entre as mesmas duas medidas 40 vezes sem mexer no codigo: a terceira ja nao se corre
-    if (pasta[0], repo) not in _MEDIDO or _MEDIDO[pasta[0], repo]["sha"] != sha:
-        _MEDIDO[pasta[0], repo] = {"sha": sha, "n": 0, "vistas": {}}
-    feito, chave = _MEDIDO[pasta[0], repo], (re.sub(r"\s+", "", medir), _norm_toques(toques))
-    vezes, antes = feito["vistas"].get(chave, (0, ""))
-    if vezes >= 2 or feito["n"] >= _MEDIR_MAX:
-        return ((f"NAO REPETI: ja mediste isto {vezes} vezes" if vezes >= 2 else f"NAO MEDI: ja experimentaste {feito['n']} vezes") + f" neste mesmo codigo (commit {sha[:7]}) e nada mudou desde entao. "
-                "Decide com o que ja sabes: se ha um erro, corrige-o ja com github_editar; se esta bem, compila com github_compilar (se mudaste codigo desde a ultima compilacao) e responde ao Rui. "
-                "O que nao conseguiste confirmar, diz que nao testaste." + (f"\nUltimo resultado desta medida:\n{antes[:1500]}" if antes else ""))
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
         m = _montar_pagina(repo, sha, d)
         if not m:
             return f"{repo} nao e uma pagina nem uma app feita com uma pagina, por isso nao abre no Chrome. Usa github_rever, que a experimenta num telemovel virtual."
-        v = nav.medir_app(m[0], m[0] / m[1], m[2], [t.strip() for t in toques.split(",") if t.strip()], medir, pasta)
+        return _medir_pagina(nav, f"{repo} no commit {sha[:7]}", m, medir, toques, pasta, repo, sha, "github_editar", "compila com github_compilar (se mudaste codigo desde a ultima compilacao) e ")
+
+
+def _medir_pagina(nav, titulo: str, m: tuple, medir: str, toques: str, pasta: tuple, alvo: str, sha: str, editar: str, acabar: str) -> str:
+    """Abre a pagina, joga, mede e conta. m = (pasta, pagina, deitado, pontes do Android); sha = versao do codigo."""
+    # O modelo chegou a alternar entre as mesmas duas medidas 40 vezes sem mexer no codigo: a terceira ja nao se corre
+    if (pasta[0], alvo) not in _MEDIDO or _MEDIDO[pasta[0], alvo]["sha"] != sha:
+        _MEDIDO[pasta[0], alvo] = {"sha": sha, "n": 0, "vistas": {}}
+    feito, chave = _MEDIDO[pasta[0], alvo], (re.sub(r"\s+", "", medir), _norm_toques(toques))
+    vezes, antes = feito["vistas"].get(chave, (0, ""))
+    if vezes >= 2 or feito["n"] >= _MEDIR_MAX:
+        return ((f"NAO REPETI: ja mediste isto {vezes} vezes" if vezes >= 2 else f"NAO MEDI: ja experimentaste {feito['n']} vezes") + " neste mesmo codigo e nada mudou desde entao. "
+                f"Decide com o que ja sabes: se ha um erro, corrige-o ja com {editar}; se esta bem, {acabar}responde ao Rui. "
+                "O que nao conseguiste confirmar, diz que nao testaste." + (f"\nUltimo resultado desta medida:\n{antes[:1500]}" if antes else ""))
+    v = nav.medir_app(m[0], Path(m[0]) / m[1], m[2], [t.strip() for t in toques.split(",") if t.strip()], medir, pasta)
     js = [e for e in v["js"] if not any(re.search(r"\b" + re.escape(i) + r"\b", e) for i in m[3])]
-    ls = [f"Codigo de {repo} no commit {sha[:7]}. Toquei em: {', '.join(v['tocou']) or 'nada (nao vi nenhum botao de comecar)'}."]
+    ls = [f"Codigo de {titulo}. Toquei em: {', '.join(v['tocou']) or 'nada (nao vi nenhum botao de comecar)'}."]
     ls += ["ERRO DE CODIGO: " + e for e in js] + ["PROBLEMA " + e for e in v["erros"]]
     if not js and not v["erros"]:
-        ls.append("Sem erros. " + ("A zona de desenho aparece no ecra (" + f"{v['pintado']:.1f}% com desenho)" if v["pintado"] else "Nao ha uma zona de desenho com alguma coisa la dentro") + ("; " + v["notas"][0] if v["notas"] else "") + ".")
+        ls.append("Sem erros. " + ("A zona de desenho aparece no ecra (" + f"{v['pintado']:.1f}% com desenho)" if v["pintado"] else "Nao ha uma zona de desenho (canvas) com alguma coisa la dentro") + ("; " + v["notas"][0] if v["notas"] else "") + ".")
     ls.append("Medidas: " + json.dumps(v["medidas"], ensure_ascii=False, default=str)[:900])
     if medir.strip():
         ls.append(f"medir deu erro: {v['valor_erro']}" if v.get("valor_erro") else "medir = " + json.dumps(v.get("valor"), ensure_ascii=False, default=str)[:3000])
     ls.append("Textos no ecra: " + v["textos"])
     ls.append("Imagem: " + (f"http://localhost:{cfg().get('porta') or 8765}/f/{pasta[0]}/{v['imagem']}" if pasta[2] == "web" else f"[ficheiro:{pasta[0]}/{v['imagem']}]"))
     if js or v["erros"]:
-        ls.append("Corrige a causa com github_editar e chama github_experimentar outra vez para confirmar. So depois compila.")
+        ls.append(f"Corrige a causa com {editar} e experimenta outra vez para confirmar." + (" So depois compila." if acabar else ""))
     feito["n"] += 1
     if feito["n"] >= _MEDIR_MAX - 4:
         ls.append(f"Ja vao {feito['n']} experiencias neste mesmo codigo (maximo {_MEDIR_MAX}): corrige o que falta ou conclui.")
     feito["vistas"][chave] = (vezes + 1, "\n".join(l for l in ls if not l.startswith("Imagem: ")))
+    if hasattr(nav, "_ram_livre_mb") and nav._ram_livre_mb() < 5000:
+        nav.fechar_ja()
     return "\n".join(ls)
 
 
@@ -1292,6 +1299,7 @@ def github_escrever(repositorio: str = "", caminho: str = "", conteudo: str = ""
         return (f"NAO gravei: faltou o campo {'caminho' if not caminho.strip() else 'conteudo'}. Se estavas a reescrever um ficheiro grande que ja existe, nao o mandes inteiro: "
                 "usa github_editar, uma zona de cada vez (procurar = o excerto atual, substituir = o novo). Para acrescentar muito codigo, poe-no num ficheiro novo a parte.")
     git, dentro = _partir(caminho)
+    conteudo = _com_motor(conteudo)
     if recusa := _repo_errado(repo, git, mudar_de_repositorio):
         return recusa
     if recusa := _nao_se_escreve(repo, git, conteudo, ramo):
@@ -1363,6 +1371,69 @@ def _trocar(texto: str, procurar: str, substituir: str) -> tuple:
 _POR_ESCREVER: dict = {}
 
 
+_MOTOR = re.compile(r"<script[^>]*\bsrc\s*=\s*[\"']?[^\"'>]*\bcubo3d(?:\.min)?\.js[\"']?[^>]*>\s*</script>", re.IGNORECASE)
+
+
+def _com_motor(texto: str) -> str:
+    """<script src="cubo3d.js"></script> passa a ser o motor a serio, dentro da pagina: assim funciona em qualquer lado e o modelo nao o copia (nem o estraga)."""
+    if not _MOTOR.search(texto):
+        return texto
+    try:
+        js = (Path(__file__).resolve().parent / "cubo3d.js").read_text(encoding="utf-8")
+    except OSError:
+        return texto
+    return _MOTOR.sub(lambda m: "" if "/*motor:cubo3d*/" in texto else "<script>\n" + js + "</script>", texto, count=1)
+
+
+def _editar_local(p: Path, alteracoes: list, tipo: str = "pc") -> str:
+    """Troca excertos num ficheiro do portatil. Ou entram todas, ou nenhuma."""
+    lista = [(str(a.get("procurar") or ""), str(a.get("substituir") or "")) for a in alteracoes or [] if isinstance(a, dict)]
+    if not lista:
+        return "Falta a lista de alteracoes: cada uma com procurar (excerto exato do ficheiro) e substituir."
+    if not p.is_file():
+        return f"Nao encontrei {p}."
+    antes = p.read_bytes()
+    try:
+        t0 = antes.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return "Esse ficheiro nao e texto UTF-8."
+    t, mas = t0.replace("\r\n", "\n"), []
+    for k, (a, b) in enumerate(lista, 1):
+        novo, erro = _trocar(t, a, b)
+        if erro:
+            mas.append(f"{k}. a procurar \u00ab{(a.strip().splitlines() or [''])[0][:80]}\u00bb: {erro[:1200]}")
+        else:
+            t = novo
+    if mas:
+        return f"NAO gravei nada: {len(mas)} de {len(lista)} alteracoes falharam. Corrige-as e manda outra vez a lista toda.\n" + "\n".join(mas)
+    t = _com_motor(t)
+    recusa, nota = _verificar_codigo(p.name, antes, t)
+    if recusa:
+        return recusa
+    final = (t.replace("\n", "\r\n") if "\r\n" in t0 else t).encode("utf-8")
+    if final == antes:
+        return "Nada mudou: os textos novos sao iguais aos que la estavam."
+    p.with_name(p.name + (".anterior" if tipo == "ficheiros" else ".bak")).write_bytes(antes)
+    p.write_bytes(final)
+    _historico("pc", {"caminho": str(p)}, antes, final)
+    return f"Alterado: {p.name}, {len(lista)} troca(s), {len(t)} caracteres." + nota
+
+
+def _encolheu(antes: bytes | None, novo: str, nome: str) -> str:
+    """Um ficheiro de codigo reescrito de memoria que perdeu um bocado: nao se grava por cima do bom."""
+    if not antes or len(antes) < 6000 or not nome.lower().endswith((".html", ".htm", ".js", ".ts", ".py", ".kt", ".java", ".css")):
+        return ""
+    velho = antes.decode("utf-8", "replace")
+    if len(novo) >= len(velho) * 0.75:
+        return ""
+    fs = lambda t: set(re.findall(r"\b(?:function|def|fun|class)\s+([A-Za-z_$][\w$]*)", t))
+    foi = sorted(f for f in fs(velho) if not re.search(r"\b" + re.escape(f) + r"\b", novo))
+    if not foi and len(novo) >= len(velho) * 0.5:
+        return ""
+    return (f"NAO gravei: o ficheiro atual tem {len(velho)} caracteres e o teu so {len(novo)}" + (f"; perdiam-se {len(foi)} funcoes ({', '.join(foi[:8])})" if foi else "") +
+            ". Nao reescrevas o ficheiro inteiro: muda so as zonas erradas com ficheiros_editar (ficheiros desta conversa) ou pc_editar. Se e mesmo para comecar de novo, grava com outro nome.")
+
+
 def _editar_varias(repo: str, lista: list, mensagem: str, ramo: str, mudar: bool, chave: tuple) -> str:
     """Varias trocas, num so commit. Se alguma falhar nao grava nenhuma, mas guarda as certas: o modelo so repete as que falharam."""
     fs: dict = {}      # caminho no pedido -> [git, sha, dentro, bytes de antes, dados do git, texto agora, crlf]
@@ -1400,6 +1471,7 @@ def _editar_varias(repo: str, lista: list, mensagem: str, ramo: str, mudar: bool
     mexidos, notas = [], []
     for f in {id(f): f for f in fs.values()}.values():
         git, sha, dentro, atual, dados, t, crlf = f
+        t = _com_motor(t)
         final = (t.replace("\n", "\r\n") if crlf else t).encode("utf-8")
         if final == atual:
             continue
@@ -1477,6 +1549,7 @@ def github_editar(repositorio: str = "", caminho: str = "", procurar: str = "", 
         return "NAO alterei nada. " + erro
     if novo == texto.replace("\r\n", "\n"):
         return "Nada mudou: o texto novo e igual ao que la estava."
+    novo = _com_motor(novo)
     final = (novo.replace("\n", "\r\n") if crlf else novo).encode("utf-8")
     if recusa := not dentro and _nao_se_escreve(repo, git, novo, ramo):
         return recusa
@@ -2299,8 +2372,10 @@ def pc_listar(pasta: str = "") -> str:
 
 @mcp.tool(title="PC: ler ficheiro", annotations=READ)
 def pc_ler(caminho: str, inicio: int = 0) -> str:
-    """Le um ficheiro de texto do portatil a partir do caminho completo. Devolve no maximo ~24000 caracteres por chamada; se o ficheiro for maior, indica o valor de `inicio` para ler a seguir."""
+    """Le um ficheiro de texto do portatil a partir do caminho completo; para um ficheiro desta conversa basta o nome (jogo.html). Devolve no maximo ~24000 caracteres por chamada; se o ficheiro for maior, indica o valor de `inicio` para ler a seguir."""
     p = _safe(caminho)
+    if not p.exists() and not re.search(r"[\\/]", caminho.strip()):
+        p = _desta_conversa(caminho)
     if p.is_dir():
         return "E uma pasta. " + pc_listar(str(p))
     if p.stat().st_size > 20_000_000:
@@ -2347,11 +2422,21 @@ def pc_escrever(caminho: str, conteudo: str) -> str:
     p = _safe_escrita(caminho)
     p.parent.mkdir(parents=True, exist_ok=True)
     antes = p.read_bytes() if p.exists() else None
+    conteudo = _com_motor(conteudo)
+    if recusa := _encolheu(antes, conteudo, p.name):
+        return recusa
     if antes is not None:
         p.with_suffix(p.suffix + ".bak").write_bytes(antes)
     p.write_text(conteudo, encoding="utf-8")
     _historico("pc", {"caminho": str(p)}, antes, p.read_bytes())
     return f"Guardado: {p} ({len(conteudo)} caracteres)." + _espelhar(str(p))
+
+
+@mcp.tool(title="PC: alterar ficheiro", annotations=ACT)
+def pc_editar(caminho: str, alteracoes: list[dict]) -> str:
+    """Altera um ficheiro de texto do portatil sem o reescrever: troca excertos por outros (guarda uma copia .bak). E a forma certa de corrigir codigo que ja existe; para os ficheiros desta conversa usa ficheiros_editar.
+    alteracoes = lista com todas as trocas, cada uma com procurar (excerto EXATO e unico: le-o antes com pc_ler) e substituir (o texto que fica no lugar dele)."""
+    return _editar_local(_safe_escrita(caminho), alteracoes)
 
 
 # ======================================================================
@@ -2711,6 +2796,8 @@ def _construir(nome: str, conteudo: str) -> bytes:
 
 def _gravar_ficheiro(nome: str, conteudo: str, pasta: str, titulo: str, origem: str) -> tuple[str, int, Path]:
     n = _nome_ficheiro(nome)
+    if n.lower().endswith((".html", ".htm")):
+        conteudo = _com_motor(conteudo)
     b = _construir(n, conteudo)
     if len(b) > _FICH_MAX:
         raise RuntimeError("Ficheiro demasiado grande (mais de 5 MB)")
@@ -2862,8 +2949,49 @@ def ficheiros_listar() -> str:
     """Lista os ficheiros que ja foram criados nesta conversa."""
     pasta, _t, _o = _contexto_conversa()
     d = FICHEIROS_DIR / pasta
-    fs = [f for f in sorted(d.iterdir()) if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")] if d.is_dir() else []
-    return "\n".join(f"{f.name} ({f.stat().st_size} bytes)" for f in fs) or "Ainda nao ha ficheiros nesta conversa."
+    fs = [f for f in sorted(d.iterdir()) if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".bak"))] if d.is_dir() else []
+    return "\n".join(f"{f.name} ({f.stat().st_size} bytes)" for f in fs) + f"\nPasta: {d}. Para mudar codigo: ficheiros_editar; para experimentar uma pagina ou jogo: ficheiros_experimentar." if fs else "Ainda nao ha ficheiros nesta conversa."
+
+
+def _desta_conversa(nome: str = "", so_paginas: bool = False) -> Path:
+    """Ficheiro desta conversa pelo nome (ou o mais recente)."""
+    pasta = _contexto_conversa()[0]
+    d = FICHEIROS_DIR / pasta
+    fs = [f for f in d.iterdir() if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".bak"))] if d.is_dir() else []
+    if so_paginas:
+        fs = [f for f in fs if f.suffix.lower() in (".html", ".htm")]
+    alvo = Path(str(nome).replace("\\", "/")).name.lower()
+    cs = [f for f in fs if f.name.lower() == alvo] or [f for f in fs if alvo and (alvo in f.name.lower() or _slug(alvo) in _slug(f.name))] if alvo else fs
+    if not cs:
+        raise RuntimeError(f"Nao ha nenhum ficheiro {nome or 'desses'} nesta conversa." + (f" Ha: {', '.join(f.name for f in fs[:10])}." if fs else ""))
+    return max(cs, key=lambda f: f.stat().st_mtime)
+
+
+@mcp.tool(title="Ficheiros: alterar", annotations=READ)   # so mexe nos ficheiros desta conversa e guarda a versao anterior
+def ficheiros_editar(nome: str, alteracoes: list[dict]) -> str:
+    """Corrige ou altera um ficheiro desta conversa (jogo.html, script.py...) sem o reescrever: troca excertos por outros e guarda a versao anterior. Usa-a sempre que o ficheiro ja existe.
+    alteracoes = lista com todas as trocas, cada uma com procurar (excerto EXATO e unico: le-o antes com pc_ler, basta o nome) e substituir (o texto que fica no lugar dele). No fim confirma com ficheiros_experimentar."""
+    f = _desta_conversa(nome)
+    r = _editar_local(f, alteracoes, "ficheiros")
+    pasta, _t, origem = _contexto_conversa()
+    return r + ("" if origem == "web" or not r.startswith("Alterado") else f" [ficheiro:{pasta}/{f.name}]")
+
+
+@mcp.tool(title="Ficheiros: experimentar e medir", annotations=READ)
+def ficheiros_experimentar(nome: str = "", medir: str = "", toques: str = "") -> str:
+    """Abre uma pagina ou jogo HTML desta conversa no Chrome do portatil, em tamanho de telemovel, carrega no botao de comecar e diz o que se ve: erros, se aparece desenho, se fica cortado, e uma imagem. Leva segundos.
+    Usa-a ANTES de corrigir (para ver o que se passa mesmo) e DEPOIS de cada correcao. nome vazio = a pagina mais recente.
+    medir = expressao JavaScript a calcular durante o jogo, para confirmar a logica com valores verdadeiros (ex.: '({pontos, vidas})'). toques = botoes a carregar, por ordem e separados por virgulas."""
+    nav = getattr(pessoal, "navegador", None)
+    if not nav:
+        return "Falta o conector do Chrome neste portatil: corre o instalador da IA local."
+    f, pasta = _desta_conversa(nome, True), _contexto_conversa()
+    _passo("codigo", "A experimentar no Chrome")
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
+        for x in f.parent.iterdir():   # a pagina pode usar outros ficheiros desta conversa
+            if x.is_file() and not x.name.startswith("_") and x.suffix.lower() in (".html", ".htm", ".js", ".css", ".json", ".png", ".jpg", ".svg", ".webp", ".mp3", ".wav") and x.stat().st_size < 20_000_000:
+                shutil.copy2(x, d)
+        return _medir_pagina(nav, f.name, (Path(d), f.name, False, []), medir, toques, pasta, "ficheiros:" + f.name, str(f.stat().st_mtime_ns), "ficheiros_editar", "")
 
 
 def ficheiro_recebido(pasta: str, nome: str, t: int) -> None:
@@ -2892,7 +3020,7 @@ def ficheiros_agrupados(todos: bool = False) -> list:
             meta = {}
         fs = [{"nome": f.name, "tamanho": f.stat().st_size, "mtime": int(f.stat().st_mtime)}
               for f in sorted(d.iterdir(), key=lambda x: x.stat().st_mtime, reverse=True)
-              if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")]
+              if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".bak"))]
         if not todos and (d / "_telemovel.json").is_file():
             try:
                 tel = json.loads((d / "_telemovel.json").read_text(encoding="utf-8"))
@@ -3678,6 +3806,9 @@ def retomar_llama() -> str:
 
 def libertar_gpu(pesado: bool = False) -> str:
     out = []
+    nav = getattr(pessoal, "navegador", None)
+    if nav and hasattr(nav, "fechar_ja"):
+        nav.fechar_ja()   # o Chrome dos testes, com um jogo 3D aberto, chega a gastar 1 GB
     if pesado and pausar_llama():
         out.append("Qwen4 rápido em pausa")
     try:
@@ -4712,7 +4843,7 @@ class ChaveDeAcesso:
                 await self._resp(send, 404, b"Sem ficheiros nesta conversa.", b"text/plain; charset=utf-8")
                 return
             if len(partes) == 2:
-                fs = [f for f in sorted((FICHEIROS_DIR / pasta).iterdir()) if f.is_file() and not f.name.startswith("_") and not f.name.endswith(".anterior")]
+                fs = [f for f in sorted((FICHEIROS_DIR / pasta).iterdir()) if f.is_file() and not f.name.startswith("_") and not f.name.endswith((".anterior", ".bak"))]
                 linhas = "".join(
                     f'<div class="r"><span>{_html.escape(f.name)} <small>{f.stat().st_size // 1024 or 1} KB</small></span>'
                     f'<a href="/f/{pasta}/{_quote(f.name)}" target="_blank">Abrir</a>'
@@ -4945,6 +5076,11 @@ class ChaveDeAcesso:
                     res = await asyncio.to_thread(reiniciar_servico, sv)
                 elif a == "gpu":
                     res = await asyncio.to_thread(libertar_gpu)
+                elif a == "fechar-chrome":
+                    nv = getattr(pessoal, "navegador", None)
+                    if nv and hasattr(nv, "fechar_ja"):
+                        nv.fechar_ja()
+                    res = "Feito."
                 elif a == "gpu-pesado":
                     res = await asyncio.to_thread(libertar_gpu, True)
                 elif a == "retomar-llama":

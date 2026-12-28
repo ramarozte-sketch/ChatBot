@@ -131,6 +131,20 @@ def _vigia() -> None:
             _fio.submit(lambda: _fechar() if time.time() - _e["t"] > 300 else None)
 
 
+def _ram_livre_mb() -> int:
+    try:
+        import psutil
+        return psutil.virtual_memory().available // 1048576
+    except Exception:
+        return 99999
+
+
+def fechar_ja() -> None:
+    """Pouca RAM: fecha o Chrome de testes, se nao estiver a meio de um."""
+    if _e["nav"]:
+        _fio.submit(lambda: _fechar() if time.time() - _e["t"] > 2 else None)
+
+
 def _nova_pagina(tam: str = "pc", densidade: float = 1):
     from playwright.sync_api import sync_playwright
     visivel = str(S.cfg().get("chrome_visivel") or "").lower().startswith("sim")
@@ -584,6 +598,9 @@ def chrome_testar(url: str, passos: str = "explorar", nome: str = "", tamanho: s
     pasta = S._contexto_conversa()
     lidos = ler_passos(passos) or ler_passos("explorar")
     rel, ok = _no_fio(_testar, url, lidos, tamanho, pasta)
+    if _ram_livre_mb() < 5000:   # o Chrome aberto com um jogo 3D tirava a RAM ao modelo, que parava a meio da resposta
+        _no_fio(_fechar)
+        rel += "\n(Fechei o Chrome para poupar memoria: para continuar nesta pagina, volta a abri-la com chrome_abrir ou chrome_testar.)"
     if nome.strip():
         with P._tranca:
             g, n = _guardados(), re.sub(r"\s+", " ", nome).strip()[:60]
@@ -803,7 +820,10 @@ def _avaliar(p, codigo: str) -> tuple:
     """(valor, erro). Corre como na consola do Chrome: ve tambem as variaveis const e let do jogo. Para ao fim de 5 segundos."""
     cdp = _e["ctx"].new_cdp_session(p)
     try:
-        r = cdp.send("Runtime.evaluate", {"expression": codigo, "returnByValue": True, "awaitPromise": True, "replMode": True, "timeout": 5000})
+        corre = lambda c: cdp.send("Runtime.evaluate", {"expression": c, "returnByValue": True, "awaitPromise": True, "replMode": True, "timeout": 5000})
+        r = corre("await (\n" + codigo.strip().rstrip(";") + "\n)")   # uma medida pode esperar por uma animacao (sem o await vinha sempre vazia)
+        if "SyntaxError" in str((r.get("exceptionDetails") or {}).get("exception") or ""):   # nao e uma expressao so: nem chegou a correr
+            r = corre(codigo)
     except Exception as x:
         return None, "a expressao nao acabou em 5 segundos ou nao se consegue mostrar; pede so numeros e textos" if "Internal error" in str(x) or "terminated" in str(x) else str(x).splitlines()[0][:300]
     finally:

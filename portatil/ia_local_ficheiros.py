@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 8.1
+version: 8.2
 """
 import asyncio
 import difflib
@@ -121,7 +121,7 @@ def _e_repo(texto: str, anteriores: list, tem_ficheiro: bool) -> bool:
 
 
 # Na pasta da conversa ha tambem o que as ferramentas la poem (imagens dos testes, APK): isso nunca e o ficheiro a alterar
-NAO_E_TEXTO = (".anterior", ".apk", ".zip", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm", ".mov")
+NAO_E_TEXTO = (".anterior", ".bak", ".apk", ".zip", ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".mp3", ".wav", ".ogg", ".m4a", ".mp4", ".webm", ".mov")
 USOU_GITHUB = re.compile(r"Conectores usados nesta resposta:[^\]]*GitHub: (alterar|escrever|compilar|rever|experimentar|criar|apagar|ler|ver|listar)", re.IGNORECASE)
 DO_PROJETO = re.compile(r"\b(jogo|app|apk|projeto|c[oó]digo|ecr[aã]|menu|bot[aãoõ]\w*|reposit[oó]rio|github|(re)?compil\w+|fun[cç][aã]o|vers[aã]o)\b", re.IGNORECASE)
 NOUTRO_LADO = re.compile(r"\b(e-?mail|carta|postal|cartaz|poema|receita|curr[ií]culo|or[cç]amento|resumo|tradu\w+)\b", re.IGNORECASE)
@@ -763,7 +763,12 @@ def _opcoes_afinadas(modelo: str) -> dict:
 
 
 async def _dar_ram() -> None:
-    """Pouca RAM: o ComfyUI (se nao estiver a desenhar) e o Ollama largam os modelos que guardam."""
+    """Pouca RAM: o Chrome dos testes fecha, e o ComfyUI (se nao estiver a desenhar) e o Ollama largam os modelos que guardam."""
+    try:
+        async with httpx.AsyncClient(timeout=5) as c:
+            await c.post(f"{CONECTORES}/estado/acao?a=fechar-chrome", headers={"Authorization": f"Bearer {_token()}"})
+    except Exception:
+        pass
     try:
         async with httpx.AsyncClient(timeout=8) as c:
             q = (await c.get("http://127.0.0.1:8188/queue")).json()
@@ -1002,7 +1007,7 @@ async def _mostrar_ficheiros(emitter, chat: str) -> None:
         return
     from urllib.parse import quote
     for f in sorted(d.iterdir(), key=lambda x: x.stat().st_mtime):
-        if not f.is_file() or f.name.startswith("_") or f.name.endswith(".anterior"):
+        if not f.is_file() or f.name.startswith("_") or f.name.endswith((".anterior", ".bak")):
             continue
         url = f"{CONECTORES.replace('127.0.0.1', 'localhost')}/f/{pasta}/{quote(f.name)}"
         await emitter({"type": "source", "data": {
@@ -1757,6 +1762,41 @@ def _ler_pasta(alvo: Path, pergunta: str, termos: list, limite: int) -> tuple:
     return "\n\n".join(partes), est
 
 
+# ---------------------------------------------------------------------------------------------
+# Cubo de Rubik: o modelo errava sempre as 26 pecas (rotacoes, cores, arrastar). Agora ha um motor pronto e testado (conectores/cubo3d.js):
+# ele so escreve o jogo a volta, com <script src="cubo3d.js"></script>, e o motor entra na pagina ao gravar.
+# ---------------------------------------------------------------------------------------------
+RUBIK = re.compile(r"\brubi[ck]\w*|\bcubo m[aá]gico\b", re.IGNORECASE)
+_MOTOR_DENTRO = re.compile(r"<script>\s*/\*motor:cubo3d\*/.*?/\*fim:cubo3d\*/\s*</script>", re.DOTALL)
+_MOTOR_TAG = '<script src="cubo3d.js"></script>'
+RECEITA_CUBO = (
+    "\n\nCUBO DE RUBIK: usa OBRIGATORIAMENTE o motor pronto Cubo3D (ja testado; desenha o cubo em 3D, anima, roda as camadas com o dedo e a vista ao arrastar fora). "
+    "Nao escrevas a logica nem o desenho do cubo, nem uses three.js: escreve so o jogo a volta (ecras, botoes, cronometro, recordes, som, aspeto).\n"
+    "1. Antes do teu script poe exatamente: " + _MOTOR_TAG + "\n"
+    "2. No HTML: <div id=\"cubo\"></div> com largura e altura definidas no CSS (ex.: width:100%; height:55vh). Nada por cima dele.\n"
+    "3. Um so: const cubo = new Cubo3D(document.getElementById('cubo'), { aoMudar(c, mov) { /* c.jogadas */ }, aoResolver(c) { /* ganhou */ } });\n"
+    "4. Tudo o que ele tem: await cubo.baralhar(22) (poe as jogadas a 0); cubo.rodar(\"R U R' U'\") (letras R L U D F B M E S x y z, com ' ou 2); cubo.anular(); await cubo.resolver(); "
+    "cubo.repor() (cubo novo resolvido); cubo.resolvido(); cubo.jogadas; cubo.guardar() e cubo.carregar(texto) para localStorage; cubo.bloqueado = true/false impede de jogar; cubo.rx e cubo.ry (graus da vista) e cubo.desenhar(). "
+    "Nao inventes outros metodos.\n"
+    "5. aoResolver so e chamado quando o jogador resolve depois de baralhar. O cronometro comeca na primeira jogada (aoMudar com mov diferente de '' e c.bloqueado falso), nao ao baralhar.")
+
+
+def _com_motor(t: str) -> str:
+    """Poe o motor do cubo dentro da pagina."""
+    if not re.search(r"<script[^>]*cubo3d(\.min)?\.js", t, re.IGNORECASE):
+        return t
+    try:
+        js = (Path.home() / "conectores" / "cubo3d.js").read_text(encoding="utf-8")
+    except OSError:
+        return t
+    return re.sub(r"<script[^>]*\bcubo3d(\.min)?\.js[^>]*>\s*</script>", lambda m: "<script>\n" + js + "</script>", t, count=1, flags=re.IGNORECASE)
+
+
+def _sem_motor(t: str) -> str:
+    """O contrario: o modelo nunca ve nem altera o motor."""
+    return _MOTOR_DENTRO.sub(lambda m: _MOTOR_TAG, t)
+
+
 GRANDE = 60000   # a partir daqui (caracteres) um ficheiro nunca e reescrito pelo modelo: so se alteram as partes necessarias
 
 
@@ -2076,6 +2116,8 @@ class Filter:
         if ext != "html":
             sis = (f"FORMATO OBRIGATORIO: o utilizador pediu um ficheiro {NOMES_FMT.get(ext, ext)} (.{ext}). Respeita isto acima de tudo: "
                    f"nunca respondas noutro formato (nada de HTML, nem pagina web, nem explicacoes).\n" + sis)
+        if ext == "html" and RUBIK.search(" ".join(_texto(m) for m in escolhidas) + antes):
+            sis += RECEITA_CUBO
         sis += (("\n\nMATERIAL DOS FICHEIROS ANEXADOS (usa-o como base):\n" + anexos) if anexos else "")
         if base and ext == "html":
             base = _so_documento(base)
@@ -2153,8 +2195,11 @@ class Filter:
         try:
             if emitter:
                 await emitter({"type": "status", "data": {"description": "A alterar so as partes necessarias do ficheiro...", "done": False}})
+            inteiro, base = base, _sem_motor(base)
             grande = len(base) > GRANDE
-            erros = await asyncio.to_thread(_verificar, base, ext, grande) if ext in ("html", "js") else []
+            erros = await asyncio.to_thread(_verificar, inteiro, ext, grande) if ext in ("html", "js") else []
+            if _MOTOR_TAG in base:
+                pedido += RECEITA_CUBO
             async with httpx.AsyncClient(timeout=1500) as c:
                 atual = base
                 if grande:
@@ -2183,6 +2228,7 @@ class Filter:
                                                                    "aparecer uma so vez. Responde de novo com TODOS os blocos, corrigidos, no mesmo formato."}]
             if not n or novo == base:
                 return None
+            novo = _com_motor(novo)
             if ext in ("html", "js"):
                 if not grande:
                     novo, _ = _sem_duplicados(novo)
@@ -2278,6 +2324,27 @@ class Filter:
             raise RuntimeError(f"Ollama {r.status_code}: {r.text[:200]}")
         j = r.json()
         return (j.get("message") or {}).get("content") or "", j.get("done_reason")
+
+    async def _ver_imagens(self, fotos: list, pedido: str, emitter=None) -> str:
+        """O que se ve nas imagens, contado por um modelo que as ve. '' se nao der."""
+        try:
+            if emitter:
+                await emitter({"type": "status", "data": {"description": "A ver a imagem...", "done": False}})
+            async with httpx.AsyncClient(timeout=240) as c:
+                nomes = [m["name"] for m in (await c.get("http://127.0.0.1:11434/api/tags")).json().get("models") or []]
+                nome = next((n for n in nomes if re.match(r"qwen(2\.5|3)-?vl|qwen3\.5|gemma[34]", n)), "")
+                if not nome:
+                    return ""
+                r = await c.post("http://127.0.0.1:11434/api/chat", json={
+                    "model": nome, "stream": False, "think": False, "keep_alive": 0, "options": {"temperature": 0.2, "num_predict": 500, "num_ctx": 8192},
+                    "messages": [{"role": "user", "images": fotos[:3], "content":
+                                  "Isto e uma captura de um jogo ou pagina que esta a ser corrigido. Descreve em pontos curtos o que se ve: ecras, botoes, textos, cores e formas, e tudo o que parece errado "
+                                  "(cortado, sobreposto, fora do sitio, em falta, pecas mal desenhadas). Nao inventes causas nem escrevas codigo. O pedido do utilizador e: " + pedido[:600]}]})
+                r.raise_for_status()
+                return ((r.json().get("message") or {}).get("content") or "").strip()[:3000]
+        except Exception as e:
+            _log(f"ver imagem: {type(e).__name__}: {str(e)[:160]}")
+            return ""
 
     async def _liberar_ollama(self) -> None:
         """Ao usar o Qwen4 do llama.cpp, descarrega os modelos do Ollama (duas copias do 35B enchiam os 32 GB de RAM)."""
@@ -2457,6 +2524,12 @@ class Filter:
                 await self._contexto_projetos(body, __event_emitter__)
         except Exception as e:
             _log(f"contexto dos projetos falhou: {type(e).__name__}: {e}")
+        fotos = []
+        ult_u = next((m for m in reversed(body.get("messages") or []) if m.get("role") == "user"), None)
+        for p_ in (ult_u or {}).get("content") if isinstance((ult_u or {}).get("content"), list) else []:
+            u_ = str(((p_ or {}).get("image_url") or {}).get("url") or "") if isinstance(p_, dict) and p_.get("type") == "image_url" else ""
+            if u_.startswith("data:image/") and "," in u_:
+                fotos.append(u_.split(",", 1)[1])
         # Sem raciocinio longo ("A pensar..." durante minutos): respostas diretas e leves em todos os modelos
         # llama.cpp (qwen4-gsq): o servidor ja limita o raciocinio a 512 tokens; aqui so se pede para pensar de forma curta.
         # Ollama: nao ha limite possivel, por isso o raciocinio fica desligado (respostas diretas).
@@ -2479,8 +2552,14 @@ class Filter:
             if encolheu and __event_emitter__:
                 await __event_emitter__({"type": "status", "data": {"description": "Conversa longa: as mensagens antigas seguem encurtadas, com todos os pedidos e os trechos ligados a esta pergunta", "done": True}})
             await self._liberar_ollama()
-            if 0 < await asyncio.to_thread(_ram_livre_mb) < 3500:   # o motor para a meio abaixo de 1 GB, e a resposta ainda gasta
+            livre = await asyncio.to_thread(_ram_livre_mb)
+            if 0 < livre < 4500:   # o motor para a meio abaixo de 1 GB, e a resposta ainda gasta
                 await _dar_ram()
+                for _ in range(6):
+                    if await asyncio.to_thread(_ram_livre_mb) >= 2500:
+                        break
+                    await asyncio.sleep(2)
+                _log(f"RAM livre: {livre} MB antes, {await asyncio.to_thread(_ram_livre_mb)} MB depois de libertar")
         else:
             # Raciocinio leve: o Qwen4 do Ollama aceita "low" (metade do tempo de "high"); os outros ficam sem raciocinio
             if memoria:
@@ -2554,7 +2633,7 @@ class Filter:
                                                                                or REVER_TUDO.search(txt0) and len(txt0) < 400 and "```" not in txt0 and not PERGUNTA.search(txt0)):
                 if not body.get("tools"):   # a app do telemovel ja manda as suas ferramentas
                     body["tool_ids"] = list(dict.fromkeys(list(body.get("tool_ids") or []) + [self.valves.ferramenta_id]))
-                _juntar_instrucao(u0, DICA_REPO + _repo_da_conversa(_chat_id(body)))
+                _juntar_instrucao(u0, DICA_REPO + _repo_da_conversa(_chat_id(body)) + (RECEITA_CUBO + " O motor entra sozinho na pagina quando a gravas com github_escrever." if RUBIK.search(txt0 + " " + _repo_da_conversa(_chat_id(body))) else ""))
                 body["messages"] = msgs0
                 _log("pedido: projeto do GitHub (conectores)")
                 return body
@@ -2620,7 +2699,18 @@ class Filter:
                         anexos = anexos or c_anx[:2000]
                         _log(f"anexo usado como ficheiro a alterar: {n_anx} ({len(c_anx)} caracteres)")
             acao = _intencao(txt0, bool(base)) if u0 else ""
+            # Imagem junta a um pedido sobre o ficheiro da conversa (uma captura do jogo): o modelo das imagens diz o que se ve e o Qwen4 faz a alteracao.
+            # Antes era o modelo pequeno a reescrever o jogo no chat (7 minutos, e mal)
+            if u0 and base and nome_base and fotos and nome_base.lower().endswith((".html", ".js", ".css", ".py")) and not PERGUNTA.search(txt0) and not _pede_imagem(msgs0):
+                visto = await self._ver_imagens(fotos, txt0, __event_emitter__)
+                if visto:
+                    acao = acao or "alterar"
+                    txt0 += "\n\n[O que se ve na imagem que juntei (captura do ficheiro atual a funcionar):\n" + visto + "]"
+                    grande_m = await asyncio.to_thread(self._modelo_real, "ia_local_auto.auto")
+                    modelo0 = grande_m if _e_llama(grande_m) else modelo0
+                    _log(f"imagem descrita ({len(visto)} caracteres); altera o {modelo0}")
             nome_atual, texto_atual = nome_base, base
+            cubo_velho = bool(base and acao == "alterar" and nome_base.lower().endswith(".html") and RUBIK.search(nome_base + " " + base[:3000]) and "motor:cubo3d" not in base)
             if u0 and chat0 and tok0 and nome_atual and texto_atual and VOLTAR.search(txt0):
                 velha = await asyncio.to_thread(_ultima_versao, chat0, nome_atual)
                 if not velha:
@@ -2638,6 +2728,11 @@ class Filter:
             if acao in ("", "criar"):
                 base = base if acao == "criar" and PEDE_FMT.search(_sem_caminhos(txt0)) else ""   # converter para outro formato usa o atual
                 nome_base = nome_base if base else ""
+            if u0 and not acao and nome_atual and nome_atual.lower().endswith((".html", ".js", ".css", ".py")) and (body.get("tools") or body.get("tool_ids")):
+                # Segue como conversa com ferramentas: diz-se ja onde esta o ficheiro (gastava 8 passos a procura-lo) e como se altera
+                _juntar_instrucao(u0, f"\n\n[Ficheiro desta conversa: {nome_atual}. Se for preciso mexer-lhe: pc_ler (basta o nome) para o ler, ficheiros_editar para trocar so as zonas erradas, "
+                                      "ficheiros_experimentar para o ver a funcionar. Nunca o reescrevas inteiro com pc_escrever." +
+                                      (" " + RECEITA_CUBO.strip() if RUBIK.search(nome_atual + " " + txt0) else "") + "]")
             _log(f"pedido: acao={acao or 'conversa'} modelo={modelo0} base={nome_base or '-'} ({len(base)} caracteres)")
             if not acao and u0 and nome_atual and re.search(r"\b(onde|investig\w*|explica\w*|ficheiro|c[oó]digo|fun[cç]\w+|bot[aãoõ]\w*|jogo|p[aá]gina|site|controlo|porque)\b", txt0, re.IGNORECASE):
                 # Pergunta sobre o ficheiro da conversa: o modelo recebe as zonas relacionadas (antes respondia sem o ver)
@@ -2671,6 +2766,9 @@ class Filter:
                     if not _completo(base):
                         codigo = await self._continuar(modelo0, base, ext_pedido, txt0)
                         self.ultimo_incompleto = not _completo(codigo)
+                elif cubo_velho and nome_base and ext_pedido == "html":
+                    _log("cubo de Rubik sem o motor: escreve-se o jogo de novo com ele")
+                    base = ""   # a logica antiga so atrapalhava; a versao anterior fica guardada
                 # Ficheiro que ja existe e o mesmo formato: altera so o necessario; senao (ou se falhar) escreve o ficheiro inteiro
                 elif base and nome_base and ext_pedido in ("html", "js", "py", "css", "json", "md", "txt", "kt", "java", "ps1", "sh", "sql") \
                         and not re.search(r"\b(do zero|de raiz|reescreve tudo|novo ficheiro|outra vez de raiz)\b", txt0, re.IGNORECASE):
@@ -2685,7 +2783,7 @@ class Filter:
                     return body
                 if codigo is None:
                     anterior = base if nome_base and ext_pedido == ext_base else ""
-                    codigo = await self._gerar(modelo0, msgs0, anexos, base, ext_pedido, _pedidos_antes(conversa))
+                    codigo = _com_motor(await self._gerar(modelo0, msgs0, anexos, _sem_motor(base), ext_pedido, _pedidos_antes(conversa)))
                     if anterior and acao == "alterar" and len(codigo) < len(anterior) * 0.5 and _completo(anterior):
                         # A reescrita perdeu mais de metade do ficheiro: entrega-se com outro nome e o bom fica intacto
                         _log(f"reescrita muito mais pequena ({len(codigo)} de {len(anterior)} caracteres): gravada a parte")
@@ -2754,7 +2852,7 @@ class Filter:
                             frase += " A sintaxe do JavaScript foi verificada e nao tem erros (nao testei a pagina a funcionar)."
                         elif ext in ("html", "js"):
                             frase += " Verificado automaticamente: sem erros de JavaScript nem botoes sem codigo." + (f" (corrigi {self.ultimas_correcoes} problema(s) encontrados pelo verificador)" if self.ultimas_correcoes else "")
-                        material = _alteracoes(base, codigo)
+                        material = _alteracoes(_sem_motor(base), _sem_motor(codigo))
                         factos = ""
                         if info_f:
                             if "diapositivos" in info_f:

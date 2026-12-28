@@ -185,7 +185,7 @@ internal const val LAPTOP_WAIT_MS = 6 * 60_000L
 /** Repeti-las nao estraga nada: se ja tinham sido feitas, dizem-no ou continuam de onde iam. */
 internal val SAFE_TO_REPEAT = setOf("github_rever", "github_compilar", "github_editar", "github_escrever", "github_apagar")
 internal const val LOST_MSG = "o portátil deixou de responder e não voltou em 6 minutos. O que já foi feito está guardado: quando ele estiver ligado, escreve «continua»."
-internal const val RAM_MSG = "o portátil está com pouca memória livre. Fecha programas pesados nele (jogos, browser com muitos separadores) e toca em ↻."
+internal const val RAM_MSG = "o portátil está com pouca memória livre. Fecha programas pesados nele (jogos, browser com muitos separadores) e escreve «continua»."
 internal const val GPU_MSG = "a placa gráfica do portátil está cheia com outro trabalho. Espera um minuto e toca em ↻ para tentar outra vez."
 
 /** O motor do portatil fechou-se por falta de memoria na placa grafica? */
@@ -2325,7 +2325,7 @@ class ChatViewModel(private val app: Application) {
                 var modelFallback = false
                 var modelRetry = false
                 var gpuTry = 0
-                var ramTry = false
+                var ramTry = 0
                 var linkDrops = 0
                 while (true) {
                     val calls = sortedMapOf<Int, PendingCall>()
@@ -2365,6 +2365,7 @@ class ChatViewModel(private val app: Application) {
                             }
                         }
                         writing = false
+                        ramTry = 0
                     } catch (e: IOException) {
                         writing = false
                         if (cutRound) {
@@ -2392,15 +2393,20 @@ class ChatViewModel(private val app: Application) {
                             viaProxy = false
                             continue
                         }
-                        // O Qwen4 para a meio quando a RAM do portatil fica curta: largam-se os outros modelos e repete-se a resposta uma vez
+                        // O Qwen4 para a meio quando a RAM do portatil fica curta: largam-se os outros modelos e o Chrome dos testes, e repete-se so este passo
                         if (!isCloud && Regex("RAM (low|critical)").containsMatchIn(msg)) {
-                            if (ramTry) throw IOException(RAM_MSG)
-                            ramTry = true
+                            ramTry++
+                            AppLog.i("pouca memória no portátil: tentativa $ramTry, volta ${round + 1}")
+                            if (ramTry > 3) throw IOException(RAM_MSG)
                             setStatus("Pouca memória no portátil: a libertar e a repetir…")
                             laptopAction("gpu")
-                            delay(4000)
-                            synchronized(text) { text.clear(); think.clear(); firstAt = 0L }
-                            updateAssistant(assistant.id) { it.copy(content = "", thinking = "") }
+                            delay(5000L * ramTry)
+                            // O que ja estava feito nos passos anteriores fica: so se deita fora o bocado que se ia a escrever agora
+                            synchronized(text) {
+                                text.setLength((text.length - roundText.length).coerceAtLeast(0))
+                                if (text.isEmpty()) { think.clear(); firstAt = 0L }
+                            }
+                            updateAssistant(assistant.id) { it.copy(content = text.toString(), thinking = think.toString()) }
                             setStatus(null)
                             continue
                         }

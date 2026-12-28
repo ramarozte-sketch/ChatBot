@@ -959,7 +959,8 @@ function Obter-Basalt {
   if ($ramDet -lt 40) { $j.models[0]['resident-budget-gib'] = 13 }
   $j.models[0]['conversation-cache-disk-mib'] = 8192
   $j.models[0]['conversation-cache-disk-min-tokens'] = 2048
-  $j.models[0]['conversation-cache-min-free-mib'] = 2048
+  # Com 32 GB: 4 GB livres e nao 2. A 28/12 as conversas guardadas enchiam a RAM e bastava abrir o Chrome dos testes para o motor parar a meio
+  $j.models[0]['conversation-cache-min-free-mib'] = $(if ($ramDet -lt 40) { 4096 } else { 2048 })
   # Previsao de palavras mais rapida nesta maquina (medida pelo instalador uma vez por versao do motor)
   $versaoB = try { ([string](Get-Content -LiteralPath $tagF -Raw -ErrorAction Stop)).Trim() } catch { '' }
   $fichPrev = Join-Path $pasta 'previsao.json'
@@ -1693,6 +1694,11 @@ if ($SemConectores) {
   if (Descarregar "$repoRaw/conectores/navegador.py" "$navDest.novo") { Move-Item "$navDest.novo" $navDest -Force; Ok "navegador.py atualizado do GitHub" }
   elseif (Test-Path $navLocal) { Remove-Item "$navDest.novo" -ErrorAction SilentlyContinue; Copy-Item $navLocal $navDest -Force; Ok "navegador.py copiado" }
   elseif (-not (Test-Path $navDest)) { Aviso "Nao encontrei o navegador.py: ficam a faltar os testes no Chrome." }
+
+  # Motor do cubo de Rubik: o modelo so escreve o jogo a volta (a logica dos 26 cubos saia sempre mal)
+  $cubDest = Join-Path $conDir 'cubo3d.js'; $cubLocal = Join-Path $aqui 'conectores\cubo3d.js'
+  if (Descarregar "$repoRaw/conectores/cubo3d.js" "$cubDest.novo") { Move-Item "$cubDest.novo" $cubDest -Force; Ok "cubo3d.js atualizado do GitHub" }
+  elseif (Test-Path $cubLocal) { Remove-Item "$cubDest.novo" -ErrorAction SilentlyContinue; Copy-Item $cubLocal $cubDest -Force; Ok "cubo3d.js copiado" }
 
   # Revisao completa de projetos, por etapas
   $revDest = Join-Path $conDir 'revisao.py'; $revLocal = Join-Path $aqui 'conectores\revisao.py'
@@ -3375,6 +3381,8 @@ try {
     if (Test-Path $navOrig) { Copy-Item $navOrig (Join-Path $repDir 'conectores\navegador.py') -Force }
     $revOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\revisao.py'
     if (Test-Path $revOrig) { Copy-Item $revOrig (Join-Path $repDir 'conectores\revisao.py') -Force }
+    $cubOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\cubo3d.js'
+    if (Test-Path $cubOrig) { Copy-Item $cubOrig (Join-Path $repDir 'conectores\cubo3d.js') -Force }
     $espOrig = Join-Path (Split-Path $PSCommandPath) 'conectores\espaco.py'
     if (Test-Path $espOrig) { Copy-Item $espOrig (Join-Path $repDir 'conectores\espaco.py') -Force }
   }

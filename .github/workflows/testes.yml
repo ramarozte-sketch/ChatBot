@@ -131,6 +131,8 @@ jobs:
           python portatil/testes/testar_filtro.py
       - name: Conector de testes no Chrome
         run: python portatil/testes/testar_chrome.py
+      - name: Cubo de Rubik do principio ao fim
+        run: python portatil/testes/testar_cubo.py
       - name: Modos de energia (tarefas do instalador e conectores)
         shell: powershell
         run: |
