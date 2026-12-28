@@ -60,6 +60,28 @@ jobs:
           name: ChatLocal-apk
           path: ChatLocal.apk
 
+      # Um Android verdadeiro antes de publicar: o Robolectric corre codigo Java, nao o do APK
+      - name: Acelerar o emulador
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
+      - name: Abrir e enviar num Android
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          target: google_apis
+          disable-animations: true
+          script: bash app/testar-no-android.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android
+          path: |
+            verificar.txt
+            correr.txt
+            ecra-android.png
+
       # Publica o APK em Releases (so no ramo main), com link fixo para o telemovel
       - name: Publicar em Releases
         if: github.ref == 'refs/heads/main'
