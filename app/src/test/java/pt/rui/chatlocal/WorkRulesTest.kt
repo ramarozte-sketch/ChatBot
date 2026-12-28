@@ -58,6 +58,17 @@ class WorkRulesTest {
         for (t in listOf("Muda o fundo para azul", "Põe uma animação no jogo", "Anima o menu da app", "Como se anima uma imagem?", "Estou muito animado", "Faz um vídeo de um barco no mar")) assertFalse(t, WorkRules.animates(t))
     }
 
+    @Test fun filmes() {
+        val two = "Quero um filme\nCena 1: um gato acorda\nCena 2 (continua): o gato salta"
+        for (t in listOf(two, "Faz um vídeo. Cena 1: um barco parte. Cena 2: anoitece.", "Vídeo com estas sequências:\n1. um cão corre\n2. o cão nada", FilmText.build("gato laranja", listOf(FilmText.Scene("acorda"), FilmText.Scene("salta", true)), true, true)))
+            assertTrue(t, WorkRules.film(listOf(u(t))))
+        for (t in listOf("Faz um vídeo de um barco", "Resume a parte 1 do livro", "Lista:\n1. leite\n2. pão", "continua", "refaz a cena 2")) assertFalse(t, WorkRules.film(listOf(u(t))))
+        val made = Message(role = "assistant", content = "Vou fazer um filme\n*filme-20261228-145230*")
+        for (t in listOf("continua", "refaz a cena 2: de noite", "Cena 3: o gato dorme", "tira a cena 1", "para o filme", "Então?", "mostra o filme")) assertTrue(t, WorkRules.film(listOf(u(two), made, u(t))))
+        for (t in listOf("que horas são?", "faz uma receita de bolo")) assertFalse(t, WorkRules.film(listOf(u(two), made, u(t))))
+        assertEquals("Rápido: filme ao alto.\nEstilo: gato laranja\n\nCena 1: acorda\nCena 2 (continua): salta", FilmText.build(" gato laranja\n", listOf(FilmText.Scene("acorda", true), FilmText.Scene(" "), FilmText.Scene("salta", true)), true, true))
+    }
+
     @Test fun comecarJa() {
         val ask = "Plano: mudar a câmara e o corpo. Queres que avance com tudo?"
         assertTrue(WorkRules.holdsBack(listOf(done, u(snake)), ask))

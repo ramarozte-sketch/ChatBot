@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 8.2
+version: 8.3
 """
 import asyncio
 import difflib
@@ -845,6 +845,30 @@ _IMG_PERGUNTA = re.compile(r"\b(descreve|analisa|explica|identifica|quantos|quan
 def _sem_acentos(t: str) -> str:
     t = "".join(c for c in unicodedata.normalize("NFD", t.lower()) if not unicodedata.combining(c))
     return re.sub(r"[^a-z0-9]+", " ", t).strip()
+
+
+_media = {"t": 0, "m": None}
+
+
+def _e_filme(msgs: list) -> bool:
+    """As regras sao as do gerador (ia_local_media.py), para os dois nunca discordarem."""
+    if not msgs or msgs[-1].get("role") != "user" or not (Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json").exists():
+        return False
+    t = _texto(msgs[-1]).strip()
+    if t.startswith(("/", "###")) or "```" in t:
+        return False
+    try:
+        f = Path.home() / "open-webui" / "ia_local_media.py"
+        if f.stat().st_mtime_ns != _media["t"]:
+            import importlib.util
+            esp = importlib.util.spec_from_file_location("ia_local_media_regras", f)
+            m = importlib.util.module_from_spec(esp)
+            esp.loader.exec_module(m)
+            _media.update(t=f.stat().st_mtime_ns, m=m)
+        return bool(_media["m"]._pede_filme(t) or _media["m"]._segue_filme(t, msgs[:-1]))
+    except Exception as e:
+        _log(f"filme: {type(e).__name__}: {str(e)[:120]}")
+        return False
 
 
 def _pede_imagem(msgs: list) -> bool:
@@ -2387,6 +2411,13 @@ class Filter:
         if self.valves.imagens_no_chat and not cab and not (body.get("metadata") or {}).get("task") and (Path.home() / "ComfyUI" / "main.py").exists() and _pede_imagem(body.get("messages") or []):
             _log(f"pedido de imagem: passa de {body.get('model')} para o gerador de imagens")
             body["model"] = "ia_local_media.imagem_auto"
+            for k in ("tools", "tool_choice"):
+                body.pop(k, None)
+            return body
+        # Um filme escrito por cenas ("Cena 1: ... Cena 2: ..."), ou o seguimento dele, vai para o gerador de videos seja qual for o modelo escolhido
+        if not (body.get("metadata") or {}).get("task") and await asyncio.to_thread(_e_filme, body.get("messages") or []):
+            _log(f"pedido de filme: passa de {body.get('model')} para o gerador de videos")
+            body["model"] = "ia_local_media.video"
             for k in ("tools", "tool_choice"):
                 body.pop(k, None)
             return body

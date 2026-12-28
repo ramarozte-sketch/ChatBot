@@ -2230,9 +2230,11 @@ class ChatViewModel(private val app: Application) {
                 }
                 // Editar fotos: com uma foto anexada (ou a continuar a imagem anterior) o pedido vai para o editor do portatil,
                 // mesmo que o modelo escolhido seja o Flux, que so cria imagens novas e ignorava a foto
-                val aAnimar = if (isCloud || resume != null) null else withContext(Dispatchers.IO) { imagemAAnimar(history, realModel) }
-                val aEditar = if (aAnimar != null) listOf(aAnimar) else if (isCloud || resume != null) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
-                if (aAnimar != null) {
+                // Um filme escrito por cenas, ou o seguimento dele, vai para o gerador de videos seja qual for o modelo escolhido
+                val filme = !isCloud && resume == null && VIDEO_MODEL in _ui.value.models && WorkRules.film(history)
+                val aAnimar = if (isCloud || resume != null || filme) null else withContext(Dispatchers.IO) { imagemAAnimar(history, realModel) }
+                val aEditar = if (aAnimar != null) listOf(aAnimar) else if (isCloud || resume != null || filme) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
+                if (aAnimar != null || filme) {
                     realModel = VIDEO_MODEL
                     updateAssistant(assistant.id) { it.copy(model = realModel) }
                 } else if (aEditar.isNotEmpty()) {
@@ -2242,13 +2244,13 @@ class ChatViewModel(private val app: Application) {
                 }
                 // Pedir uma imagem nova no chat normal: vai logo para o portatil com as palavras do utilizador. Antes o modelo de texto
                 // resumia-as numa descricao dele, e perdiam-se pormenores, o texto e o formato
-                val pedidoImagem = if (isCloud || resume != null || aEditar.isNotEmpty()) "" else imagemNova(history, realModel)
+                val pedidoImagem = if (isCloud || resume != null || filme || aEditar.isNotEmpty()) "" else imagemNova(history, realModel)
                 if (pedidoImagem.isNotEmpty()) {
                     if (!realModel.startsWith("ia_local_media.")) realModel = IMAGE_MODEL
                     updateAssistant(assistant.id) { it.copy(model = realModel) }
                 }
                 // Conectores disponiveis (servidor MCP no portatil)
-                val tools: List<McpTool> = if (aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && (_ui.value.connectors.any { it.enabled } || PhoneTools.tools(app, s).isNotEmpty())) {
+                val tools: List<McpTool> = if (realModel != VIDEO_MODEL && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && (_ui.value.connectors.any { it.enabled } || PhoneTools.tools(app, s).isNotEmpty())) {
                     setStatus("A ligar aos conectores…")
                     val (list, failed) = loadTools()
                     setStatus(null)
@@ -2295,7 +2297,7 @@ class ChatViewModel(private val app: Application) {
                     synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
                     return@launch
                 }
-                val imageTool = aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
+                val imageTool = realModel != VIDEO_MODEL && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
                 val payload = if (resume != null) JSONArray(resume.payload) else if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
                 if (resume != null) payload.put(JSONObject().put("role", "user").put("content", "[A app fechou-se a meio e voltou a abrir. Continua o trabalho de onde ias, sem repetir o que já está feito." +
@@ -2447,7 +2449,8 @@ class ChatViewModel(private val app: Application) {
                             }
                         }
                         // A meio de um trabalho com ferramentas: espera pelo portatil e repete so esta volta
-                        if (!isCloud && round > 0 && linkDrops < 4 && !c.isCanceled() && isDropped(e)) {
+                        // (um filme continua no portatil: a mesma mensagem outra vez so mostra em que ponto vai)
+                        if (!isCloud && (round > 0 || WorkRules.FILM_NAME.containsMatchIn(roundText)) && linkDrops < 4 && !c.isCanceled() && isDropped(e)) {
                             linkDrops++
                             AppLog.i("volta ${round + 1}: ligação perdida (${e.message}), à espera do portátil")
                             ep = waitForLaptop() ?: throw IOException(LOST_MSG)
@@ -3128,47 +3131,13 @@ class ChatViewModel(private val app: Application) {
         }
     }
 
-    /** Gera um video curto no portatil (Wan 2.2 5B) e guarda-o na galeria (so no portatil). */
-    fun generateVideo(prompt: String) {
-        if (prompt.isBlank()) { _ui.update { it.copy(imageError = "Escreve o que queres no vídeo") }; return }
-        if (_ui.value.imageBusy) return
-        _ui.update { it.copy(imageBusy = true, imageError = null, imageStatus = "A preparar o vídeo…") }
-        GenerationService.start(app, "A gerar vídeo…")
-        viewModelScope.launch {
-            try {
-                val comfy = comfyBase() ?: throw IOException("O vídeo precisa do portátil (ComfyUI)")
-                if (_ui.value.settings.isConfigured) api.unloadTextModels(localEndpoint())
-                val bytes = imageApi.video(comfy, prompt.trim()) { m -> _ui.update { it.copy(imageStatus = m) } }
-                imageApi.free(comfy)
-                saveVideoToGallery(bytes)
-                toast("Vídeo guardado na galeria (Pictures/Chat Local)")
-                if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "Vídeo pronto", "Guardado na galeria (Pictures/Chat Local).")
-            } catch (e: CancellationException) {
-                // cancelado
-            } catch (e: Exception) {
-                _ui.update { it.copy(imageError = e.message ?: e.toString()) }
-                toast("Vídeo: ${e.message ?: e}")
-                if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "O vídeo não foi gerado", (e.message ?: e.toString()).take(200))
-            } finally {
-                _ui.update { it.copy(imageBusy = false, imageStatus = null) }
-                GenerationService.stop(app)
-            }
-        }
-    }
-
-    private suspend fun saveVideoToGallery(bytes: ByteArray) = withContext(Dispatchers.IO) {
-        val name = "video_${System.currentTimeMillis()}.webp"
-        if (Build.VERSION.SDK_INT >= 29) {
-            val values = ContentValues().apply {
-                put(MediaStore.Images.Media.DISPLAY_NAME, name)
-                put(MediaStore.Images.Media.MIME_TYPE, "image/webp")
-                put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Chat Local")
-            }
-            val uri = app.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("Sem acesso à galeria")
-            app.contentResolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("Sem acesso à galeria")
-        } else {
-            File(store.imagesDir, name).writeBytes(bytes)
-        }
+    /** Do ecra Videos: abre uma conversa com o gerador de videos e manda-lhe o texto das cenas. */
+    fun makeFilm(text: String): Boolean {
+        if (VIDEO_MODEL !in _ui.value.models) { toast("O gerador de vídeos não está disponível: liga o portátil ou instala-o em Portátil › Escolher modelos"); refreshModels(); return false }
+        if (_ui.value.streaming) { toast("Ainda há uma resposta a ser gerada. Espera que acabe ou pára-a."); return false }
+        newChat()
+        selectModel(VIDEO_MODEL)
+        return send(text, emptyList())
     }
 
     /** Altera uma imagem com uma instrucao (so no portatil). */

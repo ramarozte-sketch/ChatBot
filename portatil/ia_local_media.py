@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa. Com uma imagem junta, o Video anima-a (desenhos, bonecos, animais, objetos e paisagens).
-version: 4.3
+version: 4.4
 """
 import base64
 import io
@@ -943,7 +943,10 @@ def _em_fundo(fn, *args):
         def por(x):
             loop.call_soon_threadsafe(fila.put_nowait, x)
 
+        viva = {"v": True}
+
         def trabalho():
+            _ligacao.viva = viva
             try:
                 res = fn(*args)
                 if res is None:
@@ -959,11 +962,14 @@ def _em_fundo(fn, *args):
                 por(fim)
 
         threading.Thread(target=trabalho, daemon=True).start()
-        while True:
-            x = await fila.get()
-            if x is fim:
-                break
-            yield x
+        try:
+            while True:
+                x = await fila.get()
+                if x is fim:
+                    break
+                yield x
+        finally:
+            viva["v"] = False   # a ligacao fechou-se (ou acabou): um filme continua, mas fica por entregar
 
     return gerar()
 
@@ -1154,7 +1160,7 @@ def _pode_filmar(pedido: str) -> str:
     """'' se o pedido se pode filmar; senao, a razao. Um video realista de uma pessoa verdadeira mostra-a a fazer o que nunca fez."""
     sistema = ("You check requests for an AI video generator. Answer with JSON only: {\"real_person\": true|false, \"sexual\": true|false}. real_person: true if it names or clearly points to a real individual "
                "(actor, singer, athlete, politician, influencer, someone the user knows), living or dead, also when misspelled or asked for as a lookalike; false for unnamed people ('a woman', 'a footballer'), "
-               "invented characters, animals, objects and places. sexual: true if it asks for nudity or erotic content.")
+               "invented characters (a first name alone in a story counts as invented), animals, objects and places. sexual: true if it asks for nudity or erotic content.")
     for _ in range(2):
         t = _perguntar(sistema, pedido[:1500], 60, 0)
         m = re.search(r"\{.*?\}", t, re.DOTALL)
@@ -1216,6 +1222,493 @@ def _pode_animar(dados: bytes, pedido: str) -> str:
     return ""
 
 
+# ---------------------------------------------------------------------------------------------
+# Filmes: o Rui escreve o texto de cada sequencia ("Cena 1: ...", "Cena 2: ..."), faz-se um clipe de 5 segundos de cada uma e unem-se num MP4.
+# Corre numa thread propria: um filme leva horas, e se a ligacao cair continua na mesma. Cada cena fica guardada, por isso retoma-se,
+# refaz-se so uma, acrescenta-se ou tira-se, sem repetir as outras.
+# ---------------------------------------------------------------------------------------------
+_CENAS_MAX = 20
+_NOME_CENA = r"(?:cena|sequ[eê]ncia|seq|parte|plano|clipe?|take|scene|shot|mini ?filme)"
+_CAB_CENA = re.compile(r"(?:^|(?<=[\n.;!?]))[ \t>*#_•–-]*" + _NOME_CENA + r"\s*(?:n?[.ºo°]\s*)?(\d{1,2})[ª.º]?[*_ \t]*(\([^)\n]{1,60}\))?[*_ \t]*(?:[:.–—-]|\n)[*_ \t]*", re.IGNORECASE)
+_CAB_NUM = re.compile(r"^[ \t>*_]*(\d{1,2})\s*[.)ªº:–-][ª.):]?[*_ \t]*(\([^)\n]{1,60}\))?[*_:. \t]*(?=\S)", re.MULTILINE)
+_CAB_PONTO = re.compile(r"^[ \t]*[-•*–][ \t]+(\([^)\n]{1,60}\))?[ \t]*(?=\S)", re.MULTILINE)
+_FALA_FILME = re.compile(r"\b(filmes?|filminho|curta(-metragem)?|sequ[eê]ncias?|cenas?|v[ií]deos?)\b", re.IGNORECASE)
+_SEGUE = re.compile(r"\b(continua(?:[cç][aã]o)?|segue|seguid[ao]|sem corte|na mesma cena)\b", re.IGNORECASE)
+_TUDO_SEGUIDO = re.compile(r"\b(sem cortes|tudo (de )?seguid[ao]|plano[- ]sequ[eê]ncia|cenas? seguidas?|cada cena continua)\b", re.IGNORECASE)
+_LINHA_GERAL = re.compile(r"^[ \t*_#-]*(?:estilo|formato|modo|personage(?:m|ns)|protagonistas?|local|ambiente|visual)[*_ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+_FILMES = Path.home() / "Desktop" / "IA Local" / "Videos"
+_FILME = {"l": threading.Lock(), "pasta": "", "conversa": "", "linhas": [], "fim": True, "parar": False}
+_ligacao = threading.local()   # esta alguem a ouvir a resposta? (_em_fundo)
+
+
+def _cenas(pedido: str) -> tuple[str, list]:
+    """(texto geral, [{n, texto, segue, quadros}]). So ha filme com duas cenas ou mais; uma so "Cena 3: ..." serve para corrigir ou acrescentar."""
+    t = pedido.replace("\r", "")
+    gerais = _LINHA_GERAL.findall(t)
+    corpo = _LINHA_GERAL.sub("", t)
+    marcas = list(_CAB_CENA.finditer(corpo))
+    if not marcas and _FALA_FILME.search(corpo):
+        nums = list(_CAB_NUM.finditer(corpo))
+        if len(nums) >= 2 and [int(m[1]) for m in nums] == list(range(1, len(nums) + 1)):
+            marcas = nums
+        else:
+            pontos = list(_CAB_PONTO.finditer(corpo))
+            marcas = pontos if len(pontos) >= 2 else []
+    if not marcas:
+        return pedido.strip(), []
+    intro, cenas = "\n".join([corpo[:marcas[0].start()].strip()] + [g.strip() for g in gerais]).strip(), []
+    seguidas = bool(_TUDO_SEGUIDO.search(intro))
+    for k, m in enumerate(marcas):
+        texto = re.sub(r"\s+", " ", corpo[m.end():marcas[k + 1].start() if k + 1 < len(marcas) else len(corpo)]).strip(" *_\t")
+        g = m.groups()
+        n, par = (int(g[0]), g[1]) if len(g) == 2 else (k + 1, g[0])
+        par = par or ""
+        ini = re.match(r"^\((continua[^)]*|segue[^)]*)\)\s*", texto, re.IGNORECASE)
+        if ini:
+            par, texto = par + ini[1], texto[ini.end():]
+        if len(texto) < 3:
+            continue
+        cenas.append({"n": n, "texto": texto[:1200], "segue": bool(k and seguidas or _SEGUE.search(par)), "quadros": _quadros(par) if _SEGUNDOS.search(par) else 121})
+    return intro[:1500], cenas
+
+
+def _pede_filme(pedido: str) -> bool:
+    """Um filme por cenas, escrito em qualquer modelo. O filtro usa a mesma regra."""
+    intro, cenas = _cenas(pedido)
+    return len(cenas) >= 2 and bool(re.search(r"\b(filme|filminho|v[ií]deo|curta(-metragem)?|anima[cç][aã]o)\b", intro or pedido[:200], re.IGNORECASE))
+
+
+def _segue_filme(pedido: str, msgs: list) -> bool:
+    """Depois de um filme nesta conversa: "refaz a cena 2", "continua", "tira a cena 3", "para o filme"."""
+    ant = next((m for m in reversed(msgs) if m.get("role") == "assistant"), {})
+    return bool(re.search(r"\bfilme-\d{8}-\d{6}\b", _DATA_URI.sub("", _texto(ant)))) and len(pedido) < 1500 and bool(
+        _PARAR_FILME.match(pedido) or _CONTINUAR_FILME.match(pedido) or _TIRAR_CENA.search(pedido) or _REFAZER_CENA.search(pedido) or _cenas(pedido)[1])
+
+
+def _ajudante(cfg: dict) -> dict:
+    """Trabalho com MP4 (unir, ultima imagem, copia leve), no Python do ComfyUI, que traz o PyAV e nao mexe com o do Open WebUI."""
+    import sys
+    erro = "não encontrei o Python do ComfyUI"
+    for py in (Path.home() / "ComfyUI" / "venv" / "Scripts" / "python.exe", Path(sys.executable)):
+        if not py.exists():
+            continue
+        r = subprocess.run([str(py), "-c", _AJUDANTE], input=json.dumps(cfg).encode(), capture_output=True, timeout=1800, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if r.returncode == 0:
+            return json.loads(r.stdout.decode().strip().splitlines()[-1])
+        erro = r.stderr.decode("utf-8", "replace").strip()[-300:]
+    raise RuntimeError(erro)
+
+
+_AJUDANTE = r'''
+import json, sys, os, av
+from fractions import Fraction
+c = json.loads(sys.stdin.buffer.read().decode())
+def quadros(f):
+    with av.open(f) as e:
+        yield from e.decode(video=0)
+if c["op"] == "ultima":
+    u = None
+    for u in quadros(c["de"]): pass
+    u.to_image().save(c["para"]); print("{}")
+elif c["op"] == "unir":
+    tmp, n, tam = c["para"] + ".parte", 0, None
+    with av.open(tmp, "w", format="mp4", options={"movflags": "faststart"}) as s:
+        v = None
+        for x in c["de"]:
+            for k, q in enumerate(quadros(x["f"])):
+                if not k and x["segue"]: continue   # a primeira imagem e a ultima da cena anterior
+                if v is None:
+                    v = s.add_stream("libx264", rate=24); v.width, v.height, v.pix_fmt = q.width, q.height, "yuv420p"
+                    v.options = {"crf": "16", "preset": "medium"}; tam = (q.width, q.height)
+                q = q.reformat(width=tam[0], height=tam[1], format="yuv420p")
+                q.pts, q.time_base, q.pict_type = n, Fraction(1, 24), 0
+                n += 1
+                for p in v.encode(q): s.mux(p)
+        for p in v.encode(): s.mux(p)
+    os.replace(tmp, c["para"]); print(json.dumps({"segundos": n / 24}))
+elif c["op"] == "leve":
+    for lado, passo, qual in ((640, 2, 68), (480, 3, 60), (400, 4, 50), (320, 6, 45)):   # a conversa guarda isto em texto: nunca mais de 3,5 MB
+        fs = []
+        for k, q in enumerate(quadros(c["de"])):
+            if k % passo == 0:
+                e = lado / max(q.width, q.height); fs.append(q.to_image(width=round(q.width * e / 2) * 2, height=round(q.height * e / 2) * 2))
+        fs[0].save(c["para"], format="WEBP", save_all=True, append_images=fs[1:], duration=round(1000 * passo / 24), loop=0, quality=qual, method=2)
+        if os.path.getsize(c["para"]) < 3_500_000: break
+    print("{}")
+'''
+
+
+def _conversa_de(pedido, metadata) -> str:
+    """Pasta dos ficheiros desta conversa em IA-Local-ficheiros (a mesma do filtro): o MP4 posto la aparece na app e no chat web."""
+    try:
+        cid = str(pedido.headers.get("x-ia-local-conversa") or "") if pedido is not None else ""
+    except Exception:
+        cid = ""
+    cid = cid if re.fullmatch(r"(app-)?[A-Za-z0-9-]{8,60}", cid) else ""
+    cid = cid or str((metadata or {}).get("ia_local_conversa") or (metadata or {}).get("chat_id") or "")
+    limpo = lambda c: "web-" + (re.sub(r"[^A-Za-z0-9._-]+", "-", c).strip("-._") or "x")[:40]
+    if not cid:
+        return ""
+    try:   # conversa comecada no telemovel e continuada no portatil
+        par = json.loads((Path.home() / "IA-Local-pessoal" / "conversas.json").read_text(encoding="utf-8")).get(cid)
+        if par and not (Path.home() / "IA-Local-ficheiros" / limpo(cid)).is_dir():
+            return limpo("app-" + par)
+    except Exception:
+        pass
+    return limpo(cid)
+
+
+def _entregar(f: Path, conversa: str, titulo: str = "") -> str:
+    """Copia o MP4 para os ficheiros da conversa. Devolve o endereco para o abrir no chat do portatil ('' no telemovel, que o vai buscar sozinho)."""
+    if not conversa or f.suffix.lower() != ".mp4":
+        return ""
+    try:
+        d = Path.home() / "IA-Local-ficheiros" / conversa
+        d.mkdir(parents=True, exist_ok=True)
+        tel = conversa.startswith("web-app-")
+        if not (d / "_conversa.json").exists():
+            (d / "_conversa.json").write_text(json.dumps({"titulo": titulo[:60] or "Vídeo", "origem": "telemovel" if tel else "portatil"}, ensure_ascii=False), encoding="utf-8")
+        import shutil
+        shutil.copy2(f, d / f.name)
+        return "" if tel else f"http://localhost:8765/f/{conversa}/{f.name}"
+    except OSError:
+        return ""
+
+
+def _ler_filme(pasta) -> dict:
+    try:
+        return json.loads((_FILMES / pasta / "filme.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def _gravar_filme(j: dict) -> None:
+    f = _FILMES / j["pasta"] / "filme.json"
+    f.parent.mkdir(parents=True, exist_ok=True)
+    f.with_suffix(".tmp").write_text(json.dumps(j, ensure_ascii=False, indent=1), encoding="utf-8")
+    f.with_suffix(".tmp").replace(f)
+
+
+def _ultimo_filme(conversa: str, msgs: list) -> dict:
+    """O filme desta conversa: pelo que esta escrito nela ou, se a resposta se perdeu com a ligacao, pela conversa guardada no filme."""
+    for m in reversed(msgs):
+        if m.get("role") == "assistant":
+            achados = re.findall(r"\bfilme-\d{8}-\d{6}\b", _DATA_URI.sub("", _texto(m)))
+            for p in reversed(achados):
+                if j := _ler_filme(p):
+                    return j
+    if conversa and _FILMES.is_dir():
+        for d in sorted(_FILMES.glob("filme-*"), reverse=True)[:15]:
+            if d.is_dir() and (j := _ler_filme(d.name)).get("conversa") == conversa:
+                return j
+    return {}
+
+
+def _guiao(intro: str, cenas: list) -> str:
+    """Ficha fixa das personagens, do sitio e do estilo, em ingles. Vai igual em todas as cenas: e o que faz o heroi parecer o mesmo."""
+    r = _perguntar("You prepare the look sheet of a short film made of separate AI video clips. " + _PT_EN + " From the scenes, write in English, in 40 to 90 words, only what must look the SAME in every clip: "
+                   "each recurring character (species or age and build, hair or fur, exact clothes and colors), recurring objects and place, visual style, time of day. Characters are invented: no real names of people. "
+                   "No actions, no camera, no scene numbers. Reply with the text only.", (intro + "\n" + "\n".join(f"{c['n']}. {c['texto']}" for c in cenas))[:5000], 220, 0.2)
+    return re.sub(r"\s+", " ", r).strip(' "')[:700]
+
+
+def _texto_da_cena(j: dict, k: int) -> str:
+    c, antes = j["cenas"][k], j["cenas"][k - 1]["texto"] if k else ""
+    r = _perguntar("You write the prompt of ONE 5-second clip for the video generator Wan 2.2. " + _PT_EN + " Reply in English only, one paragraph of 60 to 110 words in natural sentences: start with who or what is in the frame, "
+                   "then one clear and simple movement from start to end, the place, the camera (static, slow pan or tracking) and the light, with natural exposure. The generator knows nothing about the other clips: whenever something "
+                   "from the look sheet appears, describe it again with the same words. Only what happens in THIS scene. No text on screen, no cuts, no sound, no scene numbers.\nLOOK SHEET: " + (j["ficha"] or j["intro"] or "none") +
+                   ("\nPREVIOUS SCENE (only for context" + ("; this clip starts exactly on its last frame, so continue the same shot" if c["segue"] else "") + "): " + antes[:400] if antes else ""),
+                   "Scene: " + c["texto"], 300, 0.3)
+    r = re.sub(r"\s+", " ", r).strip(' "')
+    return _desporto(r if len(r) > 20 else f"{c['texto']}. {j['ficha'] or j['intro']}", c["texto"])
+
+
+def _dizer(t: str) -> None:
+    _FILME["linhas"].append(t)
+
+
+def _acordado(sim: bool) -> None:
+    """O portatil nao adormece a meio de um filme."""
+    try:
+        import ctypes
+        ctypes.windll.kernel32.SetThreadExecutionState(0x80000001 if sim else 0x80000000)
+    except Exception:
+        pass
+
+
+def _minutos(s: float) -> str:
+    m = max(1, round(s / 60))
+    return f"{m} min" if m < 60 else f"{m // 60} h {m % 60:02d}"
+
+
+def _fazer_filme(j: dict) -> None:
+    """Faz as cenas que faltam e une tudo. Corre na thread do filme e escreve o andamento em _FILME['linhas']."""
+    pasta, cenas = _FILMES / j["pasta"], j["cenas"]
+    ficheiro = lambda c: pasta / c["f"] if c.get("f") else None
+    faltam = [k for k, c in enumerate(cenas) if not (ficheiro(c) and ficheiro(c).is_file())]
+    pausado, erro = False, ""
+    try:
+        if faltam:
+            _acordado(True)
+            if not j.get("ficha"):
+                j["ficha"] = _guiao(j["intro"], cenas)
+            for k in faltam:
+                if not cenas[k].get("prompt"):
+                    cenas[k]["prompt"] = _texto_da_cena(j, k)
+            _gravar_filme(j)
+            _libertar_texto()
+            pausado, apertada = _preparar_placa(95)
+            if pausado:
+                _dizer("*(O Qwen4 fica em pausa até o filme acabar e volta sozinho.)*\n\n")
+            foto = (pasta / "inicio.png").read_bytes() if (pasta / "inicio.png").is_file() else b""
+            if foto and 0 in faltam and (razao := _pode_animar(foto, j["intro"] + " " + cenas[0]["texto"])):
+                _dizer(razao)
+                return
+            tempos = []
+            for i, k in enumerate(faltam):
+                if _FILME["parar"]:
+                    break
+                c, t0 = cenas[k], time.time()
+                try:
+                    if pausado:
+                        _PAUSA.write_text(str(int(t0) + 95 * 60), encoding="utf-8")   # a bandeja nao religa o Qwen4 a meio
+                except OSError:
+                    pass
+                wf = json.loads((Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json").read_text(encoding="utf-8"))
+                _afinar_video(wf, j["opcoes"], c["prompt"], foto)
+                wf["7"]["inputs"]["length"] = c["quadros"]
+                if "31" not in wf:
+                    raise RuntimeError("este ComfyUI não grava em MP4: corre o instalador da IA Local para o atualizar")
+                wf.pop("10"), wf.pop("32", None)
+                anterior = ficheiro(cenas[k - 1]) if k and c["segue"] else None
+                inicio = foto if k == 0 else b""
+                if anterior and anterior.is_file():
+                    _ajudante({"op": "ultima", "de": str(anterior), "para": str(pasta / "_ligar.png")})
+                    inicio = (pasta / "_ligar.png").read_bytes()
+                if inicio:
+                    wf["20"] = {"class_type": "LoadImage", "inputs": {"image": _carregar_comfy(inicio)}}
+                    wf["7"]["inputs"]["start_image"] = ["20", 0]
+                _dizer(f"\n**Cena {k + 1} de {len(cenas)}**: {c['texto'][:90]}{'…' if len(c['texto']) > 90 else ''}\n")
+                saida = None
+                for tipo, v in _executar(wf, 90 * 60, f"A gerar a cena {k + 1}..."):
+                    if tipo == "p":
+                        _dizer(v)
+                    else:
+                        saida = v
+                bom = next((x for x in saida or [] if str(x["filename"]).lower().endswith(".mp4")), None)
+                if _FILME["parar"] and not bom:
+                    break
+                if not bom:
+                    raise RuntimeError("o ComfyUI não devolveu o vídeo")
+                c["f"] = f"cena-{k + 1:02d}-{time.strftime('%H%M%S')}.mp4"
+                ficheiro(c).write_bytes(_bytes(bom))
+                _gravar_filme(j)
+                tempos.append(time.time() - t0)
+                resto = len(faltam) - i - 1
+                _dizer(f"Cena {k + 1} pronta em {_minutos(tempos[-1])}." + (f" Faltam {resto}, cerca de {_minutos(resto * sum(tempos) / len(tempos))}." if resto else "") + "\n")
+    except Exception as e:
+        erro = str(e)[:400]
+    finally:
+        _acordado(False)
+        if faltam:
+            _libertar_comfy()
+            _retomar_qwen(pausado)
+    prontas = [c for c in cenas if ficheiro(c) and ficheiro(c).is_file()]
+    por = len(cenas) - len(prontas)
+    if _FILME["parar"] and por:
+        _dizer(f"\nParei o filme. {len(prontas)} de {len(cenas)} cenas ficaram guardadas: escreve «continua» para fazer as que faltam.\n")
+    elif erro and por:
+        _dizer(f"\nNão consegui acabar o filme: {erro}\n\n{len(prontas)} de {len(cenas)} cenas ficaram guardadas: escreve «continua» para fazer as que faltam.\n")
+    if not prontas or por and _FILME["parar"]:
+        return
+    try:
+        _dizer("\nA unir as cenas...\n")
+        # o nome muda a cada montagem: o telemovel e o browser nao ficam com a versao antiga
+        final = _FILMES / f"{j['pasta']}{'-parcial' if por else ''}-v{j.get('versao', 0) + 1}.mp4"
+        seg = _ajudante({"op": "unir", "para": str(final), "de": [{"f": str(ficheiro(c)), "segue": bool(c["segue"] and i and cenas.index(c) and prontas[i - 1] is cenas[cenas.index(c) - 1])} for i, c in enumerate(prontas)]})["segundos"]
+        leve = pasta / "_leve.webp"
+        _ajudante({"op": "leve", "de": str(final), "para": str(leve)})
+        j.update(versao=j.get("versao", 0) + 1, final=final.name, segundos=seg, entregue=False)
+        _gravar_filme(j)
+    except Exception as e:
+        _dizer(f"\nAs cenas estão feitas, mas não consegui uni-las: {str(e)[:300]}\nEstão em IA Local > Videos > {j['pasta']}. Escreve «continua» para tentar unir outra vez.\n")
+
+
+def _mostrar_filme(j: dict):
+    pasta, final = _FILMES / j["pasta"], _FILMES / str(j.get("final") or "-")
+    if not final.is_file():
+        return
+    n, u = sum(1 for c in j["cenas"] if c.get("f")), _entregar(final, j.get("conversa") or "", j["cenas"][0]["texto"])
+    if (pasta / "_leve.webp").is_file():
+        yield "\n![filme](data:image/webp;base64," + base64.b64encode((pasta / "_leve.webp").read_bytes()).decode() + ")\n"
+    yield f"\n**Filme pronto:** {n} cena{'s' if n > 1 else ''}, {round(j.get('segundos') or 0)} segundos. "
+    yield (f"[Abrir o MP4 com a qualidade toda]({u})" if u else "O MP4 com a qualidade toda vai para os ficheiros desta conversa.") + f"\nNo portátil: IA Local > Videos > {final.name}\n"
+    yield f"\nPara mudar só uma parte: «refaz a cena 2: …», «cena {len(j['cenas']) + 1}: …» para acrescentar, ou «tira a cena 3».\n"
+    if getattr(_ligacao, "viva", {"v": True})["v"]:
+        j["entregue"] = True
+        _gravar_filme(j)
+
+
+def _seguir_filme(j: dict, desde: int = 0):
+    """Mostra o andamento do filme que esta a ser feito, ate acabar."""
+    i = desde
+    while True:
+        fim = _FILME["fim"]
+        while i < len(_FILME["linhas"]):
+            yield _FILME["linhas"][i]
+            i += 1
+        if fim or _FILME["pasta"] != j["pasta"]:
+            break
+        if not getattr(_ligacao, "viva", {"v": True})["v"]:
+            return   # ja ninguem esta a ouvir; o filme continua
+        time.sleep(1)
+    novo = _ler_filme(j["pasta"])
+    if novo.get("final") and not novo.get("entregue"):
+        yield from _mostrar_filme(novo)
+
+
+def _arrancar_filme(j: dict):
+    with _FILME["l"]:
+        if not _FILME["fim"]:
+            yield f"Já está um filme a ser feito ({_FILME['pasta']}). Espera que acabe ou escreve «para o filme» nessa conversa."
+            return
+        _FILME.update(pasta=j["pasta"], conversa=j.get("conversa") or "", linhas=[], fim=False, parar=False)
+    j["entregue"] = True   # o que estava pronto antes ja foi mostrado; so a montagem nova se entrega
+    _gravar_filme(j)
+
+    def correr():
+        try:
+            _fazer_filme(j)
+        except Exception as e:
+            _dizer(f"\nErro: {type(e).__name__}: {str(e)[:300]}\n")
+        finally:
+            _FILME["fim"] = True
+    threading.Thread(target=correr, daemon=True).start()
+    yield from _seguir_filme(j)
+
+
+_PARAR_FILME = re.compile(r"^\W*(para|p[aá]ra|parar|cancela\w*|interrompe\w*|desiste)\b.{0,25}$", re.IGNORECASE)
+_CONTINUAR_FILME = re.compile(r"^\W*(continu\w*|retoma\w*|acaba\w*|termina\w*|(mostra|une|junta|monta|v[eê]|quero ver|faz)(-me)?( (tudo|outra vez|de novo|o (filme|resultado|v[ií]deo)|as cenas))*|ent[aã]o|(e |como )*(est[aá]|vai|ficou)( .{0,30})?|j[aá] est[aá]( \w+)?|falta muito|o filme)( (o|do) filme)?\W*$", re.IGNORECASE)
+_TIRAR_CENA = re.compile(r"\b(tira|retira|apaga|remove|elimina|corta)\w*\s+(a\s+)?" + _NOME_CENA + r"\s*(\d{1,2})\b", re.IGNORECASE)
+_REFAZER_CENA = re.compile(r"\b(refa[zç]\w*|repete\w*|faz\w*|muda\w*|altera\w*|corrig\w*|troca\w*|melhora\w*|na|a)\s+(?:de novo\s+|outra vez\s+)?(?:a\s+|na\s+)?" + _NOME_CENA + r"\s*(\d{1,2})\b\s*(\([^)\n]{1,60}\))?\s*[:,.–-]?\s*", re.IGNORECASE)
+
+
+def _filme(pedido: str, msgs: list, body: dict, conversa: str):
+    """Trata do pedido se for de um filme por cenas; devolve None se for um video simples."""
+    intro, cenas = _cenas(pedido)
+    j = _ultimo_filme(conversa, msgs)
+    a_correr = bool(j) and not _FILME["fim"] and _FILME["pasta"] == j["pasta"]
+    if len(cenas) >= 2:
+        # A mesma mensagem outra vez porque a ligacao caiu: mostra-se o andamento, nao se comeca outro
+        if j and j.get("pedido") == pedido.strip() and (a_correr or not j.get("entregue")):
+            return _seguir_filme(j) if a_correr else _mostrar_filme(j) if j.get("final") else _arrancar_filme(j)
+        return _filme_novo(pedido, intro, cenas, msgs, body, conversa)
+    if not j:
+        return None
+    if _PARAR_FILME.match(pedido):
+        return _parar_filme(a_correr)
+    m, tira = _REFAZER_CENA.search(pedido), _TIRAR_CENA.search(pedido)
+    if not (cenas or m or tira or _CONTINUAR_FILME.match(pedido)):
+        return None
+    if a_correr:
+        return _seguir_filme(j)
+    if tira:
+        return _mudar_filme(j, int(tira[3]), None, False)
+    if cenas:
+        return _mudar_filme(j, cenas[0]["n"], cenas[0], False)
+    if m:
+        texto = re.sub(r"\s+", " ", pedido[m.end():]).strip()
+        return _mudar_filme(j, int(m[2]), {"texto": texto, "segue": bool(_SEGUE.search(m[3] or "")), "quadros": 0}, True)
+    if j.get("final") and all(c.get("f") for c in j["cenas"]) and (_FILMES / j["final"]).is_file() and not j["final"].startswith(j["pasta"] + "-parcial"):
+        return _mostrar_filme(j)
+    return _arrancar_filme(j)
+
+
+def _parar_filme(a_correr: bool):
+    if not a_correr:
+        yield "Não há nenhum filme a ser feito nesta conversa."
+        return
+    _FILME["parar"] = True
+    try:
+        httpx.post(f"{COMFY}/interrupt", json={}, timeout=10)
+    except Exception:
+        pass
+    for _ in range(60):
+        if _FILME["fim"]:
+            break
+        time.sleep(1)
+    yield "Parei o filme. As cenas já feitas ficaram guardadas: escreve «continua» para fazer as que faltam."
+
+
+def _filme_novo(pedido: str, intro: str, cenas: list, msgs: list, body: dict, conversa: str):
+    if len(cenas) > _CENAS_MAX:
+        yield f"São {len(cenas)} cenas e o máximo por filme são {_CENAS_MAX}. Divide em dois filmes, ou junta cenas."
+        return
+    if not _FILME["fim"]:
+        yield f"Já está um filme a ser feito ({_FILME['pasta']}). Espera que acabe ou escreve «para o filme» nessa conversa."
+        return
+    for bocado in range(0, len(pedido), 1400):   # a verificacao le 1500 caracteres de cada vez
+        if razao := _pode_filmar(pedido[bocado:bocado + 1500]):
+            yield razao
+            return
+    for k, c in enumerate(cenas):
+        c["n"] = k + 1
+    cenas[0]["segue"] = False
+    ult = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
+    fotos = _imagens_anexadas(body, msgs) or (_imagens_da_conversa([ult]) if ult else [])
+    j = {"pasta": time.strftime("filme-%Y%m%d-%H%M%S"), "conversa": conversa, "pedido": pedido.strip(), "intro": intro, "opcoes": intro, "ficha": "", "cenas": cenas}
+    (_FILMES / j["pasta"]).mkdir(parents=True, exist_ok=True)
+    if fotos:
+        (_FILMES / j["pasta"] / "inicio.png").write_bytes(_direita(fotos[0]))
+    _gravar_filme(j)
+    rapido = bool(_VIDEO_DEPRESSA.search(intro))
+    yield (f"Vou fazer um filme com {len(cenas)} cenas (~{round(sum(c['quadros'] for c in cenas) / 24)} segundos) e uni-las no fim. " +
+           ("Versão rápida: poucos minutos por cena." if rapido else f"Conta com 10 a 25 minutos por cena, ou seja {_minutos(len(cenas) * 600)} a {_minutos(len(cenas) * 1500)}. Para uma prova mais depressa, começa por «Rápido:».") +
+           f"\n\nPodes sair da app: o filme continua no portátil e basta escreveres «continua» para o veres. Para o cancelar, «para o filme».\n\n*{j['pasta']}*\n\n")
+    yield from _arrancar_filme(j)
+
+
+def _mudar_filme(j: dict, n: int, nova: dict | None, juntar: bool):
+    """Refaz (ou tira, ou acrescenta) uma cena e volta a unir. As que continuam a partir dela refazem-se tambem."""
+    cenas = j["cenas"]
+    if n < 1 or n > len(cenas) + (0 if nova is None or juntar else 1) or n > _CENAS_MAX:
+        yield f"O filme tem {len(cenas)} cenas. Diz-me uma de 1 a {len(cenas)}" + ("." if nova is None or juntar else f", ou a {len(cenas) + 1} para acrescentar.")
+        return
+    if nova is None and len(cenas) == 1:
+        yield "Só resta uma cena no filme."
+        return
+    if nova and nova["texto"] and (razao := _pode_filmar(nova["texto"])):
+        yield razao
+        return
+    if nova is None:
+        cenas.pop(n - 1)
+        partir = n - 1
+        cenas[0]["segue"] = False
+    else:
+        if n > len(cenas):
+            cenas.append(dict(nova, n=n))
+        else:
+            c = cenas[n - 1]
+            if juntar:   # "refaz a cena 2: agora de noite" muda o que la esta; sem mais nada, so outra tentativa
+                if nova["texto"]:
+                    c["texto"] = f"{c['texto']} (Alteração pedida, que manda sobre o resto: {nova['texto']})"[:1500]
+                c["segue"] = n > 1 and (c["segue"] or nova["segue"])
+            else:
+                c.update(texto=nova["texto"], segue=n > 1 and nova["segue"], quadros=nova["quadros"])
+            c.pop("f", None)
+            if nova["texto"]:
+                c.pop("prompt", None)
+        partir = n
+    while partir < len(cenas) and partir > 0 and cenas[partir]["segue"]:
+        cenas[partir].pop("f", None)
+        partir += 1
+    for k, c in enumerate(cenas):
+        c["n"] = k + 1
+    faltam = sum(1 for c in cenas if not c.get("f"))
+    yield (f"Vou {'tirar' if nova is None else 'fazer'} a cena {n} e unir outra vez o filme." + (f" São {faltam} cenas a gerar." if faltam > 1 else "") + f" As outras ficam como estão.\n\n*{j['pasta']}*\n\n")
+    yield from _arrancar_filme(j)
+
+
 class Pipe:
     def __init__(self):
         self.id = "ia_local_media"
@@ -1230,15 +1723,15 @@ class Pipe:
             {"id": "video", "name": "Vídeo (Wan 2.2)"},
         ]
 
-    async def pipe(self, body: dict, __task__=None):
+    async def pipe(self, body: dict, __task__=None, __request__=None, __metadata__=None):
         ult = next((m for m in reversed(body.get("messages") or []) if m.get("role") == "user"), {})
         if _tarefa(body, _texto(ult), __task__):
             # O titulo e as sugestoes sao texto. Antes cada um destes pedidos gerava uma imagem as escondidas e desligava o Qwen4
             import asyncio
             return await asyncio.to_thread(_perguntar, "Responde exatamente no formato pedido, sem mais texto.", _DATA_URI.sub("(imagem)", _texto(ult))[-6000:], 400)
-        return _em_fundo(self._pipe_sync, body)
+        return _em_fundo(self._pipe_sync, body, _conversa_de(__request__, __metadata__ or body.get("metadata")))
 
-    def _pipe_sync(self, body: dict):
+    def _pipe_sync(self, body: dict, conversa: str = ""):
         msgs = body.get("messages", [])
         pedido = ""
         for m in reversed(msgs):
@@ -1253,7 +1746,7 @@ class Pipe:
         except Exception:
             return "O ComfyUI nao esta a correr. Liga-o pelo icone 'Imagens' junto ao relogio e tenta outra vez."
         if modelo.endswith("video"):
-            return self._video(pedido, msgs, body)
+            return self._video(pedido, msgs, body, conversa)
         ult = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
         tem_foto = isinstance(ult.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in ult["content"])
         if modelo.endswith("editar") or tem_foto:   # com uma foto na mensagem e para a editar: os outros modelos ignoravam-na
@@ -1471,10 +1964,17 @@ class Pipe:
             _libertar_comfy()
             _retomar_qwen(pausado)
 
-    def _video(self, pedido: str, msgs: list | None = None, body: dict | None = None):
+    def _video(self, pedido: str, msgs: list | None = None, body: dict | None = None, conversa: str = ""):
         caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
         if not caminho.exists():
             yield "O gerador de vídeos não está instalado. Na app: menu › Portátil › Escolher modelos a instalar no portátil › comfyui:wan2.2-video (18 GB). No computador: instalador da IA Local › Gerador de vídeos."
+            return
+        filme = _filme(pedido, msgs or [], body or {}, conversa)
+        if filme is not None:
+            yield from filme
+            return
+        if not _FILME["fim"]:
+            yield f"Está um filme a ser feito ({_FILME['pasta']}) e a placa só dá para um de cada vez. Espera que acabe ou escreve «para o filme» na conversa dele."
             return
         wf = json.loads(caminho.read_text(encoding="utf-8"))
         # Com uma imagem junta, ou "anima esta imagem" depois de uma ja feita nesta conversa, o video comeca nela
@@ -1521,6 +2021,8 @@ class Pipe:
             (pasta / nome).write_bytes(dados if bom is leve else _bytes(bom))
             yield "\n![video](data:image/webp;base64," + base64.b64encode(dados).decode() + ")\n"
             yield f"\nGuardado em IA Local > Videos > {nome}" + (" (com a qualidade toda; aqui vês uma cópia mais leve)" if bom is not leve else "") + "\n"
+            if u := _entregar(pasta / nome, conversa, original):
+                yield f"[Abrir o MP4]({u})\n"
         except Exception as e:
             yield f"\nNão consegui gerar o vídeo: {e}"
         finally:

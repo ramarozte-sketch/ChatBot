@@ -76,6 +76,25 @@ internal object WorkRules {
         return t.length in 4..600 && !t.endsWith("?") && !t.startsWith("/") && !PROJECT.containsMatchIn(t) && ANIMATE.containsMatchIn(t)
     }
 
+    private const val SCENE = "(cena|sequ[eê]ncia|parte|plano|clipe?|mini ?filme)"
+    private val SCENES = Regex("(^|(?<=[\\n.;!?]))[ \\t>*#_•–-]*$SCENE\\s*(n?[.ºo°]\\s*)?\\d{1,2}[*_ \\t]*(\\([^)\\n]{1,60}\\))?[*_ \\t]*([:.–—-]|\\n)", RegexOption.IGNORE_CASE)
+    private val NUMBERED = Regex("(?m)^[ \\t]*(\\d{1,2}\\s*[.)–:-]|[-•*–])[ \\t]*\\S")
+    private val FILM_WORD = Regex("\\b(filme|filminho|v[ií]deo|curta(-metragem)?|anima[cç][aã]o)\\b", RegexOption.IGNORE_CASE)
+    private val FILM_NEXT = Regex("^\\W*(continu\\w*|retoma\\w*|(mostra|une|junta|v[eê]|quero ver)(-me)?( (tudo|outra vez|de novo|o (filme|resultado|v[ií]deo)|as cenas))*|ent[aã]o|(e |como )*(est[aá]|vai|ficou)( .{0,30})?|j[aá] est[aá]( \\w+)?|(para|p[aá]ra|parar|cancela) o filme)\\W*$|\\b(refa[zç]|repete|faz|muda|altera|corrig|troca|melhora|tira|retira|apaga|remove|corta)\\w*\\s+(a |na )?$SCENE\\s*\\d", RegexOption.IGNORE_CASE)
+    val FILM_NAME = Regex("\\bfilme-\\d{8}-\\d{6}\\b")
+
+    /** Um filme escrito por cenas ("Cena 1: ... Cena 2: ..."), ou o seguimento de um feito nesta conversa ("refaz a cena 2", "continua"). */
+    fun film(history: List<Message>): Boolean {
+        val t = history.lastOrNull { it.role == "user" }?.content?.trim().orEmpty()
+        if (t.isEmpty() || t.startsWith("/") || "```" in t) return false
+        val scenes = SCENES.findAll(t).toList()
+        if (scenes.size >= 2) return FILM_WORD.containsMatchIn(t.take(scenes[0].range.first).ifBlank { t.take(200) })
+        val head = t.lineSequence().first()
+        if (FILM_WORD.containsMatchIn(head) && Regex("\\b(cenas?|sequ[eê]ncias?)\\b", RegexOption.IGNORE_CASE).containsMatchIn(head) && NUMBERED.findAll(t).count() >= 2) return true
+        val before = history.lastOrNull { it.role == "assistant" }?.displayed()?.content.orEmpty()
+        return FILM_NAME.containsMatchIn(before) && t.length < 1500 && (scenes.isNotEmpty() || FILM_NEXT.containsMatchIn(t))
+    }
+
     /** Conta as leituras e medidas iguais desde a ultima alteracao, mesmo alternadas com outras. */
     class Repeats {
         private val seen = HashMap<String, Int>()
