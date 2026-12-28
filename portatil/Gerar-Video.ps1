@@ -24,7 +24,7 @@ while ($true) {
     if ($item.status.status_str -eq 'error') { throw 'O ComfyUI devolveu um erro. Ve o registo em IA-Local-registos\comfyui.log' }
     if ($item.outputs) { break }
   }
-  if (((Get-Date) - $inicio).TotalMinutes -gt 40) { throw 'Demorou mais de 40 minutos. Cancela e tenta uma duracao menor.' }
+  if (((Get-Date) - $inicio).TotalMinutes -gt 90) { throw 'Demorou mais de 90 minutos. Cancela e tenta uma duracao menor.' }
 }
 
 $saida = $item.outputs.'10'.images | Select-Object -First 1

@@ -3271,7 +3271,7 @@ def gerar_imagem(descricao: str, formato: str = "quadrado", texto: str = "") -> 
 
 @mcp.tool(title="Videos: gerar", annotations=ACT)
 def gerar_video(descricao: str) -> str:
-    """Comeca a gerar um video curto (~3 segundos) no portatil com o Wan 2.2 TI2V-5B. Demora varios minutos:
+    """Comeca a gerar um video curto (~3 segundos, ou os segundos pedidos, ate 5) no portatil com o Wan 2.2 TI2V-5B. Demora 10 a 25 minutos ('rapido' na descricao: menos, com menos qualidade):
     esta ferramenta devolve logo e o video fica na pasta IA Local > Videos, no ambiente de trabalho, quando estiver pronto."""
     if not descricao.strip():
         return "Diz como queres o video."
@@ -3280,19 +3280,23 @@ def gerar_video(descricao: str) -> str:
     caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
     if not caminho.exists():
         return "O gerador de videos nao esta instalado. Na app: menu > Portatil > Escolher modelos a instalar no portatil > comfyui:wan2.2-video (18 GB)."
-    wf = json.loads(caminho.read_text(encoding="utf-8"))
-    wf["4"]["inputs"]["text"] = descricao
-    wf["8"]["inputs"]["seed"] = _secrets.randbelow(2**31 - 1) + 1
+    wf, mod = json.loads(caminho.read_text(encoding="utf-8")), _modulo_imagens()
+    if not mod or not hasattr(mod, "_afinar_video"):
+        return "O gerador de videos deste portatil esta desatualizado: corre o instalador da IA Local."
+    if razao := mod._pode_filmar(descricao):
+        return razao
+    mod._afinar_video(wf, descricao, mod._melhorar_pedido(descricao, "video"))
 
     def trabalho() -> None:
         pausado = False
         try:
             time.sleep(25)   # o Qwen4 acaba primeiro de responder a esta conversa; depois larga a placa grafica para o video
-            pausado = pausar_llama(45)
-            saida = _comfy_fila(wf, 40 * 60)
+            pausado = pausar_llama(95)
+            saida = _comfy_fila(wf, 90 * 60)
             if saida:
                 pasta = Path.home() / "Desktop" / "IA Local" / "Videos"
-                _comfy_descarregar(saida[0], pasta / f"video-{time.strftime('%Y%m%d-%H%M%S')}.webp")
+                bom = next((x for x in saida if str(x["filename"]).lower().endswith(".mp4")), saida[0])
+                _comfy_descarregar(bom, pasta / f"video-{time.strftime('%Y%m%d-%H%M%S')}{Path(bom['filename']).suffix}")
         except Exception as e:
             (Path.home() / "IA-Local-registos").mkdir(parents=True, exist_ok=True)
             with open(Path.home() / "IA-Local-registos" / "videos.log", "a", encoding="utf-8") as f:

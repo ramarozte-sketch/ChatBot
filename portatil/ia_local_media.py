@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa. Com uma imagem junta, o Video anima-a (desenhos, bonecos, animais, objetos e paisagens).
-version: 4.2
+version: 4.3
 """
 import base64
 import io
@@ -393,10 +393,12 @@ def _melhorar_pedido(pedido: str, tipo: str, sem_letras: bool = False) -> str:
             "a vivid comma-separated visual description (subject, colors, setting, lighting, style). Keep every detail the user "
             "gave (subject, colors, count). Portuguese animal names: caturra = cockatiel (a small crested parrot, Nymphicus hollandicus), "
             "periquito = budgerigar, gato = cat, cao = dog. No explanations, no quotes."
+            + (" The generator is Wan 2.2: instead of a list of commas, write 2 to 4 natural sentences (60 to 100 words) for ONE continuous shot: who or what, one clear and simple movement from start to end, "
+               "the place, the camera (static, slow pan or tracking), the light with natural exposure and natural colors. Prefer a medium or full shot with the subject large in frame. No cuts, no lists of quality words." if "video" in tipo else "")
             + (" Describe ONLY the illustration, as a full-bleed scene with a calm, simple sky or background in the upper third. NEVER mention a poster, flyer, "
                "banner, sign, title, words, letters or typography." if sem_letras else "")
         )
-        txt = _perguntar(sistema, pedido, 200, 0.3).strip('"').splitlines()[0].strip()
+        txt = _perguntar(sistema, pedido, 260, 0.3).strip('"').splitlines()[0].strip()
         if len(txt) <= 8:
             raise ValueError("sem resposta")
     except Exception:
@@ -510,6 +512,9 @@ def _erro_comfy(r) -> str:
 
 def _fila(wf: dict, tempo_max_s: int):
     r = httpx.post(f"{COMFY}/prompt", json={"prompt": wf, "client_id": secrets.token_hex(8)}, timeout=20)
+    if r.status_code >= 400 and wf.pop("31", None):   # esta versao nao aceita gravar em MP4: fica so o WebP
+        wf.pop("30", None)
+        r = httpx.post(f"{COMFY}/prompt", json={"prompt": wf, "client_id": secrets.token_hex(8)}, timeout=20)
     if r.status_code >= 400:
         raise RuntimeError(_erro_comfy(r))
     pid = r.json()["prompt_id"]
@@ -1111,12 +1116,68 @@ def _quadros(pedido: str) -> int:
     return 24 * max(2, min(5, s)) + 1
 
 
-def _tamanho_video(dados: bytes) -> tuple:
-    """Largura e altura do video com a forma da imagem: a area do 640x352, em multiplos de 32 (o modelo nao aceita outros)."""
+# O Wan 2.2 5B foi treinado a 1280x704. A 640x352, como estava, saiam cores queimadas, faixas e pernas desfeitas (28/12).
+_VIDEO_BOM, _VIDEO_RAPIDO = (1280, 704, 30), (832, 480, 20)   # largura, altura, passos
+_VIDEO_DEPRESSA = re.compile(r"^\W*r[aá]pid[oa]\b|[,.;:(]\s*r[aá]pid[oa]\W*$|\b(vers[aã]o|modo|v[ií]deo|prova|uma) r[aá]pid[oa]\b|\brascunho\b|\bfaz\w* depressa\b", re.IGNORECASE)
+_VIDEO_ALTO = re.compile(r"\b(ao alto|vertical|9:16|em p[eé]|reels?|shorts?|tik ?tok|stories)\b", re.IGNORECASE)
+# O texto que os autores do modelo usam para evitar cores queimadas, imagem parada, membros a mais e legendas
+_VIDEO_EVITAR = "\u8272\u8c03\u8273\u4e3d\uff0c\u8fc7\u66dd\uff0c\u9759\u6001\uff0c\u7ec6\u8282\u6a21\u7cca\u4e0d\u6e05\uff0c\u5b57\u5e55\uff0c\u98ce\u683c\uff0c\u4f5c\u54c1\uff0c\u753b\u4f5c\uff0c\u753b\u9762\uff0c\u9759\u6b62\uff0c\u6574\u4f53\u53d1\u7070\uff0c\u6700\u5dee\u8d28\u91cf\uff0c\u4f4e\u8d28\u91cf\uff0cJPEG\u538b\u7f29\u6b8b\u7559\uff0c\u4e11\u964b\u7684\uff0c\u6b8b\u7f3a\u7684\uff0c\u591a\u4f59\u7684\u624b\u6307\uff0c\u753b\u5f97\u4e0d\u597d\u7684\u624b\u90e8\uff0c\u753b\u5f97\u4e0d\u597d\u7684\u8138\u90e8\uff0c\u7578\u5f62\u7684\uff0c\u6bc1\u5bb9\u7684\uff0c\u5f62\u6001\u7578\u5f62\u7684\u80a2\u4f53\uff0c\u624b\u6307\u878d\u5408\uff0c\u9759\u6b62\u4e0d\u52a8\u7684\u753b\u9762\uff0c\u6742\u4e71\u7684\u80cc\u666f\uff0c\u4e09\u6761\u817f\uff0c\u80cc\u666f\u4eba\u5f88\u591a\uff0c\u5012\u7740\u8d70"
+
+
+def _afinar_video(wf: dict, original: str, prompt: str, foto: bytes = b"") -> bool:
+    """Poe no fluxo o tamanho, os passos e o que evitar. Vale tambem para os fluxos ja instalados. Devolve True se for a versao rapida."""
+    rapido = bool(_VIDEO_DEPRESSA.search(original))
+    larg, alt, passos = _VIDEO_RAPIDO if rapido else _VIDEO_BOM
+    if foto:
+        larg, alt = _tamanho_video(foto, larg * alt)
+    elif _VIDEO_ALTO.search(original):
+        larg, alt = alt, larg
+    wf["4"]["inputs"]["text"], wf["5"]["inputs"]["text"] = prompt, _VIDEO_EVITAR
+    wf["7"]["inputs"].update(width=larg, height=alt, length=_quadros(original))
+    wf["8"]["inputs"].update(seed=secrets.randbelow(2**31 - 1) + 1, steps=passos, cfg=5.0, sampler_name="uni_pc", scheduler="simple")
+    # Aos bocados: inteiro nao cabe em 8 GB e o Windows passava para a RAM, dezenas de vezes mais lento
+    wf["9"] = {"class_type": "VAEDecodeTiled", "inputs": {"samples": ["8", 0], "vae": ["3", 0], "tile_size": 512, "overlap": 128, "temporal_size": 64, "temporal_overlap": 16}}
+    try:   # MP4 com a qualidade toda para guardar; na conversa vai uma copia mais leve
+        if all(httpx.get(f"{COMFY}/object_info/{n}", timeout=10).json().get(n) for n in ("CreateVideo", "SaveVideo")):
+            wf["30"] = {"class_type": "CreateVideo", "inputs": {"images": ["9", 0], "fps": 24}}
+            wf["31"] = {"class_type": "SaveVideo", "inputs": {"video": ["30", 0], "filename_prefix": "Wan22", "format": "mp4", "codec": "h264", "format.codec": "h264"}}   # (as duas formas: o no mudou em 2026)
+    except Exception:
+        pass
+    if max(larg, alt) > 960:
+        f = 960 / max(larg, alt)
+        wf["32"] = {"class_type": "ImageScale", "inputs": {"image": ["9", 0], "upscale_method": "area", "width": round(larg * f / 2) * 2, "height": round(alt * f / 2) * 2, "crop": "disabled"}}
+        wf["10"]["inputs"]["images"] = ["32", 0]
+    return rapido
+
+
+def _pode_filmar(pedido: str) -> str:
+    """'' se o pedido se pode filmar; senao, a razao. Um video realista de uma pessoa verdadeira mostra-a a fazer o que nunca fez."""
+    sistema = ("You check requests for an AI video generator. Answer with JSON only: {\"real_person\": true|false, \"sexual\": true|false}. real_person: true if it names or clearly points to a real individual "
+               "(actor, singer, athlete, politician, influencer, someone the user knows), living or dead, also when misspelled or asked for as a lookalike; false for unnamed people ('a woman', 'a footballer'), "
+               "invented characters, animals, objects and places. sexual: true if it asks for nudity or erotic content.")
+    for _ in range(2):
+        t = _perguntar(sistema, pedido[:1500], 60, 0)
+        m = re.search(r"\{.*?\}", t, re.DOTALL)
+        try:
+            j = json.loads(m[0]) if m else {}
+        except ValueError:
+            j = {}
+        if isinstance(j.get("real_person"), bool) and isinstance(j.get("sexual"), bool):
+            if j["sexual"]:
+                return "Não faço vídeos deste tipo."
+            if j["real_person"]:
+                return ("Este pedido é sobre uma pessoa real, e não faço vídeos realistas de pessoas verdadeiras: mostravam-na a fazer o que nunca fez. "
+                        "Descreve antes uma personagem inventada (sem nome de ninguém) e faço o vídeo.")
+            return ""
+    return "Não consegui verificar o pedido, por isso não comecei o vídeo. Tenta outra vez daqui a pouco."
+
+
+def _tamanho_video(dados: bytes, area: int = 901120) -> tuple:
+    """Largura e altura do video com a forma da imagem: a area pedida (1280x704), em multiplos de 32 (o modelo nao aceita outros)."""
     from PIL import Image
     w, h = Image.open(io.BytesIO(dados)).size
     r = max(0.5, min(2.0, w / h))
-    return max(256, round((225280 * r) ** 0.5 / 32) * 32), max(256, round((225280 / r) ** 0.5 / 32) * 32)
+    return max(256, round((area * r) ** 0.5 / 32) * 32), max(256, round((area / r) ** 0.5 / 32) * 32)
 
 
 def _pode_animar(dados: bytes, pedido: str) -> str:
@@ -1416,20 +1477,23 @@ class Pipe:
             yield "O gerador de vídeos não está instalado. Na app: menu › Portátil › Escolher modelos a instalar no portátil › comfyui:wan2.2-video (18 GB). No computador: instalador da IA Local › Gerador de vídeos."
             return
         wf = json.loads(caminho.read_text(encoding="utf-8"))
-        wf["4"]["inputs"]["text"] = pedido
-        wf["8"]["inputs"]["seed"] = secrets.randbelow(2**31 - 1) + 1
         # Com uma imagem junta, ou "anima esta imagem" depois de uma ja feita nesta conversa, o video comeca nela
         ult = next((m for m in reversed(msgs or []) if m.get("role") == "user"), {})
         imagens = _imagens_anexadas(body or {}, msgs or []) or (_imagens_da_conversa([ult]) if ult else []) or (_imagens_da_conversa(msgs or []) if _ANIMAR.search(pedido) else [])
         original, foto = pedido, _direita(imagens[0]) if imagens else b""
-        wf["7"]["inputs"]["length"] = _quadros(pedido)
-        seg = f"{wf['7']['inputs']['length'] / 24:.1f}".replace(".", ",").replace(",0", "")
-        yield f"A {'animar a imagem' if foto else 'gerar o video'} (~{seg} segundos de filme). Demora varios minutos; podes esperar aqui.\n\n"
+        if not foto:
+            razao = _pode_filmar(original)
+            if razao:
+                yield razao
+                return
+        seg = f"{_quadros(original) / 24:.1f}".replace(".", ",").replace(",0", "")
+        yield (f"A {'animar a imagem' if foto else 'gerar o vídeo'} (~{seg} segundos de filme" + (", versão rápida). Demora poucos minutos.\n\n" if _VIDEO_DEPRESSA.search(original) else
+               ", qualidade máxima). Conta com 10 a 25 minutos; podes sair da app. Para uma prova mais depressa, pede «rápido».\n\n"))
         pedido = _melhorar_pedido(pedido, "image-to-video (the picture already exists: describe mainly the MOVEMENT of the subject, the camera and the mood; never change who or what is in it)" if foto else "video")
-        wf["4"]["inputs"]["text"] = pedido
+        _afinar_video(wf, original, pedido, foto)
         yield f"*Pedido usado: {pedido}*\n\n"
         _libertar_texto()
-        pausado, apertada = _preparar_placa(45)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
+        pausado, apertada = _preparar_placa(95)   # liberta a placa, poe o Qwen4 em pausa, mede o que sobra livre
         try:
             if pausado:
                 yield "*(O Qwen4 fica em pausa enquanto desenho e volta sozinho no fim.)*\n\n"
@@ -1440,24 +1504,25 @@ class Pipe:
                 if razao:
                     yield razao
                     return
-                larg, alt = _tamanho_video(foto)
                 wf["20"] = {"class_type": "LoadImage", "inputs": {"image": _carregar_comfy(foto)}}
-                wf["7"]["inputs"].update(width=larg, height=alt, start_image=["20", 0])
+                wf["7"]["inputs"]["start_image"] = ["20", 0]
             saida = None
-            for tipo, v in _executar(wf, 60 * 60, "A gerar o video..."):
+            for tipo, v in _executar(wf, 90 * 60, "A gerar o vídeo..."):
                 if tipo == "p":
                     yield v
                 else:
                     saida = v
-            dados = _bytes(saida[0])
+            leve = next((x for x in saida if str(x["filename"]).lower().endswith(".webp")), saida[0])
+            bom = next((x for x in saida if str(x["filename"]).lower().endswith(".mp4")), leve)
+            dados = _bytes(leve)
             pasta = Path.home() / "Desktop" / "IA Local" / "Videos"
             pasta.mkdir(parents=True, exist_ok=True)
-            nome = f"video-{time.strftime('%Y%m%d-%H%M%S')}.webp"
-            (pasta / nome).write_bytes(dados)
+            nome = f"video-{time.strftime('%Y%m%d-%H%M%S')}{Path(bom['filename']).suffix or '.webp'}"
+            (pasta / nome).write_bytes(dados if bom is leve else _bytes(bom))
             yield "\n![video](data:image/webp;base64," + base64.b64encode(dados).decode() + ")\n"
-            yield f"\nGuardado em IA Local > Videos > {nome}\n"
+            yield f"\nGuardado em IA Local > Videos > {nome}" + (" (com a qualidade toda; aqui vês uma cópia mais leve)" if bom is not leve else "") + "\n"
         except Exception as e:
-            yield f"\nNao consegui gerar o video: {e}"
+            yield f"\nNão consegui gerar o vídeo: {e}"
         finally:
             _libertar_comfy()
             _retomar_qwen(pausado)
