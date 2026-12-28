@@ -3,7 +3,8 @@
 import sys,os,json,tempfile,time,io,re,shutil,asyncio
 from pathlib import Path
 H=tempfile.mkdtemp(); os.environ['HOME']=os.environ['USERPROFILE']=H; AQ=Path(__file__).resolve().parent.parent; sys.path.insert(0,str(AQ)); sys.stdout.reconfigure(encoding='utf-8')
-import av
+import av, numpy as np
+from fractions import Fraction
 from PIL import Image
 import ia_local_media as M, ia_local_ficheiros as F
 wd=Path(H)/'ComfyUI'/'workflows-ia'; wd.mkdir(parents=True); s=(AQ/'Setup-IA.ps1').read_text(encoding='utf-8-sig')
@@ -24,19 +25,27 @@ for t in ('um gato a correr na praia','explica a parte 1 do livro','1. leite\n2.
 # ---- a fingir
 pedidos,feitos,taref=[],[],{'falha':0}
 W,Hh=96,64
-def mp4(cor,n):
+def mp4(cor,n,hz=0):
     b=io.BytesIO()
     with av.open(b,'w',format='mp4') as o:
+        a=o.add_stream('aac',rate=24000) if hz else None
+        if hz: a.layout='stereo'
         v=o.add_stream('libx264',rate=24); v.width,v.height,v.pix_fmt=W,Hh,'yuv420p'
         for k in range(n):
             for p in v.encode(av.VideoFrame.from_image(Image.new('RGB',(W,Hh),cor))): o.mux(p)
         for p in v.encode(): o.mux(p)
+        if hz:
+            N=n*1000; s=(np.sin(np.arange(N)*2*np.pi*hz/24000)*.5).astype('float32')
+            for i in range(0,N,1024):
+                q=av.AudioFrame.from_ndarray(np.ascontiguousarray(np.stack([s[i:i+1024]]*2)),format='fltp',layout='stereo'); q.sample_rate=24000; q.pts=i; q.time_base=Fraction(1,24000)
+                for p in a.encode(q): o.mux(p)
+            for p in a.encode(): o.mux(p)
     return b.getvalue()
 cores=[(255,0,0),(0,200,0),(0,0,255),(255,255,0),(255,0,255),(0,255,255)]; dados={}
 def ex(wf,t,a):
     k=len(feitos); feitos.append(json.loads(json.dumps(wf))); yield ('p',a+' 20s\n'); time.sleep(.3)
     if taref['falha'] and k+1==taref['falha']: raise RuntimeError('placa cheia')
-    dados[f'v{k}.mp4']=mp4(cores[k%6],wf['7']['inputs']['length']); yield ('r',[{'filename':f'v{k}.mp4'}])
+    ltx=wf['1']['class_type']=='UnetLoaderGGUF'; dados[f'v{k}.mp4']=mp4(cores[k%6],wf['8']['inputs']['length'] if ltx else wf['7']['inputs']['length'],(400,800,1600)[k%3] if ltx else 0); yield ('r',[{'filename':f'v{k}.mp4'}])
 carregadas=[]
 class R:
     status_code=200
@@ -101,4 +110,27 @@ for t,a,e in ((TXT,[],True),('continua',conv,True),('refaz a cena 2 com sol',con
     b={'model':'ia_local_auto.auto','metadata':{},'tools':[1],'messages':[*a,{'role':'user','content':t}]}
     ok(f'automatico: «{t[:20]}» {"vai" if e else "nao vai"} para os videos',F._e_filme(b['messages'])==e)
 b=asyncio.run(F.Filter().inlet({'model':'ia_local_auto.auto','metadata':{},'tools':[1],'messages':[{'role':'user','content':TXT}]},{'id':'u'},None,None)); ok('o filtro muda o modelo',b['model']=='ia_local_media.video' and 'tools' not in b,b.get('model'))
+# ---- com som (LTX-2.3)
+def tom(f,t0,t1):
+    with av.open(str(f)) as e:
+        if not e.streams.audio: return None
+        rs=av.AudioResampler(format='flt',layout='mono',rate=24000); x=np.concatenate([y.to_ndarray().ravel() for q in e.decode(audio=0) for y in rs.resample(q)])
+    s=x[int(t0*24000):int(t1*24000)]; return round(np.argmax(abs(np.fft.rfft(s)))*24000/len(s)),len(x)/24000
+SOM='Filme com som.\nPersonagem: Kaela\nCena 1 (2 segundos): Kaela diz: "Estou pronta"\nCena 2 (2 segundos, continua): o vento sopra\nCena 3 (2 segundos): chove'
+r=pede(SOM,'web-app-s0',True); j=M._ultimo_filme('web-app-s0',[]); ok('por instalar: avisa e sai mudo','não está instalado' in r and j['motor']=='wan' and tom(V/j['final'],0,1) is None and len(feitos)==3,r[:900])
+ids=lambda:[p['id'] for p in M.Pipe().pipes()]; ok('por instalar: nao aparece no seletor','video_som' not in ids())
+m=re.search(r"\$cfgL = @\{ (.*?) \} \| Conv",s)[1]; cfg=dict(re.findall(r"(\w+) = '([^']+)'",m)); (wd/'ltx23.json').write_text(json.dumps(cfg),encoding='utf-8'); ok('instalado: aparece no seletor','video_som' in ids())
+r=pede(SOM,'web-app-s1',True); j=M._ultimo_filme('web-app-s1',[]); f=V/j['final']
+ok('usa o LTX',j['motor']=='ltx' and len(feitos)==3 and feitos[0]['8']['inputs']['width']==640 and '40' not in feitos[0] and feitos[1]['10']['inputs']['video_latent']==['42',0] and feitos[1]['19']['inputs']['video_latent']==['43',0] and '40' not in feitos[2],[list(w) for w in feitos])
+ok('som certo em cada cena',[abs(tom(f,a,b)[0]-h)<8 for a,b,h in ((.3,1.8,400),(2.3,3.8,800),(4.4,5.8,1600))]==[True]*3 and abs(tom(f,0,1)[1]-146/24)<.06 and len(info(f))==146,(tom(f,.3,1.8),tom(f,2.3,3.8),tom(f,4.4,5.8)))
+ok('diz que o som esta no MP4','com som' in r and 'cópia que vês aqui é muda' in r,r[-600:]); ok('a fala vai tal e qual','"Estou pronta"' in feitos[0]['5']['inputs']['text'] and 'the SOUND' in [a for a,_ in pedidos if 'LOOK SHEET' in a][0],feitos[0]['5'])
+r=pede('refaz a cena 3','web-app-s1'); j=M._ultimo_filme('web-app-s1',[]); ok('refazer mantem o motor e o som',len(feitos)==1 and feitos[0]['1']['class_type']=='UnetLoaderGGUF' and tom(V/j['final'],.3,1.8)[0]-400<8,r[-300:])
+r=pede('um cao a ladrar na praia, com som','web-app-s2',True); j=M._ultimo_filme('web-app-s2',[]); ok('um video so com som',len(feitos)==1 and j['motor']=='ltx' and feitos[0]['8']['inputs']['length']==121 and 'Vou fazer um vídeo de 5 segundos' in r and '![filme]' in r,r[:500])
+r=pede('um cao na praia','web-app-s3',True); ok('sem pedir som: Wan','7' in feitos[0] and feitos[0]['7']['class_type']=='Wan22ImageToVideoLatent',feitos)
+conv.clear(); feitos.clear(); r=''.join(M.Pipe()._pipe_sync({'model':'ia_local_media.video_som','messages':[{'role':'user','content':'um cao na praia, ao alto'}]},'web-app-s4')); ok('modelo com som escolhido',feitos[0]['8']['inputs']['height']==640,feitos)
+(wd/'wan22-ti2v-5b.json').rename(wd/'x'); r=pede('um cao na praia','web-app-s5',True); ok('so o LTX instalado',feitos and feitos[0]['1']['class_type']=='UnetLoaderGGUF' and F._e_filme([{'role':'user','content':TXT}]),r[:300]); (wd/'x').rename(wd/'wan22-ti2v-5b.json')
+for w0,h0 in ((1920,1080),(600,900),(1000,1000)): a,b=M._tamanho_video((lambda q:(Image.new('RGB',(w0,h0)).save(q,'PNG'),q.getvalue())[1])(io.BytesIO()),901120,64); ok(f'LTX {w0}x{h0} -> {a}x{b}',a%64==0==b%64)
+sys.path.insert(0,str(AQ/'conectores')); import server as S
+fs=S._CATALOGO_COMFY['comfyui:ltx-2.3-som'][3]; bl=s[s.index('$ltxFicheiros = @('):s.index('foreach ($f in $ltxFicheiros)')]
+ok('catalogo, instalador e fluxo com os mesmos ficheiros',sorted(Path(x).name for x in fs if 'models/' in x)==sorted(re.findall(r"nome = '([^']+)'",bl))==sorted(cfg.values()) and all(u.endswith('/'+n) for u,n in re.findall(r"url = '([^']+)'; pasta = '[^']+'; nome = '([^']+)'",bl)),(cfg,bl))
 print('\nTUDO CERTO' if not maus else f'\n{maus} FALHAS',flush=True); os._exit(1 if maus else 0)

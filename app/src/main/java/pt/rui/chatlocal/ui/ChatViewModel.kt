@@ -2235,7 +2235,7 @@ class ChatViewModel(private val app: Application) {
                 val aAnimar = if (isCloud || resume != null || filme) null else withContext(Dispatchers.IO) { imagemAAnimar(history, realModel) }
                 val aEditar = if (aAnimar != null) listOf(aAnimar) else if (isCloud || resume != null || filme) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
                 if (aAnimar != null || filme) {
-                    realModel = VIDEO_MODEL
+                    if (!realModel.startsWith(VIDEO_MODEL)) realModel = VIDEO_MODEL
                     updateAssistant(assistant.id) { it.copy(model = realModel) }
                 } else if (aEditar.isNotEmpty()) {
                     // O FLUX 3, se estiver instalado; o Qwen-Image-Edit quando e escolhido no seletor
@@ -2250,7 +2250,7 @@ class ChatViewModel(private val app: Application) {
                     updateAssistant(assistant.id) { it.copy(model = realModel) }
                 }
                 // Conectores disponiveis (servidor MCP no portatil)
-                val tools: List<McpTool> = if (realModel != VIDEO_MODEL && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && (_ui.value.connectors.any { it.enabled } || PhoneTools.tools(app, s).isNotEmpty())) {
+                val tools: List<McpTool> = if (!realModel.startsWith(VIDEO_MODEL) && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && (_ui.value.connectors.any { it.enabled } || PhoneTools.tools(app, s).isNotEmpty())) {
                     setStatus("A ligar aos conectores…")
                     val (list, failed) = loadTools()
                     setStatus(null)
@@ -2297,7 +2297,7 @@ class ChatViewModel(private val app: Application) {
                     synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
                     return@launch
                 }
-                val imageTool = realModel != VIDEO_MODEL && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
+                val imageTool = !realModel.startsWith(VIDEO_MODEL) && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
                 val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
                 val payload = if (resume != null) JSONArray(resume.payload) else if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
                 if (resume != null) payload.put(JSONObject().put("role", "user").put("content", "[A app fechou-se a meio e voltou a abrir. Continua o trabalho de onde ias, sem repetir o que já está feito." +
@@ -3171,7 +3171,7 @@ class ChatViewModel(private val app: Application) {
         if (EDIT_MODEL !in _ui.value.models && FLUX3_MODEL !in _ui.value.models) return emptyList()
         val user = history.lastOrNull { it.role == "user" } ?: return emptyList()
         val txt = user.content.trim()
-        if (txt.isBlank() || txt.startsWith("/") || model == "ia_local_media.video") return emptyList()
+        if (txt.isBlank() || txt.startsWith("/") || model.startsWith(VIDEO_MODEL)) return emptyList()
         val fotos = user.attachments.filter { it.isImage }.take(3)
         if (fotos.isNotEmpty()) return if (model.startsWith("ia_local_media.") || pedidoEditarImagem(txt)) fotos else emptyList()
         val anterior = history.lastOrNull { it.role == "assistant" } ?: return emptyList()
@@ -3185,7 +3185,7 @@ class ChatViewModel(private val app: Application) {
         if (VIDEO_MODEL !in _ui.value.models) return null
         val user = history.lastOrNull { it.role == "user" } ?: return null
         val foto = user.attachments.firstOrNull { it.isImage }
-        if (foto != null && user.content.isNotBlank() && (model == VIDEO_MODEL || WorkRules.animates(user.content))) return foto
+        if (foto != null && user.content.isNotBlank() && (model.startsWith(VIDEO_MODEL) || WorkRules.animates(user.content))) return foto
         return if (foto == null && WorkRules.animates(user.content)) ultimaImagem(history) else null
     }
 
@@ -3212,7 +3212,7 @@ class ChatViewModel(private val app: Application) {
     /** O editor so precisa da instrucao e das fotos (sem historico nem instrucoes de sistema). */
     /** Pedido de uma imagem nova para o portatil, ou "" se a mensagem nao for isso. */
     private fun imagemNova(history: List<Message>, model: String): String {
-        if (IMAGE_MODEL !in _ui.value.models || model == EDIT_MODEL || model == "ia_local_media.video") return ""
+        if (IMAGE_MODEL !in _ui.value.models || model == EDIT_MODEL || model.startsWith(VIDEO_MODEL)) return ""
         val user = history.lastOrNull { it.role == "user" } ?: return ""
         if (user.attachments.isNotEmpty()) return ""
         val t = user.content.trim()

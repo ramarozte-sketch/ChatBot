@@ -371,6 +371,7 @@ $func = [ordered]@{
   flux     = @{ t = 'Imagens de alta qualidade (Flux.1 schnell)'; d = 'Percebe muito melhor o pedido e desenha melhor animais, mãos e texto (~12 GB). Mais lento (cerca de 1 minuto por imagem).'; v = $false }
   qwenedit = @{ t = 'Editor de imagens estilo Nano Banana (Qwen-Image-Edit 2511)'; d = 'O melhor modelo aberto para editar fotos e criar imagens a partir de instruções (muda o fundo, a roupa, o estilo, junta fotos; escreve texto). ~24 GB. Demora 1-3 minutos por imagem numa placa de 8 GB.'; v = $false }
   video    = @{ t = 'Gerador de vídeos (Wan 2.2 5B)'; d = 'Vídeos curtos a partir de texto ou de uma imagem (desenhos, animais, paisagens), no ComfyUI (~18 GB). Lento numa placa de 8 GB.'; v = $false }
+  videoSom = @{ t = 'Gerador de vídeos com som (LTX-2.3)'; d = 'Vídeos com falas, ambiente e efeitos sonoros, no ComfyUI (~27 GB). Experimental numa placa de 8 GB; precisa de 32 GB de RAM.'; v = $false }
   basalt   = @{ t = 'Motor Basalt para o Qwen4 (recomendado)'; d = 'Motor feito para placas RTX 50: a mesma resposta 2-3x mais depressa que o llama.cpp (60-140 tok/s). Mais ~39 GB de download. Usa o mesmo nome (qwen4-q4) e não instala cópia de reserva: se não arrancar, responde o modelo rápido.'; v = $true }
   contexto128 = @{ t = 'Contexto maior no Qwen4 (128 mil tokens)'; d = 'Cabem documentos e código muito longos sem cortes. A memória da placa só é ocupada à medida que a conversa cresce. Sem isto são 64 mil tokens.'; v = $true }
   flashnext = @{ t = 'Modelo maior Qwen3.8-Flash-Next (176B, precisa de 96 GB de RAM)'; d = 'Mais forte que o Qwen4-35B em várias tarefas, mas é enorme: 66 GB de download na versão mais pequena (acima de 120 GB de RAM: a versão NVFP4, quase igual ao original). Só fica disponível com RAM suficiente. Aparece no seletor como qwen3.8-flash-next.'; v = $false }
@@ -450,7 +451,7 @@ function Atualizar-Func {
   $semGpu = (VramSel) -lt 6
   $cbFunc.imagens.IsEnabled = -not $semGpu; $cbFunc.realvis.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.flux.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.qwenedit.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked; $cbFunc.flux3.IsEnabled = (-not $semGpu) -and [bool]$cbFunc.imagens.IsChecked
   # Video: independente, mas precisa do ComfyUI (que fica ativo automaticamente)
-  $cbFunc.video.IsEnabled = -not $semGpu
+  $cbFunc.video.IsEnabled = -not $semGpu; $cbFunc.videoSom.IsEnabled = -not $semGpu
   # Basalt: so placas NVIDIA Blackwell (RTX 50)
   $blackwell = $gpuNome -match 'RTX\s*50\d\d|RTX PRO \d+ Blackwell|Blackwell'
   $cbFunc.basalt.IsEnabled = $blackwell -and -not $semGpu
@@ -460,14 +461,14 @@ function Atualizar-Func {
   if (-not $comBasalt) { $cbFunc.contexto128.IsChecked = $false }
   $cbFunc.flashnext.IsEnabled = $comBasalt -and ((RamSel) -ge 88)
   if (-not $cbFunc.flashnext.IsEnabled) { $cbFunc.flashnext.IsChecked = $false }
-  if ([bool]$cbFunc.video.IsChecked -and -not $semGpu) { $cbFunc.imagens.IsChecked = $true; $cbFunc.imagens.IsEnabled = $false }
+  if (([bool]$cbFunc.video.IsChecked -or [bool]$cbFunc.videoSom.IsChecked) -and -not $semGpu) { $cbFunc.imagens.IsChecked = $true; $cbFunc.imagens.IsEnabled = $false }
   elseif (-not $semGpu) { $cbFunc.imagens.IsEnabled = $true }
-  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.flux.IsChecked = $false; $cbFunc.flux3.IsChecked = $false; $cbFunc.qwenedit.IsChecked = $false; $cbFunc.video.IsChecked = $false }
+  if ($semGpu) { $cbFunc.imagens.IsChecked = $false; $cbFunc.realvis.IsChecked = $false; $cbFunc.flux.IsChecked = $false; $cbFunc.flux3.IsChecked = $false; $cbFunc.qwenedit.IsChecked = $false; $cbFunc.video.IsChecked = $false; $cbFunc.videoSom.IsChecked = $false }
   $con = [bool]$cbFunc.conect.IsChecked
   foreach ($k in 'whisper', 'repos', 'executar', 'acoesauto') { $cbFunc[$k].IsEnabled = $con }
   $cbFunc.funnel.IsEnabled = [bool]$cbFunc.tailscale.IsChecked
 }
-foreach ($k in 'imagens', 'conect', 'tailscale', 'video', 'basalt') { $cbFunc[$k].Add_Click({ Atualizar-Func }) }
+foreach ($k in 'imagens', 'conect', 'tailscale', 'video', 'videoSom', 'basalt') { $cbFunc[$k].Add_Click({ Atualizar-Func }) }
 if ($conCfg -and $conCfg.PSObject.Properties['permitir_executar']) { $cbFunc.executar.IsChecked = [bool]$conCfg.permitir_executar }
 if ($conCfg -and $conCfg.PSObject.Properties['aceitar_acoes_web']) { $cbFunc.acoesauto.IsChecked = ([string]$conCfg.aceitar_acoes_web -eq 'auto') }
 Atualizar-Func
@@ -513,7 +514,7 @@ function Atualizar-Total {
   if ($r) { (E 'adRapido').Text = "$($catalogo[$r].desc). $(Adequacao $catalogo[$r].gb $ram $vram)." }
   $sel = @($g, $r) + @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked }) | Where-Object { $_ } | Select-Object -Unique
   $gb = 0.3; foreach ($m in $sel) { $gb += $(if ($m -eq 'llamacpp:qwen4-q4' -and $cbFunc.basalt.IsChecked) { 39 } else { $catalogo[$m].gb }) }   # com o Basalt descarrega-se so o modelo dele
-  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.flux.IsChecked) { $gb += 12 }; if ($cbFunc.flux3.IsChecked) { $gb += 11 }; if ($cbFunc.qwenedit.IsChecked) { $gb += 24 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
+  if ($cbFunc.imagens.IsChecked) { $gb += 10 }; if ($cbFunc.realvis.IsChecked) { $gb += 7 }; if ($cbFunc.flux.IsChecked) { $gb += 12 }; if ($cbFunc.flux3.IsChecked) { $gb += 11 }; if ($cbFunc.qwenedit.IsChecked) { $gb += 24 }; if ($cbFunc.video.IsChecked) { $gb += 18 }; if ($cbFunc.videoSom.IsChecked) { $gb += 27 }; if ($cbFunc.whisper.IsChecked) { $gb += 0.5 }
   $gb += 6  # Python, Open WebUI, PyTorch
   (E 'totalDl').Text = "Espaço necessário (aproximado): $([math]::Round($gb)) GB · livre: $disco GB" + $(if ($gb -gt $disco) { '  —  ESPAÇO INSUFICIENTE' } else { '' })
 }
@@ -691,7 +692,7 @@ function Comecar {
   $ex = @($catalogo.Keys | Where-Object { $cbExtras[$_].IsChecked -and $_ -ne $g -and $_ -ne $r })
   $resp = [ordered]@{
     ram = RamSel; vram = VramSel; pasta = $script:pastaCentral
-    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; flux = [bool]$cbFunc.flux.IsChecked; flux3 = [bool]$cbFunc.flux3.IsChecked -and [bool]$cbFunc.imagens.IsChecked; qwenedit = [bool]$cbFunc.qwenedit.IsChecked; video = [bool]$cbFunc.video.IsChecked
+    semImagens = -not [bool]$cbFunc.imagens.IsChecked; realvis = [bool]$cbFunc.realvis.IsChecked; flux = [bool]$cbFunc.flux.IsChecked; flux3 = [bool]$cbFunc.flux3.IsChecked -and [bool]$cbFunc.imagens.IsChecked; qwenedit = [bool]$cbFunc.qwenedit.IsChecked; video = [bool]$cbFunc.video.IsChecked; videoSom = [bool]$cbFunc.videoSom.IsChecked
     semConectores = -not [bool]$cbFunc.conect.IsChecked; whisper = [bool]$cbFunc.whisper.IsChecked; repos = [bool]$cbFunc.repos.IsChecked
     permitirExecutar = [bool]$cbFunc.executar.IsChecked
     removerModelos = [bool]$cbFunc.limpar.IsChecked

@@ -3475,6 +3475,14 @@ _CATALOGO_COMFY = {
     "comfyui:wan2.2-video": (18.0, "Wan 2.2 5B — faz vídeos curtos de um texto ou de uma imagem; não é um modelo de conversa", "video",
                              ("models/diffusion_models/wan2.2_ti2v_5B_fp16.safetensors", "models/text_encoders/umt5_xxl_fp8_e4m3fn_scaled.safetensors",
                               "models/vae/wan2.2_vae.safetensors", "workflows-ia/wan22-ti2v-5b.json")),
+    "comfyui:ltx-2.3-som": (27.0, "LTX-2.3 — faz vídeos COM SOM (falas, ambiente e efeitos). Experimental numa placa de 8 GB; não é um modelo de conversa", "videoSom",
+                            ("models/unet/ltx-2.3-22b-distilled-Q4_K_M.gguf",
+                             "models/text_encoders/gemma-3-12b-it-qat-UD-Q4_K_XL.gguf",
+                             "models/text_encoders/ltx-2.3_text_projection_bf16.safetensors",
+                             "models/vae/LTX23_video_vae_bf16.safetensors",
+                             "models/vae/LTX23_audio_vae_bf16.safetensors",
+                             "models/latent_upscale_models/ltx-2.3-spatial-upscaler-x2-1.1.safetensors",
+                             "workflows-ia/ltx23.json")),
 }
 
 

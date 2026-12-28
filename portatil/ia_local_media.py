@@ -2,7 +2,7 @@
 title: IA Local - Imagens e Videos
 author: IA Local
 description: Dois modelos novos no seletor do chat: "Imagem (ComfyUI)" e "Video (Wan 2.2)". Escreve o que queres e o resultado aparece na conversa. Com uma imagem junta, o Video anima-a (desenhos, bonecos, animais, objetos e paisagens).
-version: 4.4
+version: 4.5
 """
 import base64
 import io
@@ -1156,6 +1156,80 @@ def _afinar_video(wf: dict, original: str, prompt: str, foto: bytes = b"") -> bo
     return rapido
 
 
+# ---------------------------------------------------------------------------------------------
+# LTX-2.3 (opcional): video e som na mesma passagem (falas, ambiente, efeitos). 22B comprimidos (GGUF Q4), versao destilada: 8 passos a
+# metade do tamanho e mais 3 depois de duplicar, como no fluxo oficial do ComfyUI. O que cabe em 8 GB de placa com o resto na RAM.
+# ---------------------------------------------------------------------------------------------
+_COM_SOM = re.compile(r"\b(com|e|mais) (o )?(som|[aá]udio|sons|vozes|voz|falas?|di[aá]logos?|efeitos sonoros)\b|\bltx\b|^\s*som\s*:|\b(diz|fala|grita|pergunta|responde|canta|sussurra|exclama)\w*\s*(que)?\s*:?\s*[\"\u00ab\u201c]", re.IGNORECASE | re.MULTILINE)
+_SEM_SOM = re.compile(r"\b(sem (o )?(som|[aá]udio)|mudo|wan)\b", re.IGNORECASE)
+_FALAS = re.compile(r"[\"\u00ab\u201c]\s*([^\"\u00ab\u00bb\u201c\u201d\n]{2,200}?)\s*[\"\u00bb\u201d]")
+
+
+def _ltx() -> dict | None:
+    """Nomes dos ficheiros do LTX-2.3, se estiver instalado."""
+    try:
+        return json.loads((Path.home() / "ComfyUI" / "workflows-ia" / "ltx23.json").read_text(encoding="utf-8-sig"))
+    except (OSError, ValueError):
+        return None
+
+
+def _tem_wan() -> bool:
+    return (Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json").exists()
+
+
+def _motor_video(pedido: str, com_som: bool = False) -> str:
+    if not _ltx():
+        return "wan"
+    return "ltx" if com_som or not _tem_wan() or (_COM_SOM.search(pedido) and not _SEM_SOM.search(pedido)) else "wan"
+
+
+def _fluxo_ltx(cfg: dict, opcoes: str, prompt: str, quadros: int, foto: bytes = b"", inicio: str = "") -> dict:
+    """foto = imagem que da a forma ao filme; inicio = nome no ComfyUI da imagem em que este clipe comeca."""
+    larg, alt = (960, 512) if _VIDEO_DEPRESSA.search(opcoes) else (1280, 704)   # multiplos de 64: a primeira passagem e a metade
+    if foto:
+        larg, alt = _tamanho_video(foto, larg * alt, 64)
+    elif _VIDEO_ALTO.search(opcoes):
+        larg, alt = alt, larg
+    n = lambda c, **i: {"class_type": c, "inputs": i}
+    semente = lambda: secrets.randbelow(2**31 - 1) + 1
+    wf = {
+        "1": n("UnetLoaderGGUF", unet_name=cfg["unet"]),
+        "2": n("DualCLIPLoaderGGUF", clip_name1=cfg["texto"], clip_name2=cfg["projecao"], type="ltxv"),
+        "3": n("VAELoader", vae_name=cfg["vae"]),
+        "4": n("VAELoader", vae_name=cfg["vae_som"]),
+        "5": n("CLIPTextEncode", text=prompt, clip=["2", 0]),
+        "6": n("ConditioningZeroOut", conditioning=["5", 0]),
+        "7": n("LTXVConditioning", positive=["5", 0], negative=["6", 0], frame_rate=24.0),
+        "8": n("EmptyLTXVLatentVideo", width=larg // 2, height=alt // 2, length=quadros, batch_size=1),
+        "9": n("LTXVEmptyLatentAudio", frames_number=quadros, frame_rate=24, batch_size=1, audio_vae=["4", 0]),
+        "10": n("LTXVConcatAVLatent", video_latent=["8", 0], audio_latent=["9", 0]),
+        "11": n("RandomNoise", noise_seed=semente()),
+        "12": n("CFGGuider", model=["1", 0], positive=["7", 0], negative=["7", 1], cfg=1.0),
+        "13": n("KSamplerSelect", sampler_name="euler"),
+        "14": n("ManualSigmas", sigmas="1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"),
+        "15": n("SamplerCustomAdvanced", noise=["11", 0], guider=["12", 0], sampler=["13", 0], sigmas=["14", 0], latent_image=["10", 0]),
+        "16": n("LTXVSeparateAVLatent", av_latent=["15", 0]),
+        "17": n("LatentUpscaleModelLoader", model_name=cfg["ampliar"]),
+        "18": n("LTXVLatentUpsampler", samples=["16", 0], upscale_model=["17", 0], vae=["3", 0]),
+        "19": n("LTXVConcatAVLatent", video_latent=["18", 0], audio_latent=["16", 1]),
+        "20": n("RandomNoise", noise_seed=semente()),
+        "21": n("ManualSigmas", sigmas="0.85, 0.7250, 0.4219, 0.0"),
+        "22": n("SamplerCustomAdvanced", noise=["20", 0], guider=["12", 0], sampler=["13", 0], sigmas=["21", 0], latent_image=["19", 0]),
+        "23": n("LTXVSeparateAVLatent", av_latent=["22", 0]),
+        "24": n("VAEDecodeTiled", samples=["23", 0], vae=["3", 0], tile_size=512, overlap=64, temporal_size=96, temporal_overlap=16),
+        "25": n("LTXVAudioVAEDecode", samples=["23", 1], audio_vae=["4", 0]),
+        "30": n("CreateVideo", images=["24", 0], audio=["25", 0], fps=24.0),
+        "31": {"class_type": "SaveVideo", "inputs": {"video": ["30", 0], "filename_prefix": "LTX23", "format": "mp4", "codec": "h264", "format.codec": "h264"}},
+    }
+    if inicio:
+        wf["40"] = n("LoadImage", image=inicio)
+        wf["41"] = n("LTXVPreprocess", image=["40", 0], img_compression=18)
+        wf["42"] = n("LTXVImgToVideoInplace", vae=["3", 0], image=["41", 0], latent=["8", 0], strength=0.7, bypass=False)
+        wf["43"] = n("LTXVImgToVideoInplace", vae=["3", 0], image=["41", 0], latent=["18", 0], strength=1.0, bypass=False)
+        wf["10"]["inputs"]["video_latent"], wf["19"]["inputs"]["video_latent"] = ["42", 0], ["43", 0]
+    return wf
+
+
 def _pode_filmar(pedido: str) -> str:
     """'' se o pedido se pode filmar; senao, a razao. Um video realista de uma pessoa verdadeira mostra-a a fazer o que nunca fez."""
     sistema = ("You check requests for an AI video generator. Answer with JSON only: {\"real_person\": true|false, \"sexual\": true|false}. real_person: true if it names or clearly points to a real individual "
@@ -1178,12 +1252,12 @@ def _pode_filmar(pedido: str) -> str:
     return "Não consegui verificar o pedido, por isso não comecei o vídeo. Tenta outra vez daqui a pouco."
 
 
-def _tamanho_video(dados: bytes, area: int = 901120) -> tuple:
+def _tamanho_video(dados: bytes, area: int = 901120, m: int = 32) -> tuple:
     """Largura e altura do video com a forma da imagem: a area pedida (1280x704), em multiplos de 32 (o modelo nao aceita outros)."""
     from PIL import Image
     w, h = Image.open(io.BytesIO(dados)).size
     r = max(0.5, min(2.0, w / h))
-    return max(256, round((area * r) ** 0.5 / 32) * 32), max(256, round((area / r) ** 0.5 / 32) * 32)
+    return max(256, round((area * r) ** 0.5 / m) * m), max(256, round((area / r) ** 0.5 / m) * m)
 
 
 def _pode_animar(dados: bytes, pedido: str) -> str:
@@ -1235,7 +1309,7 @@ _CAB_PONTO = re.compile(r"^[ \t]*[-•*–][ \t]+(\([^)\n]{1,60}\))?[ \t]*(?=\S)
 _FALA_FILME = re.compile(r"\b(filmes?|filminho|curta(-metragem)?|sequ[eê]ncias?|cenas?|v[ií]deos?)\b", re.IGNORECASE)
 _SEGUE = re.compile(r"\b(continua(?:[cç][aã]o)?|segue|seguid[ao]|sem corte|na mesma cena)\b", re.IGNORECASE)
 _TUDO_SEGUIDO = re.compile(r"\b(sem cortes|tudo (de )?seguid[ao]|plano[- ]sequ[eê]ncia|cenas? seguidas?|cada cena continua)\b", re.IGNORECASE)
-_LINHA_GERAL = re.compile(r"^[ \t*_#-]*(?:estilo|formato|modo|personage(?:m|ns)|protagonistas?|local|ambiente|visual)[*_ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
+_LINHA_GERAL = re.compile(r"^[ \t*_#-]*(?:estilo|formato|modo|som|personage(?:m|ns)|protagonistas?|local|ambiente|visual)[*_ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 _FILMES = Path.home() / "Desktop" / "IA Local" / "Videos"
 _FILME = {"l": threading.Lock(), "pasta": "", "conversa": "", "linhas": [], "fim": True, "parar": False}
 _ligacao = threading.local()   # esta alguem a ouvir a resposta? (_em_fundo)
@@ -1311,21 +1385,51 @@ if c["op"] == "ultima":
     for u in quadros(c["de"]): pass
     u.to_image().save(c["para"]); print("{}")
 elif c["op"] == "unir":
-    tmp, n, tam = c["para"] + ".parte", 0, None
+    import numpy as np
+    HZ = 48000
+    def som(f, saltar, dur):
+        """O som deste clipe com a duracao exata das imagens dele (silencio se nao tiver), para nunca se desencontrarem."""
+        bl = []
+        with av.open(f) as e:
+            if e.streams.audio:
+                rs = av.AudioResampler(format="fltp", layout="stereo", rate=HZ)
+                for a in e.decode(audio=0):
+                    bl += [x.to_ndarray() for x in rs.resample(a)]
+                bl += [x.to_ndarray() for x in rs.resample(None)]
+        s = np.concatenate(bl, axis=1)[:, saltar:saltar + dur] if bl else np.zeros((2, 0), "float32")
+        s = np.pad(s, ((0, 0), (0, dur - s.shape[1]))).astype("float32")
+        r = min(480, dur // 2)
+        s[:, :r] *= np.linspace(0, 1, r, dtype="float32"); s[:, dur - r:] *= np.linspace(1, 0, r, dtype="float32")   # 10 ms: sem estalos nos cortes
+        return s
+    def tem_som(f):
+        with av.open(f) as e: return bool(e.streams.audio)
+    com_som = any(tem_som(x["f"]) for x in c["de"])
+    tmp, n, tam, faixas = c["para"] + ".parte", 0, None, []
     with av.open(tmp, "w", format="mp4", options={"movflags": "faststart"}) as s:
-        v = None
+        v = a = None
         for x in c["de"]:
+            n0 = n
             for k, q in enumerate(quadros(x["f"])):
                 if not k and x["segue"]: continue   # a primeira imagem e a ultima da cena anterior
                 if v is None:
                     v = s.add_stream("libx264", rate=24); v.width, v.height, v.pix_fmt = q.width, q.height, "yuv420p"
                     v.options = {"crf": "16", "preset": "medium"}; tam = (q.width, q.height)
+                    if com_som:
+                        a = s.add_stream("aac", rate=HZ); a.layout = "stereo"; a.bit_rate = 192000
                 q = q.reformat(width=tam[0], height=tam[1], format="yuv420p")
                 q.pts, q.time_base, q.pict_type = n, Fraction(1, 24), 0
                 n += 1
                 for p in v.encode(q): s.mux(p)
+            if com_som: faixas.append(som(x["f"], HZ // 24 if x["segue"] else 0, (n - n0) * HZ // 24))
         for p in v.encode(): s.mux(p)
-    os.replace(tmp, c["para"]); print(json.dumps({"segundos": n / 24}))
+        if com_som:
+            t = np.concatenate(faixas, axis=1)
+            for i in range(0, t.shape[1], 1024):
+                q = av.AudioFrame.from_ndarray(np.ascontiguousarray(t[:, i:i + 1024]), format="fltp", layout="stereo")
+                q.sample_rate, q.pts, q.time_base = HZ, i, Fraction(1, HZ)
+                for p in a.encode(q): s.mux(p)
+            for p in a.encode(): s.mux(p)
+    os.replace(tmp, c["para"]); print(json.dumps({"segundos": n / 24, "som": com_som}))
 elif c["op"] == "leve":
     for lado, passo, qual in ((640, 2, 68), (480, 3, 60), (400, 4, 50), (320, 6, 45)):   # a conversa guarda isto em texto: nunca mais de 3,5 MB
         fs = []
@@ -1413,14 +1517,22 @@ def _guiao(intro: str, cenas: list) -> str:
 
 
 def _texto_da_cena(j: dict, k: int) -> str:
-    c, antes = j["cenas"][k], j["cenas"][k - 1]["texto"] if k else ""
-    r = _perguntar("You write the prompt of ONE 5-second clip for the video generator Wan 2.2. " + _PT_EN + " Reply in English only, one paragraph of 60 to 110 words in natural sentences: start with who or what is in the frame, "
+    c, antes, ltx = j["cenas"][k], j["cenas"][k - 1]["texto"] if k else "", j.get("motor") == "ltx"
+    som = (" The generator also creates the SOUND: after the action, describe the ambient sounds and effects that are heard, in order. Dialogue: copy every line the user wrote between quotes exactly as it is, in Portuguese, "
+           "between quotes, and say who speaks and how the voice sounds (European Portuguese accent). If the scene has no line between quotes, nobody speaks. No music unless the user asks for it." if ltx else " No sound.")
+    r = _perguntar(f"You write the prompt of ONE 5-second clip for the video generator {'LTX-2.3' if ltx else 'Wan 2.2'}. " + _PT_EN + " Reply in English only" + (" (except the quoted lines)" if ltx else "") +
+                   ", one paragraph of 60 to 110 words in natural sentences: start with who or what is in the frame, "
                    "then one clear and simple movement from start to end, the place, the camera (static, slow pan or tracking) and the light, with natural exposure. The generator knows nothing about the other clips: whenever something "
-                   "from the look sheet appears, describe it again with the same words. Only what happens in THIS scene. No text on screen, no cuts, no sound, no scene numbers.\nLOOK SHEET: " + (j["ficha"] or j["intro"] or "none") +
+                   "from the look sheet appears, describe it again with the same words. Only what happens in THIS scene. No text on screen, no cuts, no scene numbers." + som + "\nLOOK SHEET: " + (j["ficha"] or j["intro"] or "none") +
                    ("\nPREVIOUS SCENE (only for context" + ("; this clip starts exactly on its last frame, so continue the same shot" if c["segue"] else "") + "): " + antes[:400] if antes else ""),
-                   "Scene: " + c["texto"], 300, 0.3)
-    r = re.sub(r"\s+", " ", r).strip(' "')
-    return _desporto(r if len(r) > 20 else f"{c['texto']}. {j['ficha'] or j['intro']}", c["texto"])
+                   "Scene: " + c["texto"], 340, 0.3)
+    r = re.sub(r"\s+", " ", r).strip()
+    r = r if len(r) > 20 else f"{c['texto']}. {j['ficha'] or j['intro']}"
+    if ltx:   # as falas sao as do Rui, palavra por palavra
+        for f in _FALAS.findall(c["texto"]):
+            if f not in r:
+                r += f' The character says in European Portuguese: "{f}"'
+    return _desporto(r, c["texto"])
 
 
 def _dizer(t: str) -> None:
@@ -1474,20 +1586,26 @@ def _fazer_filme(j: dict) -> None:
                         _PAUSA.write_text(str(int(t0) + 95 * 60), encoding="utf-8")   # a bandeja nao religa o Qwen4 a meio
                 except OSError:
                     pass
-                wf = json.loads((Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json").read_text(encoding="utf-8"))
-                _afinar_video(wf, j["opcoes"], c["prompt"], foto)
-                wf["7"]["inputs"]["length"] = c["quadros"]
-                if "31" not in wf:
-                    raise RuntimeError("este ComfyUI não grava em MP4: corre o instalador da IA Local para o atualizar")
-                wf.pop("10"), wf.pop("32", None)
                 anterior = ficheiro(cenas[k - 1]) if k and c["segue"] else None
                 inicio = foto if k == 0 else b""
                 if anterior and anterior.is_file():
                     _ajudante({"op": "ultima", "de": str(anterior), "para": str(pasta / "_ligar.png")})
                     inicio = (pasta / "_ligar.png").read_bytes()
-                if inicio:
-                    wf["20"] = {"class_type": "LoadImage", "inputs": {"image": _carregar_comfy(inicio)}}
-                    wf["7"]["inputs"]["start_image"] = ["20", 0]
+                inicio = _carregar_comfy(inicio) if inicio else ""
+                if j.get("motor") == "ltx":
+                    if not (cfg := _ltx()):
+                        raise RuntimeError("o LTX-2.3 já não está instalado")
+                    wf = _fluxo_ltx(cfg, j["opcoes"], c["prompt"], c["quadros"], foto, inicio)
+                else:
+                    wf = json.loads((Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json").read_text(encoding="utf-8"))
+                    _afinar_video(wf, j["opcoes"], c["prompt"], foto)
+                    wf["7"]["inputs"]["length"] = c["quadros"]
+                    if "31" not in wf:
+                        raise RuntimeError("este ComfyUI não grava em MP4: corre o instalador da IA Local para o atualizar")
+                    wf.pop("10"), wf.pop("32", None)
+                    if inicio:
+                        wf["20"] = {"class_type": "LoadImage", "inputs": {"image": inicio}}
+                        wf["7"]["inputs"]["start_image"] = ["20", 0]
                 _dizer(f"\n**Cena {k + 1} de {len(cenas)}**: {c['texto'][:90]}{'…' if len(c['texto']) > 90 else ''}\n")
                 saida = None
                 for tipo, v in _executar(wf, 90 * 60, f"A gerar a cena {k + 1}..."):
@@ -1522,13 +1640,13 @@ def _fazer_filme(j: dict) -> None:
     if not prontas or por and _FILME["parar"]:
         return
     try:
-        _dizer("\nA unir as cenas...\n")
+        _dizer("\nA unir as cenas...\n" if len(prontas) > 1 else "\nA preparar o vídeo...\n")
         # o nome muda a cada montagem: o telemovel e o browser nao ficam com a versao antiga
         final = _FILMES / f"{j['pasta']}{'-parcial' if por else ''}-v{j.get('versao', 0) + 1}.mp4"
-        seg = _ajudante({"op": "unir", "para": str(final), "de": [{"f": str(ficheiro(c)), "segue": bool(c["segue"] and i and cenas.index(c) and prontas[i - 1] is cenas[cenas.index(c) - 1])} for i, c in enumerate(prontas)]})["segundos"]
+        feito = _ajudante({"op": "unir", "para": str(final), "de": [{"f": str(ficheiro(c)), "segue": bool(c["segue"] and i and cenas.index(c) and prontas[i - 1] is cenas[cenas.index(c) - 1])} for i, c in enumerate(prontas)]})
         leve = pasta / "_leve.webp"
         _ajudante({"op": "leve", "de": str(final), "para": str(leve)})
-        j.update(versao=j.get("versao", 0) + 1, final=final.name, segundos=seg, entregue=False)
+        j.update(versao=j.get("versao", 0) + 1, final=final.name, segundos=feito["segundos"], som=bool(feito.get("som")), entregue=False)
         _gravar_filme(j)
     except Exception as e:
         _dizer(f"\nAs cenas estão feitas, mas não consegui uni-las: {str(e)[:300]}\nEstão em IA Local > Videos > {j['pasta']}. Escreve «continua» para tentar unir outra vez.\n")
@@ -1541,7 +1659,9 @@ def _mostrar_filme(j: dict):
     n, u = sum(1 for c in j["cenas"] if c.get("f")), _entregar(final, j.get("conversa") or "", j["cenas"][0]["texto"])
     if (pasta / "_leve.webp").is_file():
         yield "\n![filme](data:image/webp;base64," + base64.b64encode((pasta / "_leve.webp").read_bytes()).decode() + ")\n"
-    yield f"\n**Filme pronto:** {n} cena{'s' if n > 1 else ''}, {round(j.get('segundos') or 0)} segundos. "
+    yield f"\n**Filme pronto:** {n} cena{'s' if n > 1 else ''}, {round(j.get('segundos') or 0)} segundos{', com som' if j.get('som') else ''}. "
+    if j.get("som"):
+        yield "A cópia que vês aqui é muda: o som está no MP4. "
     yield (f"[Abrir o MP4 com a qualidade toda]({u})" if u else "O MP4 com a qualidade toda vai para os ficheiros desta conversa.") + f"\nNo portátil: IA Local > Videos > {final.name}\n"
     yield f"\nPara mudar só uma parte: «refaz a cena 2: …», «cena {len(j['cenas']) + 1}: …» para acrescentar, ou «tira a cena 3».\n"
     if getattr(_ligacao, "viva", {"v": True})["v"]:
@@ -1593,7 +1713,7 @@ _TIRAR_CENA = re.compile(r"\b(tira|retira|apaga|remove|elimina|corta)\w*\s+(a\s+
 _REFAZER_CENA = re.compile(r"\b(refa[zç]\w*|repete\w*|faz\w*|muda\w*|altera\w*|corrig\w*|troca\w*|melhora\w*|na|a)\s+(?:de novo\s+|outra vez\s+)?(?:a\s+|na\s+)?" + _NOME_CENA + r"\s*(\d{1,2})\b\s*(\([^)\n]{1,60}\))?\s*[:,.–-]?\s*", re.IGNORECASE)
 
 
-def _filme(pedido: str, msgs: list, body: dict, conversa: str):
+def _filme(pedido: str, msgs: list, body: dict, conversa: str, com_som: bool = False):
     """Trata do pedido se for de um filme por cenas; devolve None se for um video simples."""
     intro, cenas = _cenas(pedido)
     j = _ultimo_filme(conversa, msgs)
@@ -1602,14 +1722,19 @@ def _filme(pedido: str, msgs: list, body: dict, conversa: str):
         # A mesma mensagem outra vez porque a ligacao caiu: mostra-se o andamento, nao se comeca outro
         if j and j.get("pedido") == pedido.strip() and (a_correr or not j.get("entregue")):
             return _seguir_filme(j) if a_correr else _mostrar_filme(j) if j.get("final") else _arrancar_filme(j)
-        return _filme_novo(pedido, intro, cenas, msgs, body, conversa)
+        return _filme_novo(pedido, intro, cenas, msgs, body, conversa, _motor_video(pedido, com_som))
+    # Um so video com som usa o mesmo caminho: um filme de uma cena
+    simples = lambda: _filme_novo(pedido, "", [{"n": 1, "texto": pedido.strip()[:1200], "segue": False, "quadros": _quadros(pedido) if _SEGUNDOS.search(pedido) else 121}],
+                                  msgs, body, conversa, "ltx") if _motor_video(pedido, com_som) == "ltx" else None
     if not j:
-        return None
+        return simples()
+    if j.get("pedido") == pedido.strip() and (a_correr or not j.get("entregue")):
+        return _seguir_filme(j) if a_correr else _mostrar_filme(j) if j.get("final") else _arrancar_filme(j)
     if _PARAR_FILME.match(pedido):
         return _parar_filme(a_correr)
     m, tira = _REFAZER_CENA.search(pedido), _TIRAR_CENA.search(pedido)
     if not (cenas or m or tira or _CONTINUAR_FILME.match(pedido)):
-        return None
+        return simples()
     if a_correr:
         return _seguir_filme(j)
     if tira:
@@ -1640,7 +1765,7 @@ def _parar_filme(a_correr: bool):
     yield "Parei o filme. As cenas já feitas ficaram guardadas: escreve «continua» para fazer as que faltam."
 
 
-def _filme_novo(pedido: str, intro: str, cenas: list, msgs: list, body: dict, conversa: str):
+def _filme_novo(pedido: str, intro: str, cenas: list, msgs: list, body: dict, conversa: str, motor: str = "wan"):
     if len(cenas) > _CENAS_MAX:
         yield f"São {len(cenas)} cenas e o máximo por filme são {_CENAS_MAX}. Divide em dois filmes, ou junta cenas."
         return
@@ -1655,15 +1780,18 @@ def _filme_novo(pedido: str, intro: str, cenas: list, msgs: list, body: dict, co
         c["n"] = k + 1
     cenas[0]["segue"] = False
     ult = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
-    fotos = _imagens_anexadas(body, msgs) or (_imagens_da_conversa([ult]) if ult else [])
-    j = {"pasta": time.strftime("filme-%Y%m%d-%H%M%S"), "conversa": conversa, "pedido": pedido.strip(), "intro": intro, "opcoes": intro, "ficha": "", "cenas": cenas}
+    fotos = _imagens_anexadas(body, msgs) or (_imagens_da_conversa([ult]) if ult else []) or (_imagens_da_conversa(msgs) if len(cenas) == 1 and _ANIMAR.search(pedido) else [])
+    j = {"pasta": time.strftime("filme-%Y%m%d-%H%M%S"), "conversa": conversa, "pedido": pedido.strip(), "intro": intro, "opcoes": intro if len(cenas) > 1 else pedido, "ficha": "", "cenas": cenas, "motor": motor}
     (_FILMES / j["pasta"]).mkdir(parents=True, exist_ok=True)
     if fotos:
         (_FILMES / j["pasta"] / "inicio.png").write_bytes(_direita(fotos[0]))
     _gravar_filme(j)
-    rapido = bool(_VIDEO_DEPRESSA.search(intro))
-    yield (f"Vou fazer um filme com {len(cenas)} cenas (~{round(sum(c['quadros'] for c in cenas) / 24)} segundos) e uni-las no fim. " +
-           ("Versão rápida: poucos minutos por cena." if rapido else f"Conta com 10 a 25 minutos por cena, ou seja {_minutos(len(cenas) * 600)} a {_minutos(len(cenas) * 1500)}. Para uma prova mais depressa, começa por «Rápido:».") +
+    rapido, varias = bool(_VIDEO_DEPRESSA.search(j["opcoes"])), len(cenas) > 1
+    seg = round(sum(c["quadros"] for c in cenas) / 24)
+    yield ((f"Vou fazer um filme com {len(cenas)} cenas (~{seg} segundos) e uni-las no fim" if varias else f"Vou fazer um vídeo de {seg} segundos") + (", **com som** (LTX-2.3). " if motor == "ltx" else ". ") +
+           ("Quando a primeira cena acabar digo-te quanto falta." if motor == "ltx" and varias else "Conta com vários minutos." if motor == "ltx" else "Versão rápida: poucos minutos por cena." if rapido else
+            f"Conta com 10 a 25 minutos por cena, ou seja {_minutos(len(cenas) * 600)} a {_minutos(len(cenas) * 1500)}. Para uma prova mais depressa, começa por «Rápido:».") +
+           ("\n\n*(Pediste som, mas o gerador que o faz, o LTX-2.3, não está instalado: sai sem som. Instala-se em Portátil › Escolher modelos › comfyui:ltx-2.3-som.)*" if motor == "wan" and _COM_SOM.search(pedido) and not _SEM_SOM.search(pedido) else "") +
            f"\n\nPodes sair da app: o filme continua no portátil e basta escreveres «continua» para o veres. Para o cancelar, «para o filme».\n\n*{j['pasta']}*\n\n")
     yield from _arrancar_filme(j)
 
@@ -1721,7 +1849,7 @@ class Pipe:
             {"id": "imagem_flux", "name": "Imagem Flux (melhor qualidade, ~1 min)"},
             {"id": "editar", "name": "Editar imagem (Qwen-Image-Edit, estilo Nano Banana)"},
             {"id": "video", "name": "Vídeo (Wan 2.2)"},
-        ]
+        ] + ([{"id": "video_som", "name": "Vídeo com som (LTX-2.3)"}] if _ltx() else [])
 
     async def pipe(self, body: dict, __task__=None, __request__=None, __metadata__=None):
         ult = next((m for m in reversed(body.get("messages") or []) if m.get("role") == "user"), {})
@@ -1745,8 +1873,8 @@ class Pipe:
             httpx.get(f"{COMFY}/system_stats", timeout=5).raise_for_status()
         except Exception:
             return "O ComfyUI nao esta a correr. Liga-o pelo icone 'Imagens' junto ao relogio e tenta outra vez."
-        if modelo.endswith("video"):
-            return self._video(pedido, msgs, body, conversa)
+        if modelo.endswith(("video", "video_som")):
+            return self._video(pedido, msgs, body, conversa, modelo.endswith("video_som"))
         ult = next((m for m in reversed(msgs) if m.get("role") == "user"), {})
         tem_foto = isinstance(ult.get("content"), list) and any(isinstance(p, dict) and p.get("type") == "image_url" for p in ult["content"])
         if modelo.endswith("editar") or tem_foto:   # com uma foto na mensagem e para a editar: os outros modelos ignoravam-na
@@ -1964,12 +2092,12 @@ class Pipe:
             _libertar_comfy()
             _retomar_qwen(pausado)
 
-    def _video(self, pedido: str, msgs: list | None = None, body: dict | None = None, conversa: str = ""):
+    def _video(self, pedido: str, msgs: list | None = None, body: dict | None = None, conversa: str = "", com_som: bool = False):
         caminho = Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json"
-        if not caminho.exists():
-            yield "O gerador de vídeos não está instalado. Na app: menu › Portátil › Escolher modelos a instalar no portátil › comfyui:wan2.2-video (18 GB). No computador: instalador da IA Local › Gerador de vídeos."
+        if not caminho.exists() and not _ltx():
+            yield "O gerador de vídeos não está instalado. Na app: menu › Portátil › Escolher modelos a instalar no portátil › comfyui:wan2.2-video (18 GB, sem som) ou comfyui:ltx-2.3-som (27 GB, com som). No computador: instalador da IA Local › Gerador de vídeos."
             return
-        filme = _filme(pedido, msgs or [], body or {}, conversa)
+        filme = _filme(pedido, msgs or [], body or {}, conversa, com_som)
         if filme is not None:
             yield from filme
             return

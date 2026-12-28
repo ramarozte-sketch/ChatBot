@@ -2,7 +2,7 @@
 title: IA Local - Ficheiros
 author: IA Local
 description: Quando pedes um ficheiro (jogo, pagina, script...), a IA grava-o no portatil (aba Ficheiros) em vez de despejar o codigo no chat.
-version: 8.3
+version: 8.4
 """
 import asyncio
 import difflib
@@ -852,7 +852,7 @@ _media = {"t": 0, "m": None}
 
 def _e_filme(msgs: list) -> bool:
     """As regras sao as do gerador (ia_local_media.py), para os dois nunca discordarem."""
-    if not msgs or msgs[-1].get("role") != "user" or not (Path.home() / "ComfyUI" / "workflows-ia" / "wan22-ti2v-5b.json").exists():
+    if not msgs or msgs[-1].get("role") != "user" or not any((Path.home() / "ComfyUI" / "workflows-ia" / f).exists() for f in ("wan22-ti2v-5b.json", "ltx23.json")):
         return False
     t = _texto(msgs[-1]).strip()
     if t.startswith(("/", "###")) or "```" in t:

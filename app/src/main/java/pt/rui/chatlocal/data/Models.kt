@@ -209,6 +209,7 @@ const val AUTO_MODEL = "✦ Automático"
 const val EDIT_MODEL = "ia_local_media.editar"
 const val FLUX3_MODEL = "ia_local_media.flux3"
 const val VIDEO_MODEL = "ia_local_media.video"
+const val SOUND_VIDEO_MODEL = "ia_local_media.video_som"
 const val IMAGE_MODEL = "ia_local_media.imagem_auto"
 
 /** Nome do modelo para mostrar (os do portátil têm nomes técnicos). */
@@ -218,7 +219,8 @@ fun modelLabel(id: String): String = when (id) {
     "ia_local_media.imagem_auto" -> "Criar imagem (automática)"
     "ia_local_media.imagem" -> "Criar imagem (rápida)"
     "ia_local_media.imagem_flux" -> "Criar imagem (Flux)"
-    "ia_local_media.video" -> "Criar vídeo"
+    VIDEO_MODEL -> "Criar vídeo"
+    SOUND_VIDEO_MODEL -> "Criar vídeo com som"
     "ia_local_auto.auto" -> "Automático do portátil"
     else -> id
 }

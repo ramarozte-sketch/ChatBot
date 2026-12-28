@@ -486,6 +486,7 @@ $querRealVis = [bool](Resp 'realvis' (PerguntarSimNao "Instalar tambem um segund
 $querFlux = [bool](Resp 'flux' (PerguntarSimNao "Instalar tambem o Flux.1 schnell (imagens de muito melhor qualidade e que percebem melhor o pedido, ~12 GB; mais lento)?" $false))
 $querFlux3 = [bool](Resp 'flux3' (PerguntarSimNao "Instalar o FLUX 3 Image Klein (cria e edita imagens; o melhor para 8 GB, ~11 GB; pede uma conta gratuita no Hugging Face)?" (Test-Path (Join-Path $HOME 'ComfyUI\workflows-ia\flux3-klein.json'))))
 $querQwenEdit = [bool](Resp 'qwenedit' (PerguntarSimNao "Instalar tambem o editor de imagens Qwen-Image-Edit 2511 (equivalente aberto ao Nano Banana: edita fotos por instrucoes, ~24 GB; 1-3 min por imagem)?" $false))
+$querVideoSom = [bool](Resp 'videoSom' (PerguntarSimNao "Instalar tambem o gerador de videos COM SOM LTX-2.3 (~27 GB; experimental numa placa de 8 GB, precisa de 32 GB de RAM)?" $false))
 $querVideo = [bool](Resp 'video' (PerguntarSimNao "Instalar tambem o gerador de videos Wan 2.2 TI2V-5B (~18 GB; lento numa placa de 8 GB)?" $false))
 # Basalt por defeito nas placas RTX 50 (Blackwell): mais rapido que o llama.cpp com a mesma qualidade (60-140 tok/s vs 20-40);
 # o llama.cpp so se instala se desmarcares a opcao no instalador (o Basalt nao leva copia de reserva)
@@ -1664,6 +1665,49 @@ if ($querVideo -and $okImagens) {
     if (Test-Path (Join-Path $aqui 'Gerar-Video.ps1')) { Copy-Item (Join-Path $aqui 'Gerar-Video.ps1') (Join-Path $comfyDir 'Gerar-Video.ps1') -Force }
     Ok "Gerador de videos pronto: powershell -File Gerar-Video.ps1 ""descricao do video"" (dentro de $comfyDir)"
   } else { Aviso "Falhou algum ficheiro do gerador de videos. Volta a correr o instalador para retomar." }
+}
+
+# Videos com som (LTX-2.3 22B destilado, GGUF Q4) no ComfyUI
+if ($querVideoSom -and $okImagens) {
+  Write-Host "  A instalar o gerador de videos com som LTX-2.3 (~27 GB)..."
+  $ltxOk = $true
+  $gguDirL = Join-Path $comfyDir 'custom_nodes\ComfyUI-GGUF'
+  # O codificador de texto (Gemma 3) so abre com um ComfyUI-GGUF recente
+  if (-not (Select-String -Path (Join-Path $gguDirL 'loader.py') -Pattern 'gemma3' -Quiet -ErrorAction SilentlyContinue)) {
+    $zipL = Join-Path $env:TEMP 'comfyui-gguf.zip'
+    if (Descarregar 'https://github.com/city96/ComfyUI-GGUF/archive/refs/heads/main.zip' $zipL) {
+      $tmpL = Join-Path $env:TEMP 'comfyui-gguf-extr'
+      Remove-Item $tmpL -Recurse -Force -ErrorAction SilentlyContinue
+      Expand-Archive $zipL -DestinationPath $tmpL -Force
+      New-Item -ItemType Directory -Force $gguDirL | Out-Null
+      Copy-Item (Join-Path (Get-ChildItem $tmpL -Directory | Select-Object -First 1).FullName '*') $gguDirL -Recurse -Force
+      Remove-Item $zipL, $tmpL -Recurse -Force -ErrorAction SilentlyContinue
+    } else { $ltxOk = $false }
+  }
+  if ($ltxOk) { & $pyComfy -m pip install --upgrade gguf sentencepiece protobuf | Out-Host }
+  # O som do 2.3 precisa de um ComfyUI recente
+  if (-not (Select-String -Path (Join-Path $comfyDir 'comfy\sd.py') -Pattern 'vocoder.vocoder.resblocks' -SimpleMatch -Quiet -ErrorAction SilentlyContinue)) { Atualizar-ComfyUI 'LTX-2.3' }
+  $ltxFicheiros = @(
+    @{ url = 'https://huggingface.co/unsloth/LTX-2.3-GGUF/resolve/main/distilled/ltx-2.3-22b-distilled-Q4_K_M.gguf'; pasta = 'models\unet'; nome = 'ltx-2.3-22b-distilled-Q4_K_M.gguf' },
+    @{ url = 'https://huggingface.co/unsloth/gemma-3-12b-it-qat-GGUF/resolve/main/gemma-3-12b-it-qat-UD-Q4_K_XL.gguf'; pasta = 'models\text_encoders'; nome = 'gemma-3-12b-it-qat-UD-Q4_K_XL.gguf' },
+    @{ url = 'https://huggingface.co/Kijai/LTX2.3_comfy/resolve/main/text_encoders/ltx-2.3_text_projection_bf16.safetensors'; pasta = 'models\text_encoders'; nome = 'ltx-2.3_text_projection_bf16.safetensors' },
+    @{ url = 'https://huggingface.co/Kijai/LTX2.3_comfy/resolve/main/vae/LTX23_video_vae_bf16.safetensors'; pasta = 'models\vae'; nome = 'LTX23_video_vae_bf16.safetensors' },
+    @{ url = 'https://huggingface.co/Kijai/LTX2.3_comfy/resolve/main/vae/LTX23_audio_vae_bf16.safetensors'; pasta = 'models\vae'; nome = 'LTX23_audio_vae_bf16.safetensors' },
+    @{ url = 'https://huggingface.co/Lightricks/LTX-2.3/resolve/main/ltx-2.3-spatial-upscaler-x2-1.1.safetensors'; pasta = 'models\latent_upscale_models'; nome = 'ltx-2.3-spatial-upscaler-x2-1.1.safetensors' }
+  )
+  foreach ($f in $ltxFicheiros) {
+    $dirL = Join-Path $comfyDir $f.pasta
+    New-Item -ItemType Directory -Force $dirL | Out-Null
+    $destL = Join-Path $dirL $f.nome
+    if ($ltxOk -and -not (Test-Path $destL)) { if (-not (Descarregar $f.url $destL)) { $ltxOk = $false } }
+  }
+  if ($ltxOk) {
+    New-Item -ItemType Directory -Force (Join-Path $comfyDir 'workflows-ia') | Out-Null
+    # guarda os nomes dos ficheiros; o fluxo e montado pelo modelo "Video" do chat
+    $cfgL = @{ unet = 'ltx-2.3-22b-distilled-Q4_K_M.gguf'; texto = 'gemma-3-12b-it-qat-UD-Q4_K_XL.gguf'; projecao = 'ltx-2.3_text_projection_bf16.safetensors'; vae = 'LTX23_video_vae_bf16.safetensors'; vae_som = 'LTX23_audio_vae_bf16.safetensors'; ampliar = 'ltx-2.3-spatial-upscaler-x2-1.1.safetensors' } | ConvertTo-Json
+    Escrever-Utf8 (Join-Path $comfyDir 'workflows-ia\ltx23.json') $cfgL
+    Ok "LTX-2.3 pronto: escolhe 'Video com som (LTX-2.3)' no chat, ou escreve 'com som' no pedido do video"
+  } else { Aviso "Falhou algum ficheiro do LTX-2.3. Volta a correr o instalador para retomar." }
 }
 
 # ---------------------------------------------------------------

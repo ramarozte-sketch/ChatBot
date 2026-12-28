@@ -120,7 +120,7 @@ class ScreensTest {
     @Test
     fun filme() {
         val scenes = listOf(pt.rui.chatlocal.ui.FilmText.Scene("Um gato laranja acorda numa cama ao sol e espreguiça-se."), pt.rui.chatlocal.ui.FilmText.Scene("O gato salta da cama e corre para a cozinha.", true))
-        shot("filme") { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { pt.rui.chatlocal.ui.FilmEditor("Gato laranja com lenço azul, desenho animado", scenes, true, false, true, {}, {}, {}, {}, {}) } }
+        shot("filme") { Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) { pt.rui.chatlocal.ui.FilmEditor("Gato laranja com lenço azul, desenho animado", scenes, true, false, true, {}, {}, {}, {}, true, {}, {}) } }
     }
 
     private fun photo(w: Int, h: Int, a: Int, b: Int) = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { x ->
