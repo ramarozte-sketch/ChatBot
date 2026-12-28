@@ -1,93 +1,16 @@
-name: Compilar APK
-
-on:
-  push:
-    branches: ["**"]
-  workflow_dispatch:
-
-permissions:
-  contents: write
-
+name: Prova
+on: { push: { branches: ["prova-android"] } }
+permissions: { contents: read }
 jobs:
-  build:
+  prova:
     runs-on: ubuntu-latest
+    strategy: { fail-fast: false, matrix: { v: [v535, v538, v542, v544] } }
     steps:
       - uses: actions/checkout@v4
-
-      # Se enviares so o ChatLocal.zip, e descomprimido aqui
-      - name: Descomprimir ZIP (se existir)
-        run: |
-          if [ -f ChatLocal.zip ]; then
-            unzip -o ChatLocal.zip -d .
-            if [ -d ChatLocal ] && [ ! -f settings.gradle.kts ]; then cp -r ChatLocal/. . ; fi
-          fi
-
-      - uses: actions/setup-java@v4
-        with:
-          distribution: temurin
-          java-version: 17
-
-      - uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: 8.11.1
-
-      # O Android de teste (~150 MB) fica guardado: o Maven recusa descargas repetidas (429)
-      - uses: actions/cache@v4
-        with:
-          path: ~/.m2/repository/org/robolectric
-          key: robolectric-4.14.1-sdk34
-
-      # A sincronizacao das conversas tem de passar antes de sair um APK: um erro ali perdia conversas
-      - name: Testes
-        run: gradle testReleaseUnitTest --no-daemon || (sleep 45; gradle testReleaseUnitTest --no-daemon)   # o repositorio Maven as vezes responde 429
-
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: testes
-          path: |
-            app/build/reports/tests
-            app/build/ecras
-
-      - name: Compilar
-        run: gradle assembleRelease --no-daemon --stacktrace
-
-      - name: Renomear APK
-        run: cp app/build/outputs/apk/release/app-release.apk ChatLocal.apk
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: ChatLocal-apk
-          path: ChatLocal.apk
-
-      # Um Android verdadeiro antes de publicar: o Robolectric corre codigo Java, nao o do APK
-      - name: Acelerar o emulador
-        run: |
+      - run: gh release download ${{ matrix.v }} -p ChatLocal.apk
+        env: { GH_TOKEN: "${{ github.token }}" }
+      - run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
-      - name: Abrir e enviar num Android
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 35
-          arch: x86_64
-          target: google_apis
-          disable-animations: true
-          script: bash app/testar-no-android.sh
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: android
-          path: |
-            verificar.txt
-            correr.txt
-            ecra-android.png
-
-      # Publica o APK em Releases (so no ramo main), com link fixo para o telemovel
-      - name: Publicar em Releases
-        if: github.ref == 'refs/heads/main'
-        uses: softprops/action-gh-release@v2
-        with:
-          tag_name: v${{ github.run_number }}
-          name: Chat Local (versão ${{ github.run_number }})
-          make_latest: true
-          files: ChatLocal.apk
+      - uses: reactivecircus/android-emulator-runner@v2
+        with: { api-level: 35, arch: x86_64, target: google_apis, disable-animations: true, script: bash app/testar-no-android.sh }
