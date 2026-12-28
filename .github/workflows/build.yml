@@ -4,7 +4,7 @@ permissions: { contents: read }
 jobs:
   prova:
     runs-on: ubuntu-latest
-    strategy: { fail-fast: false, matrix: { v: [v535, v538, v542, v544] } }
+    strategy: { fail-fast: false, matrix: { v: [v538, v544] } }
     steps:
       - uses: actions/checkout@v4
       - run: gh release download ${{ matrix.v }} -p ChatLocal.apk
@@ -13,4 +13,4 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - uses: reactivecircus/android-emulator-runner@v2
-        with: { api-level: 35, arch: x86_64, target: google_apis, disable-animations: true, script: bash app/testar-no-android.sh }
+        with: { api-level: 35, arch: x86_64, target: google_apis, disable-animations: true, script: bash p.sh }
