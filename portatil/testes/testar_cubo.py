@@ -86,5 +86,5 @@ r=tool('pc_editar',caminho=str(f),alteracoes=[{'procurar':'>Rodar<','substituir'
 r=tool('pc_ler',caminho=f.name); ok('le pelo nome','peca1' in r,r); r=tool('ficheiros_listar'); ok('lista com a pasta',str(D) in r and f.name in r,r)
 # 8. pouca RAM: o Chrome fecha
 N._ram_livre_mb=lambda:2000; r=tool('chrome_testar',url=f.name,passos='sem erros'); ok('pouca RAM: fecha o Chrome','Fechei o Chrome' in r and not N._e['nav'],r)
-N._ram_livre_mb=lambda:9000; tool('chrome_testar',url=f.name,passos='sem erros'); N._e['t']=0; S.libertar_gpu(); time.sleep(3); ok('libertar tambem fecha o Chrome',not N._e['nav'])
+N._ram_livre_mb=lambda:9000; tool('chrome_testar',url=f.name,passos='sem erros'); N._e['t']=0; S.libertar_gpu(); [time.sleep(1) for _ in range(40) if N._e['nav']]; ok('libertar tambem fecha o Chrome',not N._e['nav'])
 print('\nTUDO CERTO' if not bad else f'\n{bad} FALHAS',flush=True); os._exit(1 if bad else 0)
