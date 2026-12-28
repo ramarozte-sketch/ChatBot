@@ -7,7 +7,7 @@ adb logcat -G 16M; adb logcat -c
 adb shell cmd package compile -m speed -f $P
 sleep 3
 adb logcat -d > verificar.txt
-if grep -E "Verification error|failed to verify|Verifier rejected|Soft verification failures|VFY" verificar.txt | grep -F "$P" | cut -c1-600; then echo "MAU: o Android recusa codigo deste APK"; mau=1; else echo "OK verificacao do codigo"; fi
+if grep -E "Verification error|failed to verify|Verifier rejected|Soft verification failures|VFY" verificar.txt | grep -F "$P" | cut -c1-600 | grep .; then echo "MAU: o Android recusa codigo deste APK"; mau=1; else echo "OK verificacao do codigo"; fi
 adb logcat -c
 adb shell pm grant $P android.permission.POST_NOTIFICATIONS
 adb root; sleep 3; adb wait-for-device

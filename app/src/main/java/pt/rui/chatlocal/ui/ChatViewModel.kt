@@ -2167,16 +2167,65 @@ class ChatViewModel(private val app: Application) {
         _ui.update { it.copy(current = conv.copy(messages = conv.messages + assistant), streaming = true, genConvId = conv.id, bg = null, status = null) }
         GenerationService.start(app, "A gerar resposta…")
 
-        job = viewModelScope.launch {
-            val text = StringBuilder(resume?.text.orEmpty())
-            val think = StringBuilder()
-            var qwenPaused = false
-            var stopped = false
-            val toolUses = resume?.uses.orEmpty().toMutableList()
-            var saved = resume ?: PendingJob(conv.id, model, assistant.id)
-            var lastUi = 0L
-            var aliveAt = android.os.SystemClock.elapsedRealtime()
-            var inTool = false
+        job = viewModelScope.launch { Answer(conv, model, assistant, resume, keep).run() }
+    }
+
+    /**
+     * Uma resposta, do pedido ao fim. Era uma so funcao com umas 60 variaveis: passou de um tamanho em que o compilador gera codigo que o
+     * Android recusa (VerifyError), e a 6.7.5 fechava-se ao enviar qualquer mensagem. Assim cada parte e pequena e o estado vive aqui.
+     */
+    private inner class Answer(val conv: Conversation, val model: String, val assistant: Message, val resume: PendingJob?, val keep: Boolean) {
+        val text = StringBuilder(resume?.text.orEmpty())
+        val think = StringBuilder()
+        var qwenPaused = false
+        var stopped = false
+        val toolUses = resume?.uses.orEmpty().toMutableList()
+        var saved = resume ?: PendingJob(conv.id, model, assistant.id)
+        var lastUi = 0L
+        var aliveAt = android.os.SystemClock.elapsedRealtime()
+        var inTool = false
+        var firstAt = 0L
+        var usage = 0
+        var err: String? = null
+        var isCloud = model.startsWith(CLOUD_PREFIX)
+        var realModel = model.removePrefix(CLOUD_PREFIX)
+        var history: List<Message> = emptyList()
+        var s: Settings = _ui.value.settings
+        lateinit var ep: Endpoint
+        var tools: List<McpTool> = emptyList()
+        var lastUser = ""
+        var imageTool = false
+        var toolsJson = JSONArray()
+        var payload = JSONArray()
+        var leuEmail = false
+        var round = 0
+        var steps: List<String> = emptyList()
+        var canCode = false
+        var asked = ""
+        var maxRounds = MAX_TOOL_ROUNDS
+        var viaProxy = true
+        var attempt = 0
+        var emptyTries = 0
+        var usesAtCheck = 0
+        val repeats = WorkRules.Repeats()
+        var lastCalls = ""
+        var sameCalls = 0
+        var repeated = false
+        var modelFallback = false
+        var modelRetry = false
+        var gpuTry = 0
+        var ramTry = 0
+        var linkDrops = 0
+        var pushed = false           // ja se lhe disse uma vez para comecar
+        var checks = 0               // quantas vezes se conferiu a lista do pedido
+        var noTools = false          // ja so falta a resposta em texto
+        var buildAsked = false       // ja se lhe disse que o APK ficou atrasado
+        var lastSteps = false        // ja se deram os passos extra para compilar
+        var waiting = false     // a ultima ferramenta pediu para ser chamada outra vez
+        var roundText = StringBuilder()
+        var offerTools = false
+
+        suspend fun run() {
             // Se nada acontece ha muito tempo, avisa em vez de deixar o telemovel calado
             val stall = viewModelScope.launch {
                 var told = false
@@ -2190,11 +2239,6 @@ class ChatViewModel(private val app: Application) {
                     if (_ui.value.settings.notifications) ChatLocalApp.notifyDone(app, "Parece encravado", "Há $quiet minutos sem novidades. Abre a app para veres ou parares.", conv.id)
                 }
             }
-            var firstAt = 0L
-            var usage = 0
-            var err: String? = null
-            var isCloud = model.startsWith(CLOUD_PREFIX)
-            var realModel = model.removePrefix(CLOUD_PREFIX)
             // O portatil responde a um pedido de cada vez: se ha outro a frente, mostra qual e deixa para-lo
             val watcher = viewModelScope.launch {
                 delay(5000)
@@ -2212,522 +2256,535 @@ class ChatViewModel(private val app: Application) {
                 _ui.update { it.copy(laptopBusy = null) }
             }
             try {
-                if (resume == null) prepareContext()
-                setStatus(null)
-                val cur = _ui.value.current ?: return@launch
-                val history = cur.messages.filter { it.id != assistant.id }
-                val s = _ui.value.settings
-                var ep = if (isCloud) Endpoint.cloud(s) else {
-                    val ok = activeBase.isNotBlank() || resolveLocal() != null
-                    if (!ok && s.hasCloud && s.cloudFallback) {
-                        // Portatil indisponivel: usa o modelo da nuvem
-                        isCloud = true
-                        realModel = s.cloudModel.trim()
-                        updateAssistant(assistant.id) { it.copy(model = CLOUD_PREFIX + realModel) }
-                        toast("Portátil indisponível: a responder com o modelo da nuvem")
-                        Endpoint.cloud(s)
-                    } else localEndpoint()
-                }
-                // Editar fotos: com uma foto anexada (ou a continuar a imagem anterior) o pedido vai para o editor do portatil,
-                // mesmo que o modelo escolhido seja o Flux, que so cria imagens novas e ignorava a foto
-                // Um filme escrito por cenas, ou o seguimento dele, vai para o gerador de videos seja qual for o modelo escolhido
-                val filme = !isCloud && resume == null && VIDEO_MODEL in _ui.value.models && WorkRules.film(history)
-                val aAnimar = if (isCloud || resume != null || filme) null else withContext(Dispatchers.IO) { imagemAAnimar(history, realModel) }
-                val aEditar = if (aAnimar != null) listOf(aAnimar) else if (isCloud || resume != null || filme) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
-                if (aAnimar != null || filme) {
-                    if (!realModel.startsWith(VIDEO_MODEL)) realModel = VIDEO_MODEL
-                    updateAssistant(assistant.id) { it.copy(model = realModel) }
-                } else if (aEditar.isNotEmpty()) {
-                    // O FLUX 3, se estiver instalado; o Qwen-Image-Edit quando e escolhido no seletor
-                    if (realModel != EDIT_MODEL && FLUX3_MODEL in _ui.value.models) realModel = FLUX3_MODEL else realModel = EDIT_MODEL
-                    updateAssistant(assistant.id) { it.copy(model = realModel) }
-                }
-                // Pedir uma imagem nova no chat normal: vai logo para o portatil com as palavras do utilizador. Antes o modelo de texto
-                // resumia-as numa descricao dele, e perdiam-se pormenores, o texto e o formato
-                val pedidoImagem = if (isCloud || resume != null || filme || aEditar.isNotEmpty()) "" else imagemNova(history, realModel)
-                if (pedidoImagem.isNotEmpty()) {
-                    if (!realModel.startsWith("ia_local_media.")) realModel = IMAGE_MODEL
-                    updateAssistant(assistant.id) { it.copy(model = realModel) }
-                }
-                // Conectores disponiveis (servidor MCP no portatil)
-                val tools: List<McpTool> = if (!realModel.startsWith(VIDEO_MODEL) && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && (_ui.value.connectors.any { it.enabled } || PhoneTools.tools(app, s).isNotEmpty())) {
-                    setStatus("A ligar aos conectores…")
-                    val (list, failed) = loadTools()
-                    setStatus(null)
-                    if (failed.isNotEmpty()) toast("Conectores indisponíveis: " + failed.joinToString("; ").take(200))
-                    list
-                } else emptyList()
-                // /imagem descricao: gera logo a imagem, sem passar pelo modelo de texto
-                val lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
-                if (resume == null && pedidoImagem.isEmpty() && lastUser.startsWith("/imagem", ignoreCase = true)) {
-                    val desc = lastUser.substringAfter(' ', "").trim()
-                    // Com uma imagem anexada, /imagem <instrução> transforma essa imagem em vez de gerar uma nova
-                    val anexo = history.lastOrNull { it.role == "user" }?.attachments?.firstOrNull { it.isImage }
-                    if (anexo != null) {
-                        if (desc.isBlank()) throw IOException("Escreve o que queres mudar na imagem depois de /imagem")
-                        setStatus("A transformar a imagem…")
-                        val bytes = Base64.decode(anexo.base64.orEmpty(), Base64.NO_WRAP)
-                        val (w, h) = imageSize(bytes)
-                        val img = transformWith(bytes, "anexo.jpg", "", w, h, desc, 0.55f) { m -> setStatus(m) }
-                        updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
-                        synchronized(text) { text.append("Aqui está a imagem transformada.") }
-                        return@launch
-                    }
-                    if (desc.isBlank()) throw IOException("Escreve a descrição depois de /imagem")
-                    setStatus("A gerar a imagem…")
-                    val img = produceImage(desc, "", 1024, 1024, imageEngineFor(), null) { m -> setStatus(m) }
-                    updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
-                    synchronized(text) { text.append("Aqui está a imagem.") }
-                    return@launch
-                }
-                // Imagem anexada + pedido para a alterar ("adiciona ovelhas...", "tira o fundo"): edita mesmo essa imagem no portatil
-                run {
-                    if (aEditar.isNotEmpty() || resume != null) return@run
-                    val ultimo = history.lastOrNull { it.role == "user" } ?: return@run
-                    val anexo = ultimo.attachments.firstOrNull { it.isImage } ?: return@run
-                    if (!pedidoEditarImagem(ultimo.content)) return@run
-                    if (!s.isConfigured || comfyBase() == null) return@run
-                    setStatus("A editar a imagem no portátil…")
-                    val bytes = Base64.decode(anexo.base64.orEmpty(), Base64.NO_WRAP)
-                    val (w, h) = imageSize(bytes)
-                    // O editor segue melhor instrucoes com contexto: mantem a pessoa e o enquadramento e aplica o pedido (incluindo estilos)
-                    val instr = "Edit this photo as requested, keeping the same people, faces and composition. Request (Portuguese): " + ultimo.content.trim()
-                    val img = transformWith(bytes, "anexo.jpg", "", w, h, instr, 0.7f) { m -> setStatus(m) }
-                    updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
-                    synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
-                    return@launch
-                }
-                val imageTool = !realModel.startsWith(VIDEO_MODEL) && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
-                val toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
-                val payload = if (resume != null) JSONArray(resume.payload) else if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
-                if (resume != null) payload.put(JSONObject().put("role", "user").put("content", "[A app fechou-se a meio e voltou a abrir. Continua o trabalho de onde ias, sem repetir o que já está feito." +
-                    (if (resume.doing.isBlank()) "" else " Estavas a meio de: ${resume.doing}. Não se sabe se chegou a ser feito: confirma antes de repetir.") + "]"))
-                var leuEmail = history.any { m -> m.toolUses.any { it.name.startsWith("E-mail") } } || toolUses.any { it.name.startsWith("E-mail") }
-                var viaProxy = true
-                var attempt = 0
-                var round = resume?.round ?: 0
-                var emptyTries = 0
-                var pushed = false           // ja se lhe disse uma vez para comecar
-                var checks = 0               // quantas vezes se conferiu a lista do pedido
-                var usesAtCheck = 0
-                val steps = WorkRules.list(history)
-                val canCode = tools.any { it.callName == "github_editar" }
-                var noTools = false          // ja so falta a resposta em texto
-                val repeats = WorkRules.Repeats()
-                val asked = WorkRules.request(history)
-                var buildAsked = false       // ja se lhe disse que o APK ficou atrasado
-                var lastSteps = false        // ja se deram os passos extra para compilar
-                // Um projeto criado de raiz gasta ~20 passos so a escrever os ficheiros
-                var maxRounds = if (toolUses.any { it.name == WorkRules.CREATE && it.ok }) MAX_NEW_PROJECT_ROUNDS else MAX_TOOL_ROUNDS
-                if (round >= maxRounds) maxRounds = round + 1
-                var lastCalls = ""
-                var sameCalls = 0
-                var waiting = false     // a ultima ferramenta pediu para ser chamada outra vez
-                var repeated = false
-                var modelFallback = false
-                var modelRetry = false
-                var gpuTry = 0
-                var ramTry = 0
-                var linkDrops = 0
-                while (true) {
-                    val calls = sortedMapOf<Int, PendingCall>()
-                    val roundText = StringBuilder()
-                    val offerTools = (tools.isNotEmpty() || imageTool) && round < maxRounds && !noTools
-                    var finish = ""
-                    val roundAt = android.os.SystemClock.elapsedRealtime()
-                    val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && emptyTries == 0, if (offerTools) toolsJson else null, viaProxy, if (conv.fromLaptop && conv.remoteId != null) conv.remoteId else "app-${conv.id}")
-                    call = c
-                    cutRound = false
-                    writing = true
-                    try {
-                        api.stream(c) { d ->
-                            if (d.completionTokens > 0) usage = d.completionTokens
-                            if (d.finish.isNotBlank()) finish = d.finish
-                            if (d.toolCalls.isNotEmpty()) synchronized(text) {
-                                d.toolCalls.forEach { tc ->
-                                    val pc = calls.getOrPut(tc.index) { PendingCall(tc.id, tc.name) }
-                                    if (tc.id.isNotBlank()) pc.id = tc.id
-                                    if (tc.name.isNotBlank()) pc.name = tc.name
-                                    pc.args.append(tc.arguments)
-                                }
-                            }
-                            if (d.content.isEmpty() && d.reasoning.isEmpty()) return@stream
-                            val now = System.currentTimeMillis()
-                            val snap = synchronized(text) {
-                                if (firstAt == 0L) firstAt = now
-                                text.append(d.content)
-                                roundText.append(d.content)
-                                think.append(d.reasoning)
-                                if (now - lastUi > 50) text.toString() to think.toString() else null
-                            }
-                            if (snap != null) {
-                                aliveAt = android.os.SystemClock.elapsedRealtime()
-                                lastUi = now
-                                updateAssistant(assistant.id) { it.copy(content = snap.first, thinking = snap.second) }
-                            }
-                        }
-                        writing = false
-                        ramTry = 0
-                    } catch (e: IOException) {
-                        writing = false
-                        if (cutRound) {
-                            // "Enviar já": o que estava a ser escrito fica por ali e o pedido segue com o que se acrescentou
-                            cutRound = false
-                            val partial = synchronized(text) { roundText.isNotBlank() }
-                            if (round == 0 && partial && _ui.value.current?.id == conv.id) break   // resposta normal: segue como mensagem nova
-                            val extra = takeQueued()
-                            if (extra.isBlank()) break
-                            AppLog.i("mensagem entregue a meio (resposta cortada), volta ${round + 1}")
-                            addToRequest(payload, extra)
-                            synchronized(text) {
-                                text.setLength((text.length - roundText.length).coerceAtLeast(0))
-                                text.append(quoteMine(extra))
-                            }
-                            updateAssistant(assistant.id) { it.copy(content = text.toString()) }
-                            noTools = false; lastCalls = ""; sameCalls = 0; emptyTries = 0
-                            continue
-                        }
-                        val msg = e.message.orEmpty()
-                        // O Open WebUI nao deixou usar o atalho direto para o Ollama: tenta pelo caminho normal
-                        if (offerTools && viaProxy && ep.openWebUI && firstAt == 0L &&
-                            listOf("(401)", "(403)", "(404)", "(405)").any { msg.contains(it) }
-                        ) {
-                            viaProxy = false
-                            continue
-                        }
-                        // O Qwen4 para a meio quando a RAM do portatil fica curta: largam-se os outros modelos e o Chrome dos testes, e repete-se so este passo
-                        if (!isCloud && Regex("RAM (low|critical)").containsMatchIn(msg)) {
-                            ramTry++
-                            AppLog.i("pouca memória no portátil: tentativa $ramTry, volta ${round + 1}")
-                            if (ramTry > 3) throw IOException(RAM_MSG)
-                            setStatus("Pouca memória no portátil: a libertar e a repetir…")
-                            laptopAction("gpu")
-                            delay(5000L * ramTry)
-                            // O que ja estava feito nos passos anteriores fica: so se deita fora o bocado que se ia a escrever agora
-                            synchronized(text) {
-                                text.setLength((text.length - roundText.length).coerceAtLeast(0))
-                                if (text.isEmpty()) { think.clear(); firstAt = 0L }
-                            }
-                            updateAssistant(assistant.id) { it.copy(content = text.toString(), thinking = think.toString()) }
-                            setStatus(null)
-                            continue
-                        }
-                        // O Ollama fecha-se a arrancar quando a placa grafica esta cheia (depois de uma imagem, ou com o Qwen4 ligado):
-                        // primeiro larga-se o que o ComfyUI guarda; se nao chegar, o Qwen4 faz uma pausa ate ao fim desta resposta
-                        if (!isCloud && firstAt == 0L && gpuTry < 2 && !realModel.startsWith("ia_local_media.") && gpuFull(msg)) {
-                            gpuTry++
-                            setStatus("A libertar a placa gráfica do portátil…")
-                            val heavy = gpuTry == 2
-                            // Nunca se para o Qwen4 se for ele a responder, ou se estiver a tratar de outro pedido
-                            if (heavy && (realModel.startsWith("qwen4") || realModel.startsWith("ia_local_auto") || laptopIsBusy())) throw IOException(GPU_MSG)
-                            if (heavy) qwenPaused = true
-                            laptopAction(if (heavy) "gpu-pesado" else "gpu")
-                            delay(if (heavy) 5000 else 3000)
-                            setStatus(null)
-                            continue
-                        }
-                        if (gpuFull(msg)) throw IOException(GPU_MSG)
-                        // O modelo escolhido nao esta disponivel agora (ex.: Qwen4 rapido do llama.cpp parado ou em pausa
-                        // durante uma edicao de imagem): responde com o Automatico ou outro modelo local, em vez de dar erro
-                        if (!isCloud && firstAt == 0L && !modelFallback && Regex("(?i)model .*(not found|was not found)|modelo .*n[aã]o encontrado").containsMatchIn(msg)) {
-                            if (!modelRetry) {
-                                // O chat do portatil pode ter acabado de arrancar: da-lhe uns segundos antes de trocar de modelo
-                                modelRetry = true
-                                setStatus("O portátil está a preparar o modelo…")
-                                delay(5000)
-                                setStatus(null)
-                                continue
-                            }
-                            val alt = _ui.value.models.firstOrNull { it == "ia_local_auto.auto" && it != realModel }
-                                ?: _ui.value.models.firstOrNull { it.startsWith("qwen4") && it != realModel }
-                                ?: _ui.value.models.firstOrNull { it != realModel && it != AUTO_MODEL && !it.startsWith(CLOUD_PREFIX) && !it.contains("embed", true) && !it.startsWith("ia_local_media") }
-                            if (alt != null) {
-                                modelFallback = true
-                                toast("O $realModel não está disponível agora: respondi com $alt")
-                                realModel = alt
-                                continue
-                            }
-                        }
-                        // A meio de um trabalho com ferramentas: espera pelo portatil e repete so esta volta
-                        // (um filme continua no portatil: a mesma mensagem outra vez so mostra em que ponto vai)
-                        if (!isCloud && (round > 0 || WorkRules.FILM_NAME.containsMatchIn(roundText)) && linkDrops < 4 && !c.isCanceled() && isDropped(e)) {
-                            linkDrops++
-                            AppLog.i("volta ${round + 1}: ligação perdida (${e.message}), à espera do portátil")
-                            ep = waitForLaptop() ?: throw IOException(LOST_MSG)
-                            synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
-                            updateAssistant(assistant.id) { it.copy(content = text.toString()) }
-                            continue
-                        }
-                        // Mudou de rede (casa <-> fora)? Tenta o outro endereco uma vez.
-                        val retry = !isCloud && attempt == 0 && firstAt == 0L && !c.isCanceled() && isConnectionError(e)
-                        if (!retry) throw e
-                        attempt++
-                        setStatus("A procurar o portátil…")
-                        activeBase = ""
-                        ep = resolveLocal()?.first ?: throw e
-                        setStatus(null)
-                        continue
-                    }
-                    // O modelo acabou sem escrever resposta (so raciocinou, ou parou depois de uma ferramenta):
-                    // repete uma vez sem raciocinio e com um empurrao, em vez de obrigar a perguntar de novo
-                    if (round > 0 || calls.isNotEmpty() || roundText.isBlank()) AppLog.i("volta ${round + 1}: ${android.os.SystemClock.elapsedRealtime() - roundAt} ms, ${roundText.length} caracteres, " +
-                        "ferramentas ${calls.values.joinToString { it.name }.ifBlank { "nenhuma" }}, fim «$finish», pedido com ${payload.length()} mensagens")
-                    if (calls.isEmpty() && roundText.isBlank() && emptyTries < 2 && !c.isCanceled()) {
-                        emptyTries++
-                        // A segunda vez vai sem ferramentas: so pode mesmo escrever
-                        if (emptyTries == 2) noTools = true
-                        payload.put(JSONObject().put("role", "user").put("content", if (toolUses.isEmpty()) "Responde agora, de forma direta, ao que te pedi." else "Responde agora em texto: diz o que já fizeste, o resultado, e o que falta para acabar o que te pedi."))
-                        setStatus("A pedir a resposta…")
-                        continue
-                    }
-                    // A mesma resposta palavra por palavra (chegou a da-la tres vezes, a pedidos diferentes): pede-se outra, uma vez
-                    val dito = roundText.toString().trim()
-                    if (calls.isEmpty() && !repeated && !c.isCanceled() && dito.length > 300 &&
-                        history.any { it.role == "assistant" && it.id != assistant.id && it.content.contains(dito) }) {
-                        repeated = true
-                        AppLog.i("resposta igual a uma anterior: pedida outra")
-                        synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
-                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
-                        payload.put(JSONObject().put("role", "user").put("content", "Essa resposta é igual a uma que já me deste. Responde ao meu último pedido: o que mudou desde então, o que ficou mesmo por fazer e porquê. Não digas que fizeste o que as ferramentas não confirmaram."))
-                        setStatus("A pedir a resposta…")
-                        continue
-                    }
-                    // So disse o que ia fazer, ou pediu licenca para o que ja lhe tinham pedido: comeca ja
-                    if (calls.isEmpty() && canCode && offerTools && !pushed && toolUses.isEmpty() && _ui.value.queued.isEmpty() && !c.isCanceled() && WorkRules.holdsBack(history, dito)) {
-                        pushed = true
-                        AppLog.i("so disse o que ia fazer: pedido para comecar")
-                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
-                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.START))
-                        synchronized(text) { text.append("\n\n") }
-                        setStatus("A começar o trabalho…")
-                        continue
-                    }
-                    // O pedido tinha varios pontos: confere-se antes de acabar, e outra vez enquanto for avancando
-                    if (calls.isEmpty() && offerTools && steps.size >= 2 && checks < 3 && toolUses.any { it.name.startsWith("GitHub") } && !c.isCanceled() &&
-                        (checks == 0 || (toolUses.size > usesAtCheck && Regex("\\bFALTA\\b").containsMatchIn(dito)))) {
-                        checks++
-                        usesAtCheck = toolUses.size
-                        AppLog.i("lista de ${steps.size} pontos: conferir ($checks)")
-                        synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
-                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
-                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.check(steps)))
-                        lastCalls = ""; sameCalls = 0
-                        setStatus("A conferir os ${steps.size} pontos do pedido…")
-                        continue
-                    }
-                    // Mudou codigo e ia acabar sem compilar: entregava um APK que nao tem o que diz ter feito
-                    if (calls.isEmpty() && offerTools && canCode && !buildAsked && !c.isCanceled() && WorkRules.needsBuild(toolUses, asked)) {
-                        buildAsked = true
-                        AppLog.i("codigo mudado depois da ultima compilacao: pedido para compilar")
-                        synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
-                        payload.put(JSONObject().put("role", "assistant").put("content", dito))
-                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.COMPILE))
-                        lastCalls = ""; sameCalls = 0
-                        setStatus("A compilar as últimas alterações…")
-                        continue
-                    }
-                    if (calls.isEmpty() && _ui.value.current?.id != conv.id) {
-                        // O utilizador ja esta noutra conversa: o que deixou escrito aqui responde-se nesta mesma resposta
-                        val extra = takeQueued()
-                        if (extra.isNotBlank()) {
-                            payload.put(JSONObject().put("role", "assistant").put("content", roundText.toString()))
-                            payload.put(JSONObject().put("role", "user").put("content", extra))
-                            synchronized(text) { text.append(quoteMine(extra)) }
-                            noTools = false; lastCalls = ""; sameCalls = 0; emptyTries = 0
-                            continue
-                        }
-                    }
-                    if (calls.isEmpty() || !offerTools) break
-
-                    // O modelo pediu ferramentas: executa-as e volta a perguntar
-                    round++
-                    emptyTries = 0
-                    val pending = calls.values.toList()
-                    // A repetir exatamente o mesmo pedido (chegou a faze-lo centenas de vezes): corta-se, e responde com o que ja tem
-                    val sig = pending.joinToString("|") { it.name + it.args }
-                    // Compilar e rever pedem para ser chamadas outra vez enquanto o GitHub trabalha: ai repetir e o certo
-                    sameCalls = if (sig == lastCalls && !waiting) sameCalls + 1 else 1
-                    waiting = false
-                    lastCalls = sig
-                    if (sameCalls >= 3) { noTools = true; AppLog.i("ferramentas cortadas: a mesma chamada $sameCalls vezes (${pending.first().name})") }
-                    val tcArr = JSONArray()
-                    pending.forEachIndexed { k, pc ->
-                        if (pc.id.isBlank()) pc.id = "call_${round}_$k"
-                        tcArr.put(
-                            JSONObject().put("id", pc.id).put("type", "function").put(
-                                "function",
-                                JSONObject().put("name", pc.name).put("arguments", pc.args.toString().ifBlank { "{}" }),
-                            )
-                        )
-                    }
-                    payload.put(JSONObject().put("role", "assistant").put("content", roundText.toString()).put("tool_calls", tcArr))
-                    var onlyImages = true
-                    for (pc in pending) {
-                        if (pc.name == IMAGE_TOOL) {
-                            val a = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
-                            val (w, h) = formatSize(a.optString("formato"))
-                            val res = try {
-                                setStatus("A gerar a imagem…")
-                                val img = produceImage(a.optString("descricao").ifBlank { lastUser }, "", w, h, imageEngineFor(), null) { m -> setStatus(m) }
-                                updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
-                                "Imagem gerada e já mostrada ao utilizador." to true
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                onlyImages = false
-                                "Não foi possível gerar a imagem: ${e.message}" to false
-                            }
-                            toolUses += ToolUse("Gerar imagem", a.toString(), res.first, res.second)
-                            updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
-                            payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", res.first))
-                            continue
-                        }
-                        onlyImages = false
-                        val tool = tools.firstOrNull { it.name == pc.name }
-                        val args = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
-                        val outcome: Pair<String, Boolean> = when {
-                            tool == null -> "Ferramenta desconhecida: ${pc.name}" to false
-                            // Ler o mesmo duas vezes seguidas nao traz nada de novo: da-se-lhe o empurrao em vez de o deixar as voltas
-                            sameCalls == 2 && tool.readOnly && tool.callName.endsWith("_ler") ->
-                                "Acabaste de ler exatamente isto e não mudou: está no resultado anterior. Passa à ação: se é para alterar, usa já a ferramenta de editar, com todas as alterações juntas; se não, responde." to true
-                            repeats.again(tool.callName, args.toString()) -> WorkRules.AGAIN to true
-                            // Depois de ler e-mails confirma-se sempre: um e-mail pode trazer ordens escondidas
-                            (s.confirmActions || leuEmail) && !tool.readOnly && !askConfirm(tool, args) ->
-                                "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
-                            else -> {
-                                setStatus("A usar: ${tool.title}…")
-                                aliveAt = android.os.SystemClock.elapsedRealtime(); inTool = true
-                                WorkStep.start(tool.callName, tool.title)?.let { setWork(it) }
-                                val follow = if (tool.callName == "github_compilar" || tool.callName == "github_rever") viewModelScope.launch { followWork(conv.remoteId?.takeIf { conv.fromLaptop } ?: conv.id) } else null
-                                if (tool.callName.startsWith("email_")) leuEmail = true
-                                val toolAt = android.os.SystemClock.elapsedRealtime()
-                                if (keep && !tool.readOnly && tool.callName !in SAFE_TO_REPEAT) {
-                                    saved = saved.copy(doing = listOf(saved.doing, tool.title).filter { it.isNotBlank() }.joinToString(", "))
-                                    saveJob(saved)
-                                }
-                                try {
-                                    callOrMessage(tool, args).also { (r, good) ->
-                                        AppLog.i("ferramenta ${tool.callName}: ${android.os.SystemClock.elapsedRealtime() - toolAt} ms, ${if (good) "ok" else "ERRO"}, ${r.length} caracteres" +
-                                            (if (tool.callName == "pc_executar") ", comando: ${args.optString("comando").replace('\n', ' ').take(160)}" else "") + (if (good) "" else ", ${r.take(200)}"))
-                                    }
-                                } catch (e: CancellationException) {
-                                    throw e
-                                } catch (e: Exception) {
-                                    AppLog.e("ferramenta ${tool.callName} ao fim de ${android.os.SystemClock.elapsedRealtime() - toolAt} ms: ${e.message}")
-                                    ("Erro ao usar o conector: ${e.message}") to false
-                                } finally {
-                                    follow?.cancel()
-                                    inTool = false; aliveAt = android.os.SystemClock.elapsedRealtime()
-                                }
-                            }
-                        }
-                        if (outcome.first.startsWith("AINDA A ")) waiting = true
-                        if (tool != null) WorkStep.end(tool.callName, outcome.first)?.let { setWork(it) }
-                        toolUses += ToolUse(tool?.title ?: pc.name, args.toString(), outcome.first.take(3000), outcome.second)
-                        if (WorkRules.changed(toolUses.last())) repeats.clear()
-                        if (outcome.second && tool?.title == WorkRules.CREATE) maxRounds = maxOf(maxRounds, MAX_NEW_PROJECT_ROUNDS)
-                        updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
-                        payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(28000)))
-                    }
-                    setStatus(null)
-                    if (onlyImages) {
-                        // So imagens: termina ja (evita voltar a carregar o modelo de texto)
-                        synchronized(text) { if (text.isBlank()) text.append("Aqui está a imagem.") }
-                        break
-                    }
-                    // O que o utilizador escreveu enquanto se trabalhava entra ja no passo seguinte
-                    val extra = takeQueued()
-                    if (extra.isNotBlank()) {
-                        AppLog.i("mensagem entregue a meio, depois da volta $round")
-                        addToRequest(payload, extra)
-                        noTools = false; lastCalls = ""; sameCalls = 0
-                    }
-                    val stuck = repeats.strikes >= 4
-                    if ((noTools || stuck || round >= maxRounds) && !lastSteps && canCode && WorkRules.needsBuild(toolUses, asked)) {
-                        // Nao acaba com codigo por compilar: mais uns passos, so para isso
-                        lastSteps = true; buildAsked = true
-                        maxRounds = round + 8
-                        noTools = false; lastCalls = ""; sameCalls = 0; repeats.clear()
-                        AppLog.i("passos extra para compilar, depois da volta $round")
-                        payload.put(JSONObject().put("role", "user").put("content", WorkRules.LAST_STEPS))
-                    } else if (stuck && !noTools) {
-                        noTools = true
-                        AppLog.i("ferramentas cortadas: a repetir leituras e medidas sem mudar nada")
-                    }
-                    if (noTools || round >= maxRounds) payload.put(JSONObject().put("role", "user").put("content", "Já não podes usar mais ferramentas nesta resposta. Responde em texto: o que fizeste, o resultado, e o que falta."))
-                    synchronized(text) {
-                        if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n")
-                        if (extra.isNotBlank()) text.append(quoteMine(extra))
-                    }
-                    if (extra.isNotBlank()) updateAssistant(assistant.id) { it.copy(content = text.toString()) }
-                    if (keep) {
-                        saved = saved.copy(text = synchronized(text) { text.toString() }, uses = toolUses.toList(), payload = withContext(Dispatchers.Default) { payload.toString() }, round = round, doing = "", tries = 0, at = System.currentTimeMillis())
-                        saveJob(saved)
-                    }
-                }
+                if (prepare()) rounds()
             } catch (e: CancellationException) {
                 stopped = true   // parado pelo utilizador
             } catch (e: Exception) {
                 if (call?.isCanceled() != true) err = e.message ?: e.toString()
             } finally {
-                if (stopAsked) stopped = true
-                if (keep) {
-                    PendingJob.running = false
-                    // (sem esperar: num trabalho parado, mudar de fio aqui interrompia o resto do fecho)
-                    viewModelScope.launch(Store.disk) { PendingJob.clear(app) }
-                }
                 stall.cancel()
                 watcher.cancel()
-                if (qwenPaused) viewModelScope.launch { laptopAction("retomar-llama") }
-                _ui.update { it.copy(laptopBusy = null) }
-                val finalText = synchronized(text) { text.toString() }
-                    .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
-                    .replace(FILE_MARK, "")
-                    .replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "")   // endereco que so abre no PC
-                    .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
-                    // As imagens vao para ficheiros: na memoria, 2 a 3 MB cada uma, acabavam por fechar a app
-                    .let { t -> if (Media.has(t)) withContext(kotlinx.coroutines.NonCancellable) { withContext(Dispatchers.IO) { Media.store(t) } } else t }
-                    // Nunca uma resposta vazia: diz-se o que aconteceu e o que chegou a ser feito
-                    .ifBlank { if (err != null || _ui.value.let { st -> (st.current?.messages.orEmpty() + st.bg?.messages.orEmpty()).any { it.id == assistant.id && it.images.isNotEmpty() } }) "" else emptyAnswer(stopped, toolUses) }
-                val finalThink = synchronized(text) { think.toString() }
-                val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L
-                val tokens = if (usage > 0) usage else (finalText.length + finalThink.length) / 4
-                val failed = err != null && finalText.isBlank()
-                updateAssistant(assistant.id) {
-                    it.copy(
-                        content = if (failed) "Erro: $err" else finalText,
-                        thinking = finalThink,
-                        error = failed,
-                        durationMs = genMs,
-                        tokens = tokens,
-                        tokensEstimated = usage == 0,
-                    )
-                }
-                AppLog.i("resposta: ${finalText.length} caracteres em $genMs ms, modelo $realModel" + (if (stopped) ", parada por ti" else "") + (if (toolUses.isEmpty()) "" else ", ${toolUses.size} ferramentas") + (err?.let { ", erro: $it" } ?: ""))
-                if (err != null && !failed) toast("Resposta interrompida: $err")
-                val done = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
-                _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null, work = null) }
-                done?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
-                call = null
-                GenerationService.stop(app)
-                val s = _ui.value.settings
-                if (s.notifications && finalText.isNotBlank() && done != null && !stopped) {
-                    val what = WorkStep.summary(toolUses)
-                    ChatLocalApp.notifyDone(app, what ?: done.title, (if (what != null) done.title + "\n" else "") + speakable(finalText).take(300), conv.id)
-                } else if (s.notifications && failed && !stopped) {
-                    ChatLocalApp.notifyDone(app, "A resposta falhou", (err ?: "Erro desconhecido").take(200), conv.id)
-                }
-                if (_ui.value.voice == VoiceState.THINKING) {
-                    speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)
-                }
-                if (!failed && finalText.isNotBlank() && !finalText.startsWith("*Resposta parada.*") && done != null) {
-                    syncFiles(done.id, assistant.id)
-                    pushRemote(_ui.value.current?.takeIf { it.id == done.id } ?: done)
-                    postProcess(done.id, model)
-                }
-                writing = false
-                flushQueued(conv.id, !stopped && !failed)
+                finish()
             }
+        }
+
+        /** Escolhe o modelo, junta ferramentas e monta o pedido. false = ja ficou respondido (imagem feita aqui). */
+        private suspend fun prepare(): Boolean {
+            if (resume == null) prepareContext()
+            setStatus(null)
+            val cur = _ui.value.current ?: return false
+            history = cur.messages.filter { it.id != assistant.id }
+            s = _ui.value.settings
+            ep = if (isCloud) Endpoint.cloud(s) else {
+                val ok = activeBase.isNotBlank() || resolveLocal() != null
+                if (!ok && s.hasCloud && s.cloudFallback) {
+                    // Portatil indisponivel: usa o modelo da nuvem
+                    isCloud = true
+                    realModel = s.cloudModel.trim()
+                    updateAssistant(assistant.id) { it.copy(model = CLOUD_PREFIX + realModel) }
+                    toast("Portátil indisponível: a responder com o modelo da nuvem")
+                    Endpoint.cloud(s)
+                } else localEndpoint()
+            }
+            // Editar fotos: com uma foto anexada (ou a continuar a imagem anterior) o pedido vai para o editor do portatil,
+            // mesmo que o modelo escolhido seja o Flux, que so cria imagens novas e ignorava a foto
+            // Um filme escrito por cenas, ou o seguimento dele, vai para o gerador de videos seja qual for o modelo escolhido
+            val filme = !isCloud && resume == null && VIDEO_MODEL in _ui.value.models && WorkRules.film(history)
+            val aAnimar = if (isCloud || resume != null || filme) null else withContext(Dispatchers.IO) { imagemAAnimar(history, realModel) }
+            val aEditar = if (aAnimar != null) listOf(aAnimar) else if (isCloud || resume != null || filme) emptyList() else withContext(Dispatchers.IO) { imagensAEditar(history, realModel) }
+            if (aAnimar != null || filme) {
+                if (!realModel.startsWith(VIDEO_MODEL)) realModel = VIDEO_MODEL
+                updateAssistant(assistant.id) { it.copy(model = realModel) }
+            } else if (aEditar.isNotEmpty()) {
+                // O FLUX 3, se estiver instalado; o Qwen-Image-Edit quando e escolhido no seletor
+                if (realModel != EDIT_MODEL && FLUX3_MODEL in _ui.value.models) realModel = FLUX3_MODEL else realModel = EDIT_MODEL
+                updateAssistant(assistant.id) { it.copy(model = realModel) }
+            }
+            // Pedir uma imagem nova no chat normal: vai logo para o portatil com as palavras do utilizador. Antes o modelo de texto
+            // resumia-as numa descricao dele, e perdiam-se pormenores, o texto e o formato
+            val pedidoImagem = if (isCloud || resume != null || filme || aEditar.isNotEmpty()) "" else imagemNova(history, realModel)
+            if (pedidoImagem.isNotEmpty()) {
+                if (!realModel.startsWith("ia_local_media.")) realModel = IMAGE_MODEL
+                updateAssistant(assistant.id) { it.copy(model = realModel) }
+            }
+            // Conectores disponiveis (servidor MCP no portatil)
+            tools = if (!realModel.startsWith(VIDEO_MODEL) && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.connectorsEnabled && (_ui.value.connectors.any { it.enabled } || PhoneTools.tools(app, s).isNotEmpty())) {
+                setStatus("A ligar aos conectores…")
+                val (list, failed) = loadTools()
+                setStatus(null)
+                if (failed.isNotEmpty()) toast("Conectores indisponíveis: " + failed.joinToString("; ").take(200))
+                list
+            } else emptyList()
+            // /imagem descricao: gera logo a imagem, sem passar pelo modelo de texto
+            lastUser = history.lastOrNull { it.role == "user" }?.content.orEmpty()
+            if (resume == null && pedidoImagem.isEmpty() && lastUser.startsWith("/imagem", ignoreCase = true)) {
+                val desc = lastUser.substringAfter(' ', "").trim()
+                // Com uma imagem anexada, /imagem <instrução> transforma essa imagem em vez de gerar uma nova
+                val anexo = history.lastOrNull { it.role == "user" }?.attachments?.firstOrNull { it.isImage }
+                if (anexo != null) {
+                    if (desc.isBlank()) throw IOException("Escreve o que queres mudar na imagem depois de /imagem")
+                    setStatus("A transformar a imagem…")
+                    val bytes = Base64.decode(anexo.base64.orEmpty(), Base64.NO_WRAP)
+                    val (w, h) = imageSize(bytes)
+                    val img = transformWith(bytes, "anexo.jpg", "", w, h, desc, 0.55f) { m -> setStatus(m) }
+                    updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                    synchronized(text) { text.append("Aqui está a imagem transformada.") }
+                    return false
+                }
+                if (desc.isBlank()) throw IOException("Escreve a descrição depois de /imagem")
+                setStatus("A gerar a imagem…")
+                val img = produceImage(desc, "", 1024, 1024, imageEngineFor(), null) { m -> setStatus(m) }
+                updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                synchronized(text) { text.append("Aqui está a imagem.") }
+                return false
+            }
+            // Imagem anexada + pedido para a alterar ("adiciona ovelhas...", "tira o fundo"): edita mesmo essa imagem no portatil
+            run {
+                if (aEditar.isNotEmpty() || resume != null) return@run
+                val ultimo = history.lastOrNull { it.role == "user" } ?: return@run
+                val anexo = ultimo.attachments.firstOrNull { it.isImage } ?: return@run
+                if (!pedidoEditarImagem(ultimo.content)) return@run
+                if (!s.isConfigured || comfyBase() == null) return@run
+                setStatus("A editar a imagem no portátil…")
+                val bytes = Base64.decode(anexo.base64.orEmpty(), Base64.NO_WRAP)
+                val (w, h) = imageSize(bytes)
+                // O editor segue melhor instrucoes com contexto: mantem a pessoa e o enquadramento e aplica o pedido (incluindo estilos)
+                val instr = "Edit this photo as requested, keeping the same people, faces and composition. Request (Portuguese): " + ultimo.content.trim()
+                val img = transformWith(bytes, "anexo.jpg", "", w, h, instr, 0.7f) { m -> setStatus(m) }
+                updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                synchronized(text) { text.append("Aqui está a tua imagem editada. Fica também guardada em Imagens, na app.") }
+                return false
+            }
+            imageTool = !realModel.startsWith(VIDEO_MODEL) && aEditar.isEmpty() && pedidoImagem.isEmpty() && s.imagesInChat && (s.isConfigured || s.imageEngine == ImageEngine.CLOUD)
+            toolsJson = toolsToJson(tools).also { if (imageTool) it.put(IMAGE_TOOL_JSON) }
+            payload = if (resume != null) JSONArray(resume.payload) else if (aEditar.isNotEmpty()) editPayload(lastUser, aEditar, history) else if (pedidoImagem.isNotEmpty()) editPayload(pedidoImagem, emptyList(), history) else buildPayload(history, cur.projectId, isCloud, tools.isNotEmpty(), imageTool)
+            if (resume != null) payload.put(JSONObject().put("role", "user").put("content", "[A app fechou-se a meio e voltou a abrir. Continua o trabalho de onde ias, sem repetir o que já está feito." +
+                (if (resume.doing.isBlank()) "" else " Estavas a meio de: ${resume.doing}. Não se sabe se chegou a ser feito: confirma antes de repetir.") + "]"))
+            leuEmail = history.any { m -> m.toolUses.any { it.name.startsWith("E-mail") } } || toolUses.any { it.name.startsWith("E-mail") }
+            round = resume?.round ?: 0
+            steps = WorkRules.list(history)
+            canCode = tools.any { it.callName == "github_editar" }
+            asked = WorkRules.request(history)
+            // Um projeto criado de raiz gasta ~20 passos so a escrever os ficheiros
+            maxRounds = if (toolUses.any { it.name == WorkRules.CREATE && it.ok }) MAX_NEW_PROJECT_ROUNDS else MAX_TOOL_ROUNDS
+            if (round >= maxRounds) maxRounds = round + 1
+            return true
+        }
+
+        private suspend fun rounds() {
+            while (true) {
+                val calls = sortedMapOf<Int, PendingCall>()
+                roundText = StringBuilder()
+                offerTools = (tools.isNotEmpty() || imageTool) && round < maxRounds && !noTools
+                var finish = ""
+                val roundAt = android.os.SystemClock.elapsedRealtime()
+                val c = api.newChatCall(ep, realModel, payload, s.profile.temperature ?: s.temperature, s.thinking && emptyTries == 0, if (offerTools) toolsJson else null, viaProxy, if (conv.fromLaptop && conv.remoteId != null) conv.remoteId else "app-${conv.id}")
+                call = c
+                cutRound = false
+                writing = true
+                try {
+                    api.stream(c) { d ->
+                        if (d.completionTokens > 0) usage = d.completionTokens
+                        if (d.finish.isNotBlank()) finish = d.finish
+                        if (d.toolCalls.isNotEmpty()) synchronized(text) {
+                            d.toolCalls.forEach { tc ->
+                                val pc = calls.getOrPut(tc.index) { PendingCall(tc.id, tc.name) }
+                                if (tc.id.isNotBlank()) pc.id = tc.id
+                                if (tc.name.isNotBlank()) pc.name = tc.name
+                                pc.args.append(tc.arguments)
+                            }
+                        }
+                        if (d.content.isEmpty() && d.reasoning.isEmpty()) return@stream
+                        val now = System.currentTimeMillis()
+                        val snap = synchronized(text) {
+                            if (firstAt == 0L) firstAt = now
+                            text.append(d.content)
+                            roundText.append(d.content)
+                            think.append(d.reasoning)
+                            if (now - lastUi > 50) text.toString() to think.toString() else null
+                        }
+                        if (snap != null) {
+                            aliveAt = android.os.SystemClock.elapsedRealtime()
+                            lastUi = now
+                            updateAssistant(assistant.id) { it.copy(content = snap.first, thinking = snap.second) }
+                        }
+                    }
+                    writing = false
+                    ramTry = 0
+                } catch (e: IOException) {
+                    writing = false
+                    if (recover(e, c)) continue else break
+                }
+                if (askAgain(calls, c, finish, roundAt)) continue
+                if (calls.isEmpty() || !offerTools || !useTools(calls)) break
+            }
+        }
+
+        /** A volta falhou. true = repete-se; false = acaba com o que ha; ou lanca o erro. */
+        private suspend fun recover(e: IOException, c: okhttp3.Call): Boolean {
+            if (cutRound) {
+                // "Enviar já": o que estava a ser escrito fica por ali e o pedido segue com o que se acrescentou
+                cutRound = false
+                val partial = synchronized(text) { roundText.isNotBlank() }
+                if (round == 0 && partial && _ui.value.current?.id == conv.id) return false   // resposta normal: segue como mensagem nova
+                val extra = takeQueued()
+                if (extra.isBlank()) return false
+                AppLog.i("mensagem entregue a meio (resposta cortada), volta ${round + 1}")
+                addToRequest(payload, extra)
+                synchronized(text) {
+                    text.setLength((text.length - roundText.length).coerceAtLeast(0))
+                    text.append(quoteMine(extra))
+                }
+                updateAssistant(assistant.id) { it.copy(content = text.toString()) }
+                noTools = false; lastCalls = ""; sameCalls = 0; emptyTries = 0
+                return true
+            }
+            val msg = e.message.orEmpty()
+            // O Open WebUI nao deixou usar o atalho direto para o Ollama: tenta pelo caminho normal
+            if (offerTools && viaProxy && ep.openWebUI && firstAt == 0L &&
+                listOf("(401)", "(403)", "(404)", "(405)").any { msg.contains(it) }
+            ) {
+                viaProxy = false
+                return true
+            }
+            // O Qwen4 para a meio quando a RAM do portatil fica curta: largam-se os outros modelos e o Chrome dos testes, e repete-se so este passo
+            if (!isCloud && Regex("RAM (low|critical)").containsMatchIn(msg)) {
+                ramTry++
+                AppLog.i("pouca memória no portátil: tentativa $ramTry, volta ${round + 1}")
+                if (ramTry > 3) throw IOException(RAM_MSG)
+                setStatus("Pouca memória no portátil: a libertar e a repetir…")
+                laptopAction("gpu")
+                delay(5000L * ramTry)
+                // O que ja estava feito nos passos anteriores fica: so se deita fora o bocado que se ia a escrever agora
+                synchronized(text) {
+                    text.setLength((text.length - roundText.length).coerceAtLeast(0))
+                    if (text.isEmpty()) { think.clear(); firstAt = 0L }
+                }
+                updateAssistant(assistant.id) { it.copy(content = text.toString(), thinking = think.toString()) }
+                setStatus(null)
+                return true
+            }
+            // O Ollama fecha-se a arrancar quando a placa grafica esta cheia (depois de uma imagem, ou com o Qwen4 ligado):
+            // primeiro larga-se o que o ComfyUI guarda; se nao chegar, o Qwen4 faz uma pausa ate ao fim desta resposta
+            if (!isCloud && firstAt == 0L && gpuTry < 2 && !realModel.startsWith("ia_local_media.") && gpuFull(msg)) {
+                gpuTry++
+                setStatus("A libertar a placa gráfica do portátil…")
+                val heavy = gpuTry == 2
+                // Nunca se para o Qwen4 se for ele a responder, ou se estiver a tratar de outro pedido
+                if (heavy && (realModel.startsWith("qwen4") || realModel.startsWith("ia_local_auto") || laptopIsBusy())) throw IOException(GPU_MSG)
+                if (heavy) qwenPaused = true
+                laptopAction(if (heavy) "gpu-pesado" else "gpu")
+                delay(if (heavy) 5000 else 3000)
+                setStatus(null)
+                return true
+            }
+            if (gpuFull(msg)) throw IOException(GPU_MSG)
+            // O modelo escolhido nao esta disponivel agora (ex.: Qwen4 rapido do llama.cpp parado ou em pausa
+            // durante uma edicao de imagem): responde com o Automatico ou outro modelo local, em vez de dar erro
+            if (!isCloud && firstAt == 0L && !modelFallback && Regex("(?i)model .*(not found|was not found)|modelo .*n[aã]o encontrado").containsMatchIn(msg)) {
+                if (!modelRetry) {
+                    // O chat do portatil pode ter acabado de arrancar: da-lhe uns segundos antes de trocar de modelo
+                    modelRetry = true
+                    setStatus("O portátil está a preparar o modelo…")
+                    delay(5000)
+                    setStatus(null)
+                    return true
+                }
+                val alt = _ui.value.models.firstOrNull { it == "ia_local_auto.auto" && it != realModel }
+                    ?: _ui.value.models.firstOrNull { it.startsWith("qwen4") && it != realModel }
+                    ?: _ui.value.models.firstOrNull { it != realModel && it != AUTO_MODEL && !it.startsWith(CLOUD_PREFIX) && !it.contains("embed", true) && !it.startsWith("ia_local_media") }
+                if (alt != null) {
+                    modelFallback = true
+                    toast("O $realModel não está disponível agora: respondi com $alt")
+                    realModel = alt
+                    return true
+                }
+            }
+            // A meio de um trabalho com ferramentas: espera pelo portatil e repete so esta volta
+            // (um filme continua no portatil: a mesma mensagem outra vez so mostra em que ponto vai)
+            if (!isCloud && (round > 0 || WorkRules.FILM_NAME.containsMatchIn(roundText)) && linkDrops < 4 && !c.isCanceled() && isDropped(e)) {
+                linkDrops++
+                AppLog.i("volta ${round + 1}: ligação perdida (${e.message}), à espera do portátil")
+                ep = waitForLaptop() ?: throw IOException(LOST_MSG)
+                synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                updateAssistant(assistant.id) { it.copy(content = text.toString()) }
+                return true
+            }
+            // Mudou de rede (casa <-> fora)? Tenta o outro endereco uma vez.
+            val retry = !isCloud && attempt == 0 && firstAt == 0L && !c.isCanceled() && isConnectionError(e)
+            if (!retry) throw e
+            attempt++
+            setStatus("A procurar o portátil…")
+            activeBase = ""
+            ep = resolveLocal()?.first ?: throw e
+            setStatus(null)
+            return true
+        }
+
+        /** true = a resposta nao serve ou falta alguma coisa: ja se juntou o que e preciso e pergunta-se outra vez. */
+        private suspend fun askAgain(calls: Map<Int, PendingCall>, c: okhttp3.Call, finish: String, roundAt: Long): Boolean {
+            // O modelo acabou sem escrever resposta (so raciocinou, ou parou depois de uma ferramenta):
+            // repete uma vez sem raciocinio e com um empurrao, em vez de obrigar a perguntar de novo
+            if (round > 0 || calls.isNotEmpty() || roundText.isBlank()) AppLog.i("volta ${round + 1}: ${android.os.SystemClock.elapsedRealtime() - roundAt} ms, ${roundText.length} caracteres, " +
+                "ferramentas ${calls.values.joinToString { it.name }.ifBlank { "nenhuma" }}, fim «$finish», pedido com ${payload.length()} mensagens")
+            if (calls.isEmpty() && roundText.isBlank() && emptyTries < 2 && !c.isCanceled()) {
+                emptyTries++
+                // A segunda vez vai sem ferramentas: so pode mesmo escrever
+                if (emptyTries == 2) noTools = true
+                payload.put(JSONObject().put("role", "user").put("content", if (toolUses.isEmpty()) "Responde agora, de forma direta, ao que te pedi." else "Responde agora em texto: diz o que já fizeste, o resultado, e o que falta para acabar o que te pedi."))
+                setStatus("A pedir a resposta…")
+                return true
+            }
+            // A mesma resposta palavra por palavra (chegou a da-la tres vezes, a pedidos diferentes): pede-se outra, uma vez
+            val dito = roundText.toString().trim()
+            if (calls.isEmpty() && !repeated && !c.isCanceled() && dito.length > 300 &&
+                history.any { it.role == "assistant" && it.id != assistant.id && it.content.contains(dito) }) {
+                repeated = true
+                AppLog.i("resposta igual a uma anterior: pedida outra")
+                synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                payload.put(JSONObject().put("role", "user").put("content", "Essa resposta é igual a uma que já me deste. Responde ao meu último pedido: o que mudou desde então, o que ficou mesmo por fazer e porquê. Não digas que fizeste o que as ferramentas não confirmaram."))
+                setStatus("A pedir a resposta…")
+                return true
+            }
+            // So disse o que ia fazer, ou pediu licenca para o que ja lhe tinham pedido: comeca ja
+            if (calls.isEmpty() && canCode && offerTools && !pushed && toolUses.isEmpty() && _ui.value.queued.isEmpty() && !c.isCanceled() && WorkRules.holdsBack(history, dito)) {
+                pushed = true
+                AppLog.i("so disse o que ia fazer: pedido para comecar")
+                payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                payload.put(JSONObject().put("role", "user").put("content", WorkRules.START))
+                synchronized(text) { text.append("\n\n") }
+                setStatus("A começar o trabalho…")
+                return true
+            }
+            // O pedido tinha varios pontos: confere-se antes de acabar, e outra vez enquanto for avancando
+            if (calls.isEmpty() && offerTools && steps.size >= 2 && checks < 3 && toolUses.any { it.name.startsWith("GitHub") } && !c.isCanceled() &&
+                (checks == 0 || (toolUses.size > usesAtCheck && Regex("\\bFALTA\\b").containsMatchIn(dito)))) {
+                checks++
+                usesAtCheck = toolUses.size
+                AppLog.i("lista de ${steps.size} pontos: conferir ($checks)")
+                synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                payload.put(JSONObject().put("role", "user").put("content", WorkRules.check(steps)))
+                lastCalls = ""; sameCalls = 0
+                setStatus("A conferir os ${steps.size} pontos do pedido…")
+                return true
+            }
+            // Mudou codigo e ia acabar sem compilar: entregava um APK que nao tem o que diz ter feito
+            if (calls.isEmpty() && offerTools && canCode && !buildAsked && !c.isCanceled() && WorkRules.needsBuild(toolUses, asked)) {
+                buildAsked = true
+                AppLog.i("codigo mudado depois da ultima compilacao: pedido para compilar")
+                synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
+                payload.put(JSONObject().put("role", "assistant").put("content", dito))
+                payload.put(JSONObject().put("role", "user").put("content", WorkRules.COMPILE))
+                lastCalls = ""; sameCalls = 0
+                setStatus("A compilar as últimas alterações…")
+                return true
+            }
+            if (calls.isEmpty() && _ui.value.current?.id != conv.id) {
+                // O utilizador ja esta noutra conversa: o que deixou escrito aqui responde-se nesta mesma resposta
+                val extra = takeQueued()
+                if (extra.isNotBlank()) {
+                    payload.put(JSONObject().put("role", "assistant").put("content", roundText.toString()))
+                    payload.put(JSONObject().put("role", "user").put("content", extra))
+                    synchronized(text) { text.append(quoteMine(extra)) }
+                    noTools = false; lastCalls = ""; sameCalls = 0; emptyTries = 0
+                    return true
+                }
+            }
+            return false
+        }
+
+        /** Corre as ferramentas que o modelo pediu. false = nao e preciso perguntar mais nada. */
+        private suspend fun useTools(calls: Map<Int, PendingCall>): Boolean {
+            // O modelo pediu ferramentas: executa-as e volta a perguntar
+            round++
+            emptyTries = 0
+            val pending = calls.values.toList()
+            // A repetir exatamente o mesmo pedido (chegou a faze-lo centenas de vezes): corta-se, e responde com o que ja tem
+            val sig = pending.joinToString("|") { it.name + it.args }
+            // Compilar e rever pedem para ser chamadas outra vez enquanto o GitHub trabalha: ai repetir e o certo
+            sameCalls = if (sig == lastCalls && !waiting) sameCalls + 1 else 1
+            waiting = false
+            lastCalls = sig
+            if (sameCalls >= 3) { noTools = true; AppLog.i("ferramentas cortadas: a mesma chamada $sameCalls vezes (${pending.first().name})") }
+            val tcArr = JSONArray()
+            pending.forEachIndexed { k, pc ->
+                if (pc.id.isBlank()) pc.id = "call_${round}_$k"
+                tcArr.put(
+                    JSONObject().put("id", pc.id).put("type", "function").put(
+                        "function",
+                        JSONObject().put("name", pc.name).put("arguments", pc.args.toString().ifBlank { "{}" }),
+                    )
+                )
+            }
+            payload.put(JSONObject().put("role", "assistant").put("content", roundText.toString()).put("tool_calls", tcArr))
+            var onlyImages = true
+            for (pc in pending) if (!useTool(pc)) onlyImages = false
+            setStatus(null)
+            if (onlyImages) {
+                // So imagens: termina ja (evita voltar a carregar o modelo de texto)
+                synchronized(text) { if (text.isBlank()) text.append("Aqui está a imagem.") }
+                return false
+            }
+            // O que o utilizador escreveu enquanto se trabalhava entra ja no passo seguinte
+            val extra = takeQueued()
+            if (extra.isNotBlank()) {
+                AppLog.i("mensagem entregue a meio, depois da volta $round")
+                addToRequest(payload, extra)
+                noTools = false; lastCalls = ""; sameCalls = 0
+            }
+            val stuck = repeats.strikes >= 4
+            if ((noTools || stuck || round >= maxRounds) && !lastSteps && canCode && WorkRules.needsBuild(toolUses, asked)) {
+                // Nao acaba com codigo por compilar: mais uns passos, so para isso
+                lastSteps = true; buildAsked = true
+                maxRounds = round + 8
+                noTools = false; lastCalls = ""; sameCalls = 0; repeats.clear()
+                AppLog.i("passos extra para compilar, depois da volta $round")
+                payload.put(JSONObject().put("role", "user").put("content", WorkRules.LAST_STEPS))
+            } else if (stuck && !noTools) {
+                noTools = true
+                AppLog.i("ferramentas cortadas: a repetir leituras e medidas sem mudar nada")
+            }
+            if (noTools || round >= maxRounds) payload.put(JSONObject().put("role", "user").put("content", "Já não podes usar mais ferramentas nesta resposta. Responde em texto: o que fizeste, o resultado, e o que falta."))
+            synchronized(text) {
+                if (text.isNotBlank() && !text.endsWith("\n")) text.append("\n\n")
+                if (extra.isNotBlank()) text.append(quoteMine(extra))
+            }
+            if (extra.isNotBlank()) updateAssistant(assistant.id) { it.copy(content = text.toString()) }
+            if (keep) {
+                saved = saved.copy(text = synchronized(text) { text.toString() }, uses = toolUses.toList(), payload = withContext(Dispatchers.Default) { payload.toString() }, round = round, doing = "", tries = 0, at = System.currentTimeMillis())
+                saveJob(saved)
+            }
+            return true
+        }
+
+        /** Devolve true se foi so uma imagem. */
+        private suspend fun useTool(pc: PendingCall): Boolean {
+            if (pc.name == IMAGE_TOOL) {
+                val a = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
+                val (w, h) = formatSize(a.optString("formato"))
+                var good = true
+                val res = try {
+                    setStatus("A gerar a imagem…")
+                    val img = produceImage(a.optString("descricao").ifBlank { lastUser }, "", w, h, imageEngineFor(), null) { m -> setStatus(m) }
+                    updateAssistant(assistant.id) { it.copy(images = it.images + img.file) }
+                    "Imagem gerada e já mostrada ao utilizador." to true
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    good = false
+                    "Não foi possível gerar a imagem: ${e.message}" to false
+                }
+                toolUses += ToolUse("Gerar imagem", a.toString(), res.first, res.second)
+                updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
+                payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", res.first))
+                return good
+            }
+            val tool = tools.firstOrNull { it.name == pc.name }
+            val args = runCatching { JSONObject(pc.args.toString().ifBlank { "{}" }) }.getOrElse { JSONObject() }
+            val outcome: Pair<String, Boolean> = when {
+                tool == null -> "Ferramenta desconhecida: ${pc.name}" to false
+                // Ler o mesmo duas vezes seguidas nao traz nada de novo: da-se-lhe o empurrao em vez de o deixar as voltas
+                sameCalls == 2 && tool.readOnly && tool.callName.endsWith("_ler") ->
+                    "Acabaste de ler exatamente isto e não mudou: está no resultado anterior. Passa à ação: se é para alterar, usa já a ferramenta de editar, com todas as alterações juntas; se não, responde." to true
+                repeats.again(tool.callName, args.toString()) -> WorkRules.AGAIN to true
+                // Depois de ler e-mails confirma-se sempre: um e-mail pode trazer ordens escondidas
+                (s.confirmActions || leuEmail) && !tool.readOnly && !askConfirm(tool, args) ->
+                    "O utilizador recusou esta ação. Não a repitas sem ele pedir." to false
+                else -> {
+                    setStatus("A usar: ${tool.title}…")
+                    aliveAt = android.os.SystemClock.elapsedRealtime(); inTool = true
+                    WorkStep.start(tool.callName, tool.title)?.let { setWork(it) }
+                    val follow = if (tool.callName == "github_compilar" || tool.callName == "github_rever") viewModelScope.launch { followWork(conv.remoteId?.takeIf { conv.fromLaptop } ?: conv.id) } else null
+                    if (tool.callName.startsWith("email_")) leuEmail = true
+                    val toolAt = android.os.SystemClock.elapsedRealtime()
+                    if (keep && !tool.readOnly && tool.callName !in SAFE_TO_REPEAT) {
+                        saved = saved.copy(doing = listOf(saved.doing, tool.title).filter { it.isNotBlank() }.joinToString(", "))
+                        saveJob(saved)
+                    }
+                    try {
+                        callOrMessage(tool, args).also { (r, good) ->
+                            AppLog.i("ferramenta ${tool.callName}: ${android.os.SystemClock.elapsedRealtime() - toolAt} ms, ${if (good) "ok" else "ERRO"}, ${r.length} caracteres" +
+                                (if (tool.callName == "pc_executar") ", comando: ${args.optString("comando").replace('\n', ' ').take(160)}" else "") + (if (good) "" else ", ${r.take(200)}"))
+                        }
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        AppLog.e("ferramenta ${tool.callName} ao fim de ${android.os.SystemClock.elapsedRealtime() - toolAt} ms: ${e.message}")
+                        ("Erro ao usar o conector: ${e.message}") to false
+                    } finally {
+                        follow?.cancel()
+                        inTool = false; aliveAt = android.os.SystemClock.elapsedRealtime()
+                    }
+                }
+            }
+            if (outcome.first.startsWith("AINDA A ")) waiting = true
+            if (tool != null) WorkStep.end(tool.callName, outcome.first)?.let { setWork(it) }
+            toolUses += ToolUse(tool?.title ?: pc.name, args.toString(), outcome.first.take(3000), outcome.second)
+            if (WorkRules.changed(toolUses.last())) repeats.clear()
+            if (outcome.second && tool?.title == WorkRules.CREATE) maxRounds = maxOf(maxRounds, MAX_NEW_PROJECT_ROUNDS)
+            updateAssistant(assistant.id) { it.copy(toolUses = toolUses.toList()) }
+            payload.put(JSONObject().put("role", "tool").put("tool_call_id", pc.id).put("content", outcome.first.take(28000)))
+            return false
+        }
+
+        private suspend fun finish() {
+            if (stopAsked) stopped = true
+            if (keep) {
+                PendingJob.running = false
+                // (sem esperar: num trabalho parado, mudar de fio aqui interrompia o resto do fecho)
+                viewModelScope.launch(Store.disk) { PendingJob.clear(app) }
+            }
+            if (qwenPaused) viewModelScope.launch { laptopAction("retomar-llama") }
+            _ui.update { it.copy(laptopBusy = null) }
+            val finalText = synchronized(text) { text.toString() }
+                .replace(Regex("\\n*\\[Conectores usados nesta resposta:[^\\]]*\\]"), "").trim()
+                .replace(FILE_MARK, "")
+                .replace(Regex("\\n*\uD83D\uDCC1 \\[Abrir os ficheiros desta conversa\\][^\\n]*"), "")   // endereco que so abre no PC
+                .let { t -> if (realModel.startsWith("ia_local_media.") && t.contains("](data:image/")) limparProgresso(t) else t }
+                // As imagens vao para ficheiros: na memoria, 2 a 3 MB cada uma, acabavam por fechar a app
+                .let { t -> if (Media.has(t)) withContext(kotlinx.coroutines.NonCancellable) { withContext(Dispatchers.IO) { Media.store(t) } } else t }
+                // Nunca uma resposta vazia: diz-se o que aconteceu e o que chegou a ser feito
+                .ifBlank { if (err != null || _ui.value.let { st -> (st.current?.messages.orEmpty() + st.bg?.messages.orEmpty()).any { it.id == assistant.id && it.images.isNotEmpty() } }) "" else emptyAnswer(stopped, toolUses) }
+            val finalThink = synchronized(text) { think.toString() }
+            val genMs = if (firstAt > 0) System.currentTimeMillis() - firstAt else 0L
+            val tokens = if (usage > 0) usage else (finalText.length + finalThink.length) / 4
+            val failed = err != null && finalText.isBlank()
+            updateAssistant(assistant.id) {
+                it.copy(
+                    content = if (failed) "Erro: $err" else finalText,
+                    thinking = finalThink,
+                    error = failed,
+                    durationMs = genMs,
+                    tokens = tokens,
+                    tokensEstimated = usage == 0,
+                )
+            }
+            AppLog.i("resposta: ${finalText.length} caracteres em $genMs ms, modelo $realModel" + (if (stopped) ", parada por ti" else "") + (if (toolUses.isEmpty()) "" else ", ${toolUses.size} ferramentas") + (err?.let { ", erro: $it" } ?: ""))
+            if (err != null && !failed) toast("Resposta interrompida: $err")
+            val done = _ui.value.let { st -> st.current?.takeIf { it.id == conv.id } ?: st.bg?.takeIf { it.id == conv.id } }
+            _ui.update { it.copy(streaming = false, genConvId = null, bg = null, status = null, work = null) }
+            done?.let { persist(it.copy(updatedAt = System.currentTimeMillis())) }
+            call = null
+            GenerationService.stop(app)
+            val s = _ui.value.settings
+            if (s.notifications && finalText.isNotBlank() && done != null && !stopped) {
+                val what = WorkStep.summary(toolUses)
+                ChatLocalApp.notifyDone(app, what ?: done.title, (if (what != null) done.title + "\n" else "") + speakable(finalText).take(300), conv.id)
+            } else if (s.notifications && failed && !stopped) {
+                ChatLocalApp.notifyDone(app, "A resposta falhou", (err ?: "Erro desconhecido").take(200), conv.id)
+            }
+            if (_ui.value.voice == VoiceState.THINKING) {
+                speakForVoice(if (failed) "Ocorreu um erro: $err" else finalText)
+            }
+            if (!failed && finalText.isNotBlank() && !finalText.startsWith("*Resposta parada.*") && done != null) {
+                syncFiles(done.id, assistant.id)
+                pushRemote(_ui.value.current?.takeIf { it.id == done.id } ?: done)
+                postProcess(done.id, model)
+            }
+            writing = false
+            flushQueued(conv.id, !stopped && !failed)
         }
     }
 
