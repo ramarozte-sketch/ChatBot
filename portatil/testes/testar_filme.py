@@ -16,11 +16,12 @@ def ok(n,c,e=''):
 # ---- perceber o texto
 C=lambda t:M._cenas(t)
 i,c=C('Quero um filme ao alto. Estilo desenho animado.\nCena 1: Um gato laranja acorda.\nCena 2 (continua): O gato salta da cama.\n\n**Cena 3 (3 segundos)**: O gato come.\nPersonagem: gato laranja com lenço azul')
-ok('cenas em linhas',[x['texto'] for x in c]==['Um gato laranja acorda.','O gato salta da cama.','O gato come.'] and [x['segue'] for x in c]==[False,True,False] and [x['quadros'] for x in c]==[121,121,73] and 'ao alto' in i and 'lenço azul' in i,(i,c))
+ok('cenas em linhas',[x['texto'] for x in c]==['Um gato laranja acorda.','O gato salta da cama.','O gato come.'] and [x['segue'] for x in c]==[False,True,True] and [x['quadros'] for x in c]==[121,121,73] and 'ao alto' in i and 'lenço azul' in i,(i,c))
 ok('tudo seguido numa linha',[x['texto'] for x in C('Faz um filme. Cena 1: um barco parte. Cena 2: chega a uma ilha. Cena 3: anoitece.')[1]]==['um barco parte.','chega a uma ilha.','anoitece.'],C('Faz um filme. Cena 1: um barco parte. Cena 2: chega a uma ilha. Cena 3: anoitece.'))
 ok('numerada',len(C('Vídeo com estas sequências:\n1. um cão corre\n2. o cão nada\n3) o cão dorme')[1])==3); ok('com pontos',len(C('Filme:\n- um cão corre\n- o cão nada')[1])==2)
 ok('sequencia, titulo na linha de cima',[x['texto'] for x in C('Sequência 1\num cão corre\nSequência 2\no cão nada')[1]]==['um cão corre','o cão nada'],C('Sequência 1\num cão corre\nSequência 2\no cão nada'))
-ok('sem cortes: todas seguidas',[x['segue'] for x in C('Filme sem cortes\nCena 1: a\u00e7afr\u00e3o ao vento\nCena 2: o vento para')[1]]==[False,True])
+ok('por omissao ja continua sem precisar de dizer',[x['segue'] for x in C('Filme\nCena 1: açafrão ao vento\nCena 2: o vento para')[1]]==[False,True])
+ok('corte explicito corta a continuidade',[x['segue'] for x in C('Filme\nCena 1: açafrão ao vento\nCena 2 (corte, cena nova): outra cidade, de noite')[1]]==[False,False])
 for t in ('um gato a correr na praia','explica a parte 1 do livro','1. leite\n2. pão','um carro na cena do crime'): ok('nao e filme: '+t[:20],len(C(t)[1])<2 and not M._pede_filme(t),C(t))
 # ---- a fingir
 pedidos,feitos,taref=[],[],{'falha':0}
@@ -74,14 +75,14 @@ perto=lambda a,b:all(abs(x-y)<40 for x,y in zip(a,b))
 V=Path(H)/'Desktop'/'IA Local'/'Videos'; FI=Path(H)/'IA-Local-ficheiros'/'web-app-c1'
 TXT='Quero um filme de um gato laranja.\nCena 1 (2 segundos): o gato acorda\nCena 2 (2 segundos, continua): o gato salta\nCena 3 (2 segundos): o gato come'
 r=pede(TXT); fs=list(FI.glob('*.mp4')); q=info(fs[0]) if fs else []
-ok('gera as 3 cenas e une',len(feitos)==3 and len(fs)==1 and '![filme](data:image/webp' in r and '3 cenas' in r and len(q)==49+48+49 and perto(q[10],cores[0]) and perto(q[60],cores[1]) and perto(q[-5],cores[2]),(len(feitos),fs,len(q),r[-600:]))
-ok('a cena que continua parte da ultima imagem da anterior','start_image' not in feitos[0]['7']['inputs'] and feitos[1]['7']['inputs'].get('start_image') and 'start_image' not in feitos[2]['7']['inputs'] and perto(Image.open(io.BytesIO(carregadas[0])).convert('RGB').getpixel((5,5)),cores[0]))
+ok('gera as 3 cenas e une',len(feitos)==3 and len(fs)==1 and '![filme](data:image/webp' in r and '3 cenas' in r and len(q)==145 and perto(q[10],cores[0]) and perto(q[60],cores[1]) and perto(q[-5],cores[2]),(len(feitos),fs,len(q),r[-600:]))
+ok('a cena que continua parte da ultima imagem da anterior (por omissao, todas menos a 1a)','start_image' not in feitos[0]['7']['inputs'] and feitos[1]['7']['inputs'].get('start_image') and feitos[2]['7']['inputs'].get('start_image') and perto(Image.open(io.BytesIO(carregadas[0])).convert('RGB').getpixel((5,5)),cores[0]))
 ok('ficha igual em todas as cenas',sum('LOOK SHEET: An orange cat with a blue scarf' in a for a,_ in pedidos)==3 and all(w['7']['inputs']['width']==1280 for w in feitos) and retomas==[True],pedidos)
 ok('tempo que falta e cartao da conversa','cerca de' in r and 'ficheiros desta conversa' in r and json.loads((FI/'_conversa.json').read_text(encoding='utf-8'))['origem']=='telemovel',r[:900]); ok('copia leve pequena',len(r)<4_900_000)
-r=pede('refaz a cena 2: agora com chuva'); j=M._ultimo_filme('web-app-c1',[]); ok('refaz so a cena 2',len(feitos)==1 and 'chuva' in j['cenas'][1]['texto'] and 'salta' in j['cenas'][1]['texto'] and j['versao']==2 and len(info(V/j['final']))==146 and '![filme]' in r,(len(feitos),r[-400:]))
-r=pede('refaz a cena 1'); ok('refazer a 1 refaz tambem a que continua dela',len(feitos)==2,len(feitos))
-r=pede('Cena 4: o gato adormece'); j=M._ultimo_filme('web-app-c1',[]); ok('acrescenta a cena 4',len(feitos)==1 and len(j['cenas'])==4 and j['cenas'][3]['quadros']==121,(len(feitos),r))
-r=pede('tira a cena 3'); j=M._ultimo_filme('web-app-c1',[]); ok('tira a cena 3',not feitos and [c['texto'][-9:] for c in j['cenas']][2]=='o adormece'[-9:] and len(info(V/j['final']))==49+48+121,(len(feitos),r))
+r=pede('refaz a cena 2: agora com chuva'); j=M._ultimo_filme('web-app-c1',[]); ok('refaz a cena 2 e tambem a 3, que continua dela',len(feitos)==2 and 'chuva' in j['cenas'][1]['texto'] and 'salta' in j['cenas'][1]['texto'] and j['versao']==2 and len(info(V/j['final']))==145 and '![filme]' in r,(len(feitos),r[-400:]))
+r=pede('refaz a cena 1'); ok('refazer a 1 refaz tambem as que continuam dela (agora todas, por omissao)',len(feitos)==3,len(feitos))
+r=pede('Cena 4: o gato adormece'); j=M._ultimo_filme('web-app-c1',[]); ok('acrescenta a cena 4, a continuar por omissao',len(feitos)==1 and len(j['cenas'])==4 and j['cenas'][3]['quadros']==121 and j['cenas'][3]['segue'] and feitos[0]['7']['inputs'].get('start_image'),(len(feitos),r))
+r=pede('tira a cena 3'); j=M._ultimo_filme('web-app-c1',[]); ok('tira a cena 3 (a seguinte continua dela, por omissao, e refaz-se)',len(feitos)==1 and [c['texto'][-9:] for c in j['cenas']][2]=='o adormece'[-9:] and len(info(V/j['final']))==217,(len(feitos),r))
 r=pede('mostra o filme'); ok('mostra sem gerar nada',not feitos and '![filme]' in r,r[:300]); r=pede('refaz a cena 9'); ok('cena que nao existe',not feitos and 'tem 3 cenas' in r,r)
 r=pede('um cao na praia'); ok('outro assunto: video simples',len(feitos)==1 and 'start_image' not in feitos[0]['7']['inputs'] and '10' in feitos[0] ,r[:300])
 # falha a meio e retoma
@@ -121,8 +122,8 @@ r=pede(SOM,'web-app-s0',True); j=M._ultimo_filme('web-app-s0',[]); ok('por insta
 ids=lambda:[p['id'] for p in M.Pipe().pipes()]; ok('por instalar: nao aparece no seletor','video_som' not in ids())
 m=re.search(r"\$cfgL = @\{ (.*?) \} \| Conv",s)[1]; cfg=dict(re.findall(r"(\w+) = '([^']+)'",m)); (wd/'ltx23.json').write_text(json.dumps(cfg),encoding='utf-8'); ok('instalado: aparece no seletor','video_som' in ids())
 r=pede(SOM,'web-app-s1',True); j=M._ultimo_filme('web-app-s1',[]); f=V/j['final']
-ok('usa o LTX',j['motor']=='ltx' and len(feitos)==3 and feitos[0]['8']['inputs']['width']==640 and '40' not in feitos[0] and feitos[1]['10']['inputs']['video_latent']==['42',0] and feitos[1]['19']['inputs']['video_latent']==['43',0] and '40' not in feitos[2],[list(w) for w in feitos])
-ok('som certo em cada cena',[abs(tom(f,a,b)[0]-h)<8 for a,b,h in ((.3,1.8,400),(2.3,3.8,800),(4.4,5.8,1600))]==[True]*3 and abs(tom(f,0,1)[1]-146/24)<.06 and len(info(f))==146,(tom(f,.3,1.8),tom(f,2.3,3.8),tom(f,4.4,5.8)))
+ok('usa o LTX (cena 3 tambem continua, por omissao)',j['motor']=='ltx' and len(feitos)==3 and feitos[0]['8']['inputs']['width']==640 and '40' not in feitos[0] and feitos[1]['10']['inputs']['video_latent']==['42',0] and feitos[1]['19']['inputs']['video_latent']==['43',0] and feitos[2]['10']['inputs']['video_latent']==['42',0] and feitos[2]['19']['inputs']['video_latent']==['43',0],[list(w) for w in feitos])
+ok('som certo em cada cena',[abs(tom(f,a,b)[0]-h)<8 for a,b,h in ((.3,1.8,400),(2.3,3.8,800),(4.4,5.8,1600))]==[True]*3 and abs(tom(f,0,1)[1]-145/24)<.06 and len(info(f))==145,(tom(f,.3,1.8),tom(f,2.3,3.8),tom(f,4.4,5.8)))
 ok('diz que o som esta no MP4','com som' in r and 'cópia que vês aqui é muda' in r,r[-600:]); ok('a fala vai tal e qual','"Estou pronta"' in feitos[0]['5']['inputs']['text'] and 'the SOUND' in [a for a,_ in pedidos if 'LOOK SHEET' in a][0],feitos[0]['5'])
 r=pede('refaz a cena 3','web-app-s1'); j=M._ultimo_filme('web-app-s1',[]); ok('refazer mantem o motor e o som',len(feitos)==1 and feitos[0]['1']['class_type']=='UnetLoaderGGUF' and tom(V/j['final'],.3,1.8)[0]-400<8,r[-300:])
 r=pede('um cao a ladrar na praia, com som','web-app-s2',True); j=M._ultimo_filme('web-app-s2',[]); ok('um video so com som',len(feitos)==1 and j['motor']=='ltx' and feitos[0]['8']['inputs']['length']==121 and 'Vou fazer um vídeo de 5 segundos' in r and '![filme]' in r,r[:500])

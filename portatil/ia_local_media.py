@@ -1166,12 +1166,24 @@ def _anotar_tempo(motor: str, modo: str, segundos: float, quadros: int) -> None:
         pass
 
 
+def _limite_cena(motor: str, modo: str, quadros: int) -> int:
+    """Tecto de tempo para uma cena antes de a interromper e libertar a placa (ComfyUI) em vez de ficar presa a espera.
+    Com tempo ja medido neste portatil, usa-o com folga; sem medicao (primeira vez, ou LTX ainda por medir), fica
+    prudente (90 min) para nao cortar uma cena so porque é lenta a primeira vez."""
+    t = _tempo_de(motor, modo)
+    if not t:
+        return 90 * 60
+    return max(20 * 60, round(t * max(quadros, 1) / 121 * 4))
+
+
 def _quanto_demora(motor: str, modo: str, cenas: int) -> str:
     t = _tempo_de(motor, modo)
     if t:
         return f"Neste portátil tem demorado cerca de {_minutos(t)} por cena" + (f", ou seja, uns {_minutos(t * cenas)} ao todo." if cenas > 1 else ".")
     if motor == "ltx":
-        return "Quando a primeira cena acabar digo-te quanto falta." if cenas > 1 else "Conta com vários minutos."
+        return (("Quando a primeira cena acabar digo-te quanto falta. " if cenas > 1 else "") +
+                "O LTX-2.3 é pesado para esta placa: a primeira cena pode levar 20 a 40 minutos (às vezes mais). "
+                "Deixa o portátil ligado à corrente e sem outros programas pesados enquanto gera.")
     lo, hi = {"rapido": (1, 4), "turbo": (2, 6), "maximo": (10, 25)}[modo]
     return f"Conta com {lo} a {hi} minutos" + (f" por cena, ou seja, {_minutos(cenas * lo * 60)} a {_minutos(cenas * hi * 60)}." if cenas > 1 else ".") + (
         " Se quiseres mais detalhe, sem pressa, pede «qualidade máxima»." if modo == "turbo" else " Para uma prova mais depressa, começa por «Rápido:»." if modo == "maximo" else "")
@@ -1362,8 +1374,8 @@ _CAB_CENA = re.compile(r"(?:^|(?<=[\n.;!?]))[ \t>*#_•–-]*" + _NOME_CENA + r"
 _CAB_NUM = re.compile(r"^[ \t>*_]*(\d{1,2})\s*[.)ªº:–-][ª.):]?[*_ \t]*(\([^)\n]{1,60}\))?[*_:. \t]*(?=\S)", re.MULTILINE)
 _CAB_PONTO = re.compile(r"^[ \t]*[-•*–][ \t]+(\([^)\n]{1,60}\))?[ \t]*(?=\S)", re.MULTILINE)
 _FALA_FILME = re.compile(r"\b(filmes?|filminho|curta(-metragem)?|sequ[eê]ncias?|cenas?|v[ií]deos?)\b", re.IGNORECASE)
-_SEGUE = re.compile(r"\b(continua(?:[cç][aã]o)?|segue|seguid[ao]|sem corte|na mesma cena)\b", re.IGNORECASE)
-_TUDO_SEGUIDO = re.compile(r"\b(sem cortes|tudo (de )?seguid[ao]|plano[- ]sequ[eê]ncia|cenas? seguidas?|cada cena continua)\b", re.IGNORECASE)
+# Por omissao, uma cena continua da ultima imagem da anterior (para o filme nao parecer cenas soltas); so se corta se for pedido
+_CORTE = re.compile(r"\b(corte|corta\w*|sem continuar|n[aã]o continua|cena nova|novo cen[aá]rio|cen[aá]rio diferente|lugar diferente|sep[ae]rad[ao]|salta (de|para))\b", re.IGNORECASE)
 _LINHA_GERAL = re.compile(r"^[ \t*_#-]*(?:estilo|formato|modo|som|personage(?:m|ns)|protagonistas?|local|ambiente|visual)[*_ \t]*:.*$", re.IGNORECASE | re.MULTILINE)
 _FILMES = Path.home() / "Desktop" / "IA Local" / "Videos"
 _FILME = {"l": threading.Lock(), "pasta": "", "conversa": "", "linhas": [], "fim": True, "parar": False}
@@ -1386,7 +1398,6 @@ def _cenas(pedido: str) -> tuple[str, list]:
     if not marcas:
         return pedido.strip(), []
     intro, cenas = "\n".join([corpo[:marcas[0].start()].strip()] + [g.strip() for g in gerais]).strip(), []
-    seguidas = bool(_TUDO_SEGUIDO.search(intro))
     for k, m in enumerate(marcas):
         texto = re.sub(r"\s+", " ", corpo[m.end():marcas[k + 1].start() if k + 1 < len(marcas) else len(corpo)]).strip(" *_\t")
         g = m.groups()
@@ -1397,7 +1408,8 @@ def _cenas(pedido: str) -> tuple[str, list]:
             par, texto = par + ini[1], texto[ini.end():]
         if len(texto) < 3:
             continue
-        cenas.append({"n": n, "texto": texto[:1200], "segue": bool(k and seguidas or _SEGUE.search(par)), "quadros": _quadros(par) if _SEGUNDOS.search(par) else 121})
+        # por omissao continua da ultima imagem da cena anterior (garante sequencia, nao cenas soltas); so corta se pedido
+        cenas.append({"n": n, "texto": texto[:1200], "segue": n > 1 and not _CORTE.search(par), "quadros": _quadros(par) if _SEGUNDOS.search(par) else 121})
     return intro[:1500], cenas
 
 
@@ -1663,7 +1675,8 @@ def _fazer_filme(j: dict) -> None:
                         wf["7"]["inputs"]["start_image"] = ["20", 0]
                 _dizer(f"\n**Cena {k + 1} de {len(cenas)}**: {c['texto'][:90]}{'…' if len(c['texto']) > 90 else ''}\n")
                 saida = None
-                for tipo, v in _executar(wf, 90 * 60, f"A gerar a cena {k + 1}..."):
+                limite = _limite_cena(j.get("motor") or "wan", _modo_video(j["opcoes"]), c["quadros"])
+                for tipo, v in _executar(wf, limite, f"A gerar a cena {k + 1}..."):
                     if tipo == "p":
                         _dizer(v)
                     else:
@@ -1799,7 +1812,7 @@ def _filme(pedido: str, msgs: list, body: dict, conversa: str, com_som: bool = F
         return _mudar_filme(j, cenas[0]["n"], cenas[0], False)
     if m:
         texto = re.sub(r"\s+", " ", pedido[m.end():]).strip()
-        return _mudar_filme(j, int(m[2]), {"texto": texto, "segue": bool(_SEGUE.search(m[3] or "")), "quadros": 0}, True)
+        return _mudar_filme(j, int(m[2]), {"texto": texto, "segue": int(m[2]) > 1 and not _CORTE.search(m[3] or ""), "quadros": 0}, True)
     if j.get("final") and all(c.get("f") for c in j["cenas"]) and (_FILMES / j["final"]).is_file() and not j["final"].startswith(j["pasta"] + "-parcial"):
         return _mostrar_filme(j)
     return _arrancar_filme(j)
@@ -2190,7 +2203,7 @@ class Pipe:
                 wf["20"] = {"class_type": "LoadImage", "inputs": {"image": _carregar_comfy(foto)}}
                 wf["7"]["inputs"]["start_image"] = ["20", 0]
             saida, t0 = None, time.time()
-            for tipo, v in _executar(wf, 90 * 60, "A gerar o vídeo..."):
+            for tipo, v in _executar(wf, _limite_cena("wan", modo, wf["7"]["inputs"]["length"]), "A gerar o vídeo..."):
                 if tipo == "p":
                     yield v
                 else:
