@@ -1168,11 +1168,12 @@ def _anotar_tempo(motor: str, modo: str, segundos: float, quadros: int) -> None:
 
 def _limite_cena(motor: str, modo: str, quadros: int) -> int:
     """Tecto de tempo para uma cena antes de a interromper e libertar a placa (ComfyUI) em vez de ficar presa a espera.
-    Com tempo ja medido neste portatil, usa-o com folga; sem medicao (primeira vez, ou LTX ainda por medir), fica
-    prudente (90 min) para nao cortar uma cena so porque é lenta a primeira vez."""
+    Com tempo ja medido neste portatil, usa-o com folga. Sem medicao (primeira vez), fica prudente para nao cortar
+    uma cena so porque é lenta a primeira vez - mas o LTX-2.3 e pesado para placas de 8 GB (pode mesmo nunca
+    acabar), por isso a sua primeira tentativa tem um tecto mais apertado do que o Wan."""
     t = _tempo_de(motor, modo)
     if not t:
-        return 90 * 60
+        return 45 * 60 if motor == "ltx" else 90 * 60
     return max(20 * 60, round(t * max(quadros, 1) / 121 * 4))
 
 
@@ -1183,7 +1184,8 @@ def _quanto_demora(motor: str, modo: str, cenas: int) -> str:
     if motor == "ltx":
         return (("Quando a primeira cena acabar digo-te quanto falta. " if cenas > 1 else "") +
                 "O LTX-2.3 é pesado para esta placa: a primeira cena pode levar 20 a 40 minutos (às vezes mais). "
-                "Deixa o portátil ligado à corrente e sem outros programas pesados enquanto gera.")
+                "Deixa o portátil ligado à corrente e sem outros programas pesados enquanto gera. "
+                "Se quiseres uma prova mais depressa (resolução mais baixa), pede «rápido» ou «rascunho».")
     lo, hi = {"rapido": (1, 4), "turbo": (2, 6), "maximo": (10, 25)}[modo]
     return f"Conta com {lo} a {hi} minutos" + (f" por cena, ou seja, {_minutos(cenas * lo * 60)} a {_minutos(cenas * hi * 60)}." if cenas > 1 else ".") + (
         " Se quiseres mais detalhe, sem pressa, pede «qualidade máxima»." if modo == "turbo" else " Para uma prova mais depressa, começa por «Rápido:»." if modo == "maximo" else "")
@@ -1686,8 +1688,11 @@ def _fazer_filme(j: dict) -> None:
                     break
                 if not bom:
                     raise RuntimeError("o ComfyUI não devolveu o vídeo")
+                anterior_f = ficheiro(c)   # a cena antiga (refazer so muda o nome, nunca apaga sozinho): tirar do disco
                 c["f"] = f"cena-{k + 1:02d}-{time.strftime('%H%M%S')}.mp4"
                 ficheiro(c).write_bytes(_bytes(bom))
+                if anterior_f and anterior_f != ficheiro(c) and anterior_f.is_file():
+                    anterior_f.unlink(missing_ok=True)
                 _gravar_filme(j)
                 tempos.append(time.time() - t0)
                 _anotar_tempo(j.get("motor") or "wan", _modo_video(j["opcoes"]), tempos[-1], c["quadros"])
@@ -1711,12 +1716,15 @@ def _fazer_filme(j: dict) -> None:
     try:
         _dizer("\nA unir as cenas...\n" if len(prontas) > 1 else "\nA preparar o vídeo...\n")
         # o nome muda a cada montagem: o telemovel e o browser nao ficam com a versao antiga
+        antiga = j.get("final")
         final = _FILMES / f"{j['pasta']}{'-parcial' if por else ''}-v{j.get('versao', 0) + 1}.mp4"
         feito = _ajudante({"op": "unir", "para": str(final), "de": [{"f": str(ficheiro(c)), "segue": bool(c["segue"] and i and cenas.index(c) and prontas[i - 1] is cenas[cenas.index(c) - 1])} for i, c in enumerate(prontas)]})
         leve = pasta / "_leve.webp"
         _ajudante({"op": "leve", "de": str(final), "para": str(leve)})
         j.update(versao=j.get("versao", 0) + 1, final=final.name, segundos=feito["segundos"], som=bool(feito.get("som")), entregue=False)
         _gravar_filme(j)
+        if antiga and antiga != final.name:   # a montagem antiga fica sem utilidade: nao se acumulam versoes no disco
+            (_FILMES / antiga).unlink(missing_ok=True)
     except Exception as e:
         _dizer(f"\nAs cenas estão feitas, mas não consegui uni-las: {str(e)[:300]}\nEstão em IA Local > Videos > {j['pasta']}. Escreve «continua» para tentar unir outra vez.\n")
 
@@ -1866,7 +1874,13 @@ def _filme_novo(pedido: str, intro: str, cenas: list, msgs: list, body: dict, co
 
 def _mudar_filme(j: dict, n: int, nova: dict | None, juntar: bool):
     """Refaz (ou tira, ou acrescenta) uma cena e volta a unir. As que continuam a partir dela refazem-se tambem."""
-    cenas = j["cenas"]
+    cenas, pasta = j["cenas"], _FILMES / j["pasta"]
+
+    def _largar_f(c: dict) -> None:
+        # a cena vai ser refeita: a tentativa antiga ja nao serve para nada, e nao se acumula no disco
+        if c.get("f"):
+            (pasta / c["f"]).unlink(missing_ok=True)
+        c.pop("f", None)
     if n < 1 or n > len(cenas) + (0 if nova is None or juntar else 1) or n > _CENAS_MAX:
         yield f"O filme tem {len(cenas)} cenas. Diz-me uma de 1 a {len(cenas)}" + ("." if nova is None or juntar else f", ou a {len(cenas) + 1} para acrescentar.")
         return
@@ -1877,7 +1891,9 @@ def _mudar_filme(j: dict, n: int, nova: dict | None, juntar: bool):
         yield razao
         return
     if nova is None:
-        cenas.pop(n - 1)
+        tirada = cenas.pop(n - 1)
+        if tirada.get("f"):
+            (pasta / tirada["f"]).unlink(missing_ok=True)
         partir = n - 1
         cenas[0]["segue"] = False
     else:
@@ -1891,12 +1907,12 @@ def _mudar_filme(j: dict, n: int, nova: dict | None, juntar: bool):
                 c["segue"] = n > 1 and (c["segue"] or nova["segue"])
             else:
                 c.update(texto=nova["texto"], segue=n > 1 and nova["segue"], quadros=nova["quadros"])
-            c.pop("f", None)
+            _largar_f(c)
             if nova["texto"]:
                 c.pop("prompt", None)
         partir = n
     while partir < len(cenas) and partir > 0 and cenas[partir]["segue"]:
-        cenas[partir].pop("f", None)
+        _largar_f(cenas[partir])
         partir += 1
     for k, c in enumerate(cenas):
         c["n"] = k + 1
