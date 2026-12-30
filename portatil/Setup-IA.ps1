@@ -2182,7 +2182,9 @@ exit 1
   Ok "Qwen4 passa a correr no motor Basalt$(if ($script:LlamaReserva) { ' (o llama.cpp fica de reserva)' })"
 }
 if ($okImagens) {
-  $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' '"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe" main.py --listen 0.0.0.0 --port 8188'
+  # Placas mais apertadas (<=12 GB): reserva 1 GB para o SO/driver, para sobrar sempre alguma folga e nao se chegar a "placa cheia"
+  $reservaVram = if ($vram -gt 0 -and $vram -le 12) { ' --reserve-vram 1' } else { '' }
+  $launcherComfy = Novo-ServicoCmd 'comfyui' 'ComfyUI (imagens)' '%USERPROFILE%\ComfyUI' "`"%USERPROFILE%\ComfyUI\venv\Scripts\python.exe`" main.py --listen 0.0.0.0 --port 8188$reservaVram"
   $linhasExtra += "wscript //B `"%USERPROFILE%\open-webui\Oculto.vbs`" `"$launcherComfy`"`r`n"
 }
 if ($okConectores) {
