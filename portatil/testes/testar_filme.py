@@ -89,6 +89,10 @@ r=pede('um cao na praia'); ok('outro assunto: video simples',len(feitos)==1 and 
 # falha a meio e retoma
 taref['falha']=2; r=pede('Rápido: filme\nCena 1: mar\nCena 2: vento e areia\nCena 3: noite','web-app-c2',True); ok('falha a meio: guarda o que ha','placa cheia' in r and '1 de 3' in r and 'continua' in r and '-parcial' in r and feitos[0]['7']['inputs']['width']==832,r[-700:])
 taref['falha']=0; r=pede('continua','web-app-c2'); ok('continua: so as que faltam',len(feitos)==2 and '3 cenas' in r and 'parcial' not in r,(len(feitos),r[-500:]))
+# "cria mais duas cenas", sem dizer o que la vai: continua O MESMO filme (nao comeca um novo, com esse texto por prompt, como acontecia antes)
+r=pede(TXT,'web-app-c7',True); n0=len(list(V.glob('filme-*/filme.json')))
+r=pede('cria mais duas cenas','web-app-c7'); j=M._ultimo_filme('web-app-c7',[])
+ok('"mais duas cenas" continua o filme existente, nao comeca outro',len(list(V.glob('filme-*/filme.json')))==n0 and len(j['cenas'])==5 and j['cenas'][3]['segue'] and j['cenas'][4]['segue'] and len(feitos)==2,(len(feitos),j.get('cenas'),r[-400:]))
 # a ligacao cai a meio: o filme continua, e a mesma mensagem outra vez nao comeca outro
 async def cai():
     feitos.clear(); g=M._em_fundo(M.Pipe()._pipe_sync,{'model':'ia_local_media.video','messages':[{'role':'user','content':TXT}]},'web-app-c3'); t=''
