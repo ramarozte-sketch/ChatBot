@@ -182,9 +182,14 @@ data class UiState(
 /** Quanto se espera pelo portatil quando a ligacao cai a meio de um trabalho. */
 internal const val LAPTOP_WAIT_MS = 6 * 60_000L
 
+/** Um filme ou vídeo demora bem mais do que uma resposta normal (20 a 40 min por cena no LTX-2.3 não é invulgar):
+ * esperar só 6 min faz a app desistir a meio de um trabalho que está só a decorrer devagar. */
+internal const val LAPTOP_WAIT_MS_VIDEO = 40 * 60_000L
+
 /** Repeti-las nao estraga nada: se ja tinham sido feitas, dizem-no ou continuam de onde iam. */
 internal val SAFE_TO_REPEAT = setOf("github_rever", "github_compilar", "github_editar", "github_escrever", "github_apagar")
 internal const val LOST_MSG = "o portátil deixou de responder e não voltou em 6 minutos. O que já foi feito está guardado: quando ele estiver ligado, escreve «continua»."
+internal const val LOST_MSG_VIDEO = "o portátil deixou de responder e não voltou em 40 minutos. O que já foi feito está guardado: quando ele estiver ligado, escreve «continua»."
 internal const val RAM_MSG = "o portátil está com pouca memória livre. Fecha programas pesados nele (jogos, browser com muitos separadores) e escreve «continua»."
 internal const val GPU_MSG = "a placa gráfica do portátil está cheia com outro trabalho. Espera um minuto e toca em ↻ para tentar outra vez."
 
@@ -611,9 +616,9 @@ class ChatViewModel(private val app: Application) {
         }
     }
 
-    /** Espera ate 6 minutos que o portatil volte a responder (em casa ou fora). */
-    private suspend fun waitForLaptop(): Endpoint? {
-        val until = android.os.SystemClock.elapsedRealtime() + LAPTOP_WAIT_MS
+    /** Espera ate 6 minutos (ou 40, para um filme/vídeo) que o portatil volte a responder (em casa ou fora). */
+    private suspend fun waitForLaptop(maxMs: Long = LAPTOP_WAIT_MS): Endpoint? {
+        val until = android.os.SystemClock.elapsedRealtime() + maxMs
         while (true) {
             setStatus("Perdi a ligação ao portátil. À espera que volte para continuar…")
             activeBase = ""
@@ -2504,8 +2509,9 @@ class ChatViewModel(private val app: Application) {
             // (um filme continua no portatil: a mesma mensagem outra vez so mostra em que ponto vai)
             if (!isCloud && (round > 0 || WorkRules.FILM_NAME.containsMatchIn(roundText)) && linkDrops < 4 && !c.isCanceled() && isDropped(e)) {
                 linkDrops++
-                AppLog.i("volta ${round + 1}: ligação perdida (${e.message}), à espera do portátil")
-                ep = waitForLaptop() ?: throw IOException(LOST_MSG)
+                val video = realModel.startsWith("ia_local_media.")
+                AppLog.i("volta ${round + 1}: ligação perdida (${e.message}), à espera do portátil" + (if (video) " (vídeo: até 40 min)" else ""))
+                ep = waitForLaptop(if (video) LAPTOP_WAIT_MS_VIDEO else LAPTOP_WAIT_MS) ?: throw IOException(if (video) LOST_MSG_VIDEO else LOST_MSG)
                 synchronized(text) { text.setLength((text.length - roundText.length).coerceAtLeast(0)) }
                 updateAssistant(assistant.id) { it.copy(content = text.toString()) }
                 return true
@@ -2652,11 +2658,25 @@ class ChatViewModel(private val app: Application) {
                 if (extra.isNotBlank()) text.append(quoteMine(extra))
             }
             if (extra.isNotBlank()) updateAssistant(assistant.id) { it.copy(content = text.toString()) }
+            compactarPayload()
             if (keep) {
                 saved = saved.copy(text = synchronized(text) { text.toString() }, uses = toolUses.toList(), payload = withContext(Dispatchers.Default) { payload.toString() }, round = round, doing = "", tries = 0, at = System.currentTimeMillis())
                 saveJob(saved)
             }
             return true
+        }
+
+        /** Sessões longas (projeto novo: até 80 voltas) acumulam resultados de ferramentas no pedido enviado ao Qwen4 -
+         * cada um até 28000 caracteres - e isso pesa na RAM/VRAM do portátil mesmo sem vídeo nenhum envolvido.
+         * Só os resultados mais recentes fazem falta por inteiro para decidir o próximo passo: os mais antigos
+         * ficam resumidos (idempotente: encolher o que já está encolhido não faz nada). */
+        private fun compactarPayload() {
+            val antigos = (0 until payload.length()).filter { payload.optJSONObject(it)?.optString("role") == "tool" }.dropLast(TOOL_RESULTS_KEPT)
+            for (i in antigos) {
+                val o = payload.getJSONObject(i)
+                val c = o.optString("content")
+                if (c.length > 400) o.put("content", c.take(400) + "\n…(resultado de uma leitura anterior, resumido para poupar memória; chama a ferramenta outra vez se precisares do resto)")
+            }
         }
 
         /** Devolve true se foi so uma imagem. */
@@ -3457,6 +3477,9 @@ class ChatViewModel(private val app: Application) {
         )
         private const val MAX_NEW_PROJECT_ROUNDS = 80
         private const val MAX_TOOL_ROUNDS = 45   // um projeto novo: ~20 ficheiros, um a um, mais compilar e corrigir erros
+        // Com ate 80 voltas, e cada resultado de ferramenta ate 28000 caracteres, o pedido enviado ao Qwen4 podia crescer
+        // para megabytes: so os resultados mais recentes fazem falta inteiros para decidir o proximo passo.
+        private const val TOOL_RESULTS_KEPT = 10
         const val OAUTH_REDIRECT = "pt.rui.chatlocal:/oauth"
         private const val IMAGE_TOOL = "gerar_imagem"
         private val IMAGE_TOOL_JSON: JSONObject

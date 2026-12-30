@@ -780,10 +780,10 @@ def github_repositorios() -> str:
 
 
 @mcp.tool(title="GitHub: listar pasta", annotations=READ)
-def github_listar(repositorio: str, pasta: str = "") -> str:
+def github_listar(repositorio: str = "", pasta: str = "") -> str:
     """Lista os ficheiros de um projeto do GitHub, incluindo os que estao dentro de ficheiros .zip. repositorio = nome do projeto
-    (ex.: 'raspadinha' ou 'ramarozte-sketch/ChatBot'). Sem pasta mostra o projeto todo; com pasta, so essa (ex.: 'app/src')."""
-    repo = _nome_repo(repositorio)
+    (ex.: 'raspadinha' ou 'ramarozte-sketch/ChatBot'); sem ele, usa o desta conversa. Sem pasta mostra o projeto todo; com pasta, so essa (ex.: 'app/src')."""
+    repo = _nome_repo(_da_conversa(repositorio))
     git, dentro = _partir(pasta)
     linhas = []
     for p, _, tam in _arvore(repo):
@@ -852,9 +852,9 @@ def github_ler(repositorio: str = "", caminho: str = "", procurar: str = "", lin
 
 
 @mcp.tool(title="GitHub: estado das compilações", annotations=READ)
-def github_compilacoes(repositorio: str) -> str:
-    """Ultimas execucoes do GitHub Actions de um repositorio (estado e resultado)."""
-    repositorio = _nome_repo(repositorio)
+def github_compilacoes(repositorio: str = "") -> str:
+    """Ultimas execucoes do GitHub Actions de um repositorio (estado e resultado). Sem repositorio, usa o desta conversa."""
+    repositorio = _nome_repo(_da_conversa(repositorio))
     runs = _gh("GET", f"/repos/{repositorio}/actions/runs", params={"per_page": 5}).json().get("workflow_runs", [])
     return "\n".join(
         f"#{r['run_number']} {r['name']} [{r['head_branch']}] {r['status']}/{r.get('conclusion')} - {r['display_title'][:60]} ({r['created_at']})"
@@ -863,9 +863,9 @@ def github_compilacoes(repositorio: str) -> str:
 
 
 @mcp.tool(title="GitHub: erro da última compilação", annotations=READ)
-def github_ultimo_erro(repositorio: str) -> str:
-    """Linhas com erros do log da ultima compilacao falhada no GitHub Actions."""
-    repo = _nome_repo(repositorio)
+def github_ultimo_erro(repositorio: str = "") -> str:
+    """Linhas com erros do log da ultima compilacao falhada no GitHub Actions. Sem repositorio, usa o desta conversa."""
+    repo = _nome_repo(_da_conversa(repositorio))
     runs = _gh("GET", f"/repos/{repo}/actions/runs", params={"status": "failure", "per_page": 1}).json().get("workflow_runs", [])
     return _erros_run(repo, runs[0]["id"]) if runs else "Nao ha compilacoes falhadas."
 
@@ -1564,8 +1564,9 @@ def github_editar(repositorio: str = "", caminho: str = "", procurar: str = "", 
 
 
 @mcp.tool(title="GitHub: apagar ficheiro", annotations=ACT)
-def github_apagar(repositorio: str, caminho: str, mensagem: str = "") -> str:
-    """Apaga UM ficheiro de um projeto do GitHub (ex.: uma imagem estragada ou um ficheiro que ja nao se usa). caminho = completo. Fica no historico do Git."""
+def github_apagar(repositorio: str = "", caminho: str = "", mensagem: str = "") -> str:
+    """Apaga UM ficheiro de um projeto do GitHub (ex.: uma imagem estragada ou um ficheiro que ja nao se usa). caminho = completo.
+    Fica no historico do Git. Sem repositorio, usa o desta conversa."""
     repo, recusa = _repo_para_escrever(repositorio)
     git = caminho.strip().strip("/")
     if recusa := recusa or _repo_errado(repo, git, False):
