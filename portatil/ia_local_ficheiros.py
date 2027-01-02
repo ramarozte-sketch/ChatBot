@@ -984,6 +984,10 @@ def _memoria() -> str:
 # ---------------------------------------------------------------- fila: o que esta a ser feito, para se ver e parar em /estado/atividade
 FILA = Path.home() / "IA-Local-registos" / "fila"
 
+# Ferramentas MCP que podem demorar (ex.: pc_editar corre os testes da pasta a seguir a gravar): avisa assim que o pedido
+# chega, porque uma chamada MCP e opaca (sem progresso visivel a meio) ate o resultado voltar.
+_FERRAMENTAS_LENTAS = {"pc_editar"}
+
 
 def _fila_por(d: dict, fase: str) -> None:
     try:
@@ -2480,7 +2484,7 @@ class Filter:
             if d.get("dentro"):
                 _fila_por(d, d["fase"])
 
-    async def _fila_seguir(self, event, metadata, request) -> None:
+    async def _fila_seguir(self, event, metadata, request, emitter=None) -> None:
         """Chamado a cada bocado da resposta: sinal de vida para a fila e, se pediste para parar, para mesmo."""
         d = getattr(request.state, "ia_fila", None) if request is not None else None
         if d is None or not isinstance(event, dict):
@@ -2496,6 +2500,14 @@ class Filter:
                 from open_webui.runs import stop_item_runs
                 asyncio.get_running_loop().create_task(stop_item_runs(request.app.state.redis, chat))
             raise RuntimeError("Parado por ti.")
+        # pc_editar corre os testes da pasta depois de gravar e pode demorar minutos; a ferramenta e um MCP (chamada opaca,
+        # sem progresso visivel a meio), por isso e aqui, ao ver o pedido da ferramenta a chegar, que se avisa de antemao.
+        if emitter and not d.get("avisou_lento"):
+            for tc in delta.get("tool_calls") or []:
+                if str((tc.get("function") or {}).get("name") or "") in _FERRAMENTAS_LENTAS:
+                    d["avisou_lento"] = True
+                    await emitter({"type": "status", "data": {"description": "A gravar e a correr os testes dessa pasta — pode demorar um bocado...", "done": False}})
+                    break
         if fim:
             _fila_por(d, "a usar ferramentas") if fim == "tool_calls" else _fila_tirar(d)
         elif delta.get("content") or delta.get("reasoning_content") or delta.get("reasoning") or delta.get("tool_calls"):
@@ -2995,7 +3007,7 @@ class Filter:
     async def stream(self, event: dict, __metadata__: dict | None = None, __event_emitter__=None, __request__=None) -> dict:
         """Cada bocado da resposta, antes de chegar ao ecra (chat web e telemovel). O codigo nunca passa linha a linha: fica
         retido, e gravado como ficheiro inteiro e no lugar dele aparece so o nome do ficheiro."""
-        await self._fila_seguir(event, __metadata__, __request__)
+        await self._fila_seguir(event, __metadata__, __request__, __event_emitter__)
         try:
             if not self.valves.guardar_codigo_longo or not isinstance(event, dict) or __request__ is None or "ia_local_media" in str(event.get("model") or ""):
                 return event

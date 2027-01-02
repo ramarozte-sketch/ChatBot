@@ -1,5 +1,5 @@
 """Testa para onde o filtro do portatil manda cada pedido, numa conversa que trabalha num projeto do GitHub: python testar_filtro.py"""
-import os,sys,tempfile,asyncio,json
+import os,sys,tempfile,asyncio,json,time
 from pathlib import Path
 H=tempfile.mkdtemp(); os.environ['HOME']=os.environ['USERPROFILE']=H; sys.dont_write_bytecode=True
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
@@ -41,4 +41,22 @@ ok('as imagens dos testes nunca sao o ficheiro a alterar',f._base(C,[])==('','')
 (P/'quiz.html').write_text('<!doctype html><title>Quiz</title>'+'<p>x</p>\n'*30)
 ok('um ficheiro feito aqui continua a ser',f._base(C,[])[0]=='quiz.html')
 r=pede('Muda a cor do fundo para azul',HIST[:1]+[{'role':'user','content':'faz um quiz em html'},{'role':'assistant','content':'Criei o ficheiro: quiz.html'}]); ok('e altera-se esse, nao o repositorio',r[1]=='-' and r[2],r)
+# pc_editar e MCP (chamada opaca, sem progresso a meio) e pode demorar (corre os testes a seguir): avisa assim que o
+# pedido da ferramenta chega no stream, para nao ficar as escuras. Outras ferramentas nao avisam.
+class _Estado: pass
+class Req2:
+    def __init__(self): self.state=_Estado()
+def fila(): return {'id':'x','t':time.time(),'visto':time.time(),'dentro':True}
+async def avisos_de(nome):
+    req,avisos=Req2(),[]
+    req.state.ia_fila=fila()
+    async def emit(e): avisos.append(e)
+    await f._fila_seguir({'choices':[{'delta':{'tool_calls':[{'index':0,'id':'c1','function':{'name':nome,'arguments':''}}]}}]},{},req,emit)
+    await f._fila_seguir({'choices':[{'delta':{'tool_calls':[{'index':0,'function':{'arguments':'{"caminho"'}}]}}]},{},req,emit)  # so os argumentos, sem nome: nao deve repetir
+    return avisos
+av=asyncio.run(avisos_de('pc_editar'))
+ok('avisa uma vez quando pc_editar e chamado',len(av)==1 and av[0]['data']['description'].startswith('A gravar e a correr os testes') and av[0]['data']['done'] is False,av)
+av=asyncio.run(avisos_de('github_editar'))
+ok('nao avisa para outras ferramentas',av==[],av)
+
 print('\nTUDO CERTO' if not maus else f'\n{maus} FALHAS',flush=True); os._exit(1 if maus else 0)
