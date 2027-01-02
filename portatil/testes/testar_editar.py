@@ -162,5 +162,13 @@ passou, relatorio = S._correr_testes(paralelo)
 dt = time.time() - t0
 ok("6 testes de 1.5s correm em paralelo, nao em ~9s", passou and dt < 6, (dt, relatorio))
 
+# testes que falam a serio com o Ollama/GPU ou abrem um browser verdadeiro ficam so para correr a mao
+amao = Path.home() / "amao" / "testes"
+amao.mkdir(parents=True, exist_ok=True)
+(amao / "testar_ok.py").write_text("print('TUDO CERTO')\n", encoding="utf-8")
+(amao / "testar_ia.py").write_text("raise SystemExit('nunca devia correr sozinho')\n", encoding="utf-8")
+passou, relatorio = S._correr_testes(amao)
+ok("testar_ia.py nao corre sozinho, so o resto da pasta", passou and "testar_ia" not in relatorio and "1 teste" in relatorio, relatorio)
+
 print("\nTUDO CERTO" if not maus else f"\n{maus} FALHAS", flush=True)
 os._exit(1 if maus else 0)

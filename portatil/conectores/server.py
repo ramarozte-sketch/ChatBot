@@ -1401,6 +1401,11 @@ def _testes_perto(p: Path) -> Path | None:
     return None
 
 
+# Estes falam a serio com o Ollama/ComfyUI ao vivo ou abrem um Chrome/Edge verdadeiro: nao correm sozinhos a
+# seguir a uma edicao (seriam lentos e podiam competir com uma conversa a decorrer), so quando os corres tu a mao.
+_TESTES_SO_A_MAO = {"testar_ia.py", "testar_chrome.py", "testar_cubo.py"}
+
+
 def _correr_um_teste(f: Path, pasta: Path, tempo_cada_s: int) -> tuple:
     """Corre um testar_*.py num processo a parte. (nome, ok, saida)."""
     amb = {**os.environ, "PYTHONIOENCODING": "utf-8", "CI": "true"}
@@ -1416,8 +1421,9 @@ def _correr_um_teste(f: Path, pasta: Path, tempo_cada_s: int) -> tuple:
 
 
 def _correr_testes(pasta: Path, tempo_cada_s: int = 180, paralelo: int = 4) -> tuple:
-    """Corre todos os testar_*.py de uma pasta em paralelo (nao usam o Ollama a serio, so CPU/IO). (passou, relatorio)."""
-    ficheiros = sorted(pasta.glob("testar_*.py"))
+    """Corre em paralelo os testar_*.py de uma pasta que nao tocam o Ollama/GPU a serio nem abrem um browser
+    verdadeiro (ficam de fora os de _TESTES_SO_A_MAO). (passou, relatorio)."""
+    ficheiros = sorted(f for f in pasta.glob("testar_*.py") if f.name not in _TESTES_SO_A_MAO)
     if not ficheiros:
         return True, ""
     falharam, pedacos = [], []
