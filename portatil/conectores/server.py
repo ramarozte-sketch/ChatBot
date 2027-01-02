@@ -1400,6 +1400,31 @@ def _testes_perto(p: Path) -> Path | None:
     return None
 
 
+def _correr_testes(pasta: Path, tempo_cada_s: int = 180) -> tuple:
+    """Corre todos os testar_*.py de uma pasta, um a um, num processo a parte. (passou, relatorio)."""
+    ficheiros = sorted(pasta.glob("testar_*.py"))
+    if not ficheiros:
+        return True, ""
+    amb = {**os.environ, "PYTHONIOENCODING": "utf-8", "CI": "true"}
+    falharam, pedacos = [], []
+    for f in ficheiros:
+        try:
+            extra: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {"start_new_session": True}
+            r = subprocess.run([sys.executable, str(f)], cwd=str(pasta), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, timeout=tempo_cada_s, env=amb, text=True, errors="replace", **extra)
+            ok, saida = r.returncode == 0, r.stdout or ""
+        except subprocess.TimeoutExpired as e:
+            ok, saida = False, (e.output or "") + f"\n(parei: passou de {tempo_cada_s}s)"
+        except Exception as x:
+            ok, saida = False, f"nao consegui correr: {x}"
+        if not ok:
+            falharam.append(f.name)
+            pedacos.append(f"--- {f.name} ---\n{_tapar(saida)[-1500:]}")
+    if falharam:
+        return False, f"{len(falharam)} de {len(ficheiros)} testes falharam ({', '.join(falharam)}):\n" + "\n".join(pedacos)[-4000:]
+    return True, f"{len(ficheiros)} teste{'s' if len(ficheiros) > 1 else ''} da pasta {pasta.name} passaram."
+
+
 def _editar_local(p: Path, alteracoes: list, tipo: str = "pc") -> str:
     """Troca excertos num ficheiro do portatil. Ou entram todas, ou nenhuma."""
     lista = [(str(a.get("procurar") or ""), str(a.get("substituir") or "")) for a in alteracoes or [] if isinstance(a, dict)]
@@ -1428,11 +1453,21 @@ def _editar_local(p: Path, alteracoes: list, tipo: str = "pc") -> str:
     final = (t.replace("\n", "\r\n") if "\r\n" in t0 else t).encode("utf-8")
     if final == antes:
         return "Nada mudou: os textos novos sao iguais aos que la estavam."
-    p.with_name(p.name + (".anterior" if tipo == "ficheiros" else ".bak")).write_bytes(antes)
+    bak = p.with_name(p.name + (".anterior" if tipo == "ficheiros" else ".bak"))
+    bak.write_bytes(antes)
     p.write_bytes(final)
-    _historico("pc", {"caminho": str(p)}, antes, final)
     pasta_testes = _testes_perto(p) if tipo == "pc" else None
-    nota_testes = f" A sintaxe esta certa, mas isso nao chega: corre os testes em {pasta_testes} (pc_executar, ex.: 'python testar_nome.py' em cada um) antes de dares isto como feito." if pasta_testes else ""
+    if pasta_testes:
+        passou, relatorio = _correr_testes(pasta_testes)
+        if not passou:
+            p.write_bytes(antes)
+            try:
+                bak.unlink()
+            except OSError:
+                pass
+            return f"NAO fica: com esta alteracao, {relatorio}\nRevertido (o ficheiro ficou como estava). Corrige o excerto e tenta outra vez."
+    _historico("pc", {"caminho": str(p)}, antes, final)
+    nota_testes = f" Testes: {relatorio}" if pasta_testes else ""
     return f"Alterado: {p.name}, {len(lista)} troca(s), {len(t)} caracteres." + nota + nota_testes
 
 
