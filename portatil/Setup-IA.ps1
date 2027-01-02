@@ -905,12 +905,23 @@ function Obter-Basalt {
   # 6) Modelo: o pacote oficial NVFP4 do Qwen4-35B-A3B (mesma qualidade que o UD-IQ4_XS; ~39 GB)
   $repo = 'jesdga/Qwen4-35B-A3B-Basalt'; $nomeF = 'Qwen4-35B-A3B-NVFP4.basalt'
   $destF = Join-Path $mod $nomeF
-  $tam = 0
-  try { $tam = [int64](@((Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30).siblings | Where-Object { $_.rfilename -eq $nomeF })[0].size) } catch { }
+  $tam = 0; $oidRemoto = ''
+  try {
+    $sib = @((Invoke-RestMethod "https://huggingface.co/api/models/${repo}?blobs=true" -TimeoutSec 30).siblings | Where-Object { $_.rfilename -eq $nomeF })[0]
+    $tam = [int64]$sib.size; if ($sib.lfs) { $oidRemoto = $sib.lfs.oid }
+  } catch { }
   $tem = if (Test-Path -LiteralPath $destF) { (Get-Item -LiteralPath $destF).Length } else { 0 }
   # Tamanho do modelo ja verificado: se o Hugging Face nao responder, um modelo completo continua a servir
   $fTam = Join-Path $pasta 'modelo-completo.txt'
+  $fOid = Join-Path $pasta 'modelo-oid.txt'
+  $oidLocal = if (Test-Path -LiteralPath $fOid) { (Get-Content -LiteralPath $fOid -Raw -ErrorAction SilentlyContinue).Trim() } else { '' }
   if (-not $tam -and $tem -gt 0) { try { if ([int64]((Get-Content -LiteralPath $fTam -Raw -ErrorAction Stop).Trim()) -eq $tem) { $tam = $tem } } catch { } }
+  # Correcao do mesmo tamanho (ex.: Unsloth/jesdga substituem o ficheiro sem mudar o nome nem o tamanho): sem comparar o oid,
+  # o download por bytes via-se "ja completo" (416) e nunca dava pela troca, ficando preso na versao antiga para sempre.
+  if ($tam -and $tem -eq $tam -and $oidRemoto -and $oidLocal -and $oidRemoto -ne $oidLocal) {
+    Write-Host "  Ha uma versao corrigida do modelo no Hugging Face (mesmo tamanho); a descarregar de novo..."
+    Remove-Item -LiteralPath $destF -Force -ErrorAction SilentlyContinue; $tem = 0
+  }
   if (-not $tam -or $tem -lt $tam) {
     $livre = 0; try { $livre = (Get-PSDrive ((Split-Path -Qualifier $HOME).TrimEnd(':'))).Free / 1GB } catch { }
     $precisa = ([Math]::Max($tam, 42GB) - $tem) / 1GB + 3
@@ -918,7 +929,10 @@ function Obter-Basalt {
     Write-Host "  A descarregar o Qwen4 para o Basalt (~39 GB; continua de onde parou se for interrompido)..."
     if (-not (Baixar-Ficheiro "https://huggingface.co/$repo/resolve/main/$nomeF" $destF 'Qwen4 para o Basalt (NVFP4)')) { Aviso "Download do modelo do Basalt incompleto: volta a correr o instalador para continuar. $script:SemBasalt"; return $false }
   }
-  try { Set-Content -LiteralPath $fTam -Value ([string](Get-Item -LiteralPath $destF).Length) -Encoding ASCII } catch { }
+  try {
+    Set-Content -LiteralPath $fTam -Value ([string](Get-Item -LiteralPath $destF).Length) -Encoding ASCII
+    if ($oidRemoto) { Set-Content -LiteralPath $fOid -Value $oidRemoto -Encoding ASCII }
+  } catch { }
   # 7) Configuracao: porta 8081, nome qwen4-q4 (o mesmo do llama.cpp), contexto 64k com a cache em 4 bits (cabe numa placa de 8 GB)
   $cfgB = Join-Path $pasta 'basalt_config.json'
   # Amostragem recomendada para o Qwen4 sem raciocinio (temp 0.7, top-p 0.8, top-k 20): sem ela o Basalt amostra com

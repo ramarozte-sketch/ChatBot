@@ -33,6 +33,7 @@ $catalogo = [ordered]@{
   'qwen4:35b-a3b' = @{ gb = 36; desc = 'Qwen 4 35B (MoE, 4 bits) — EXPERIMENTAL, lançado a 4/12/2026; precisa do Ollama 0.40.21 ou mais recente; muito grande para 8 GB de placa + 32 GB de RAM, será lento' }
   'llamacpp:qwen4-q4' = @{ gb = 32; desc = 'Qwen 4 35B em 4 bits — o mais assertivo; motor próprio (porta 8081): Basalt nas placas RTX 50 (~39 GB), llama.cpp nas outras (~32 GB)' }
   'llamacpp:qwen4-gsq' = @{ gb = 38; desc = 'Qwen 4 35B comprimido (IQ3_XXS) com llama.cpp — EXPERIMENTAL; 15,5 GB + tabela n-gram (22 a 41 GB); motor próprio (porta 8081) em vez do Ollama; os especialistas ficam na RAM' }
+  'inkling-2-mini' = @{ gb = 19; desc = 'Inkling 2 Mini (Thinking Machines) — EXTRA experimental, lançado a 20/11/2026; 26,4B (MoE), forte em código e uso de ferramentas; corre pelo Ollama, fica ao lado do modelo principal' }
   'qwen3.6:27b-coding-mxfp8'     = @{ gb = 31; desc = 'Qwen 3.6 27B coding MXFP8 — experimental, acima da RAM+VRAM; pode ser lento ou não arrancar' }
   'qwen3.6:35b-a3b-coding-mxfp8' = @{ gb = 38; desc = 'Qwen 3.6 35B MoE coding MXFP8 — experimental, muito perto do limite da máquina; para testar' }
   'qwen3.5:9b'      = @{ gb = 6.6; desc = 'Qwen 3.5 9B — rápido, vê imagens; ótimo como modelo rápido' }
