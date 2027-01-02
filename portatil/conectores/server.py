@@ -1404,6 +1404,33 @@ def _testes_perto(p: Path) -> Path | None:
 # Estes falam a serio com o Ollama/ComfyUI ao vivo ou abrem um Chrome/Edge verdadeiro: nao correm sozinhos a
 # seguir a uma edicao (seriam lentos e podiam competir com uma conversa a decorrer), so quando os corres tu a mao.
 _TESTES_SO_A_MAO = {"testar_ia.py", "testar_chrome.py", "testar_cubo.py"}
+TESTES_EXAUSTIVOS = Path.home() / "IA-Local-registos" / "testes-exaustivos.json"
+_a_testar_exaustivo = threading.Lock()
+
+
+def correr_testes_exaustivos() -> dict:
+    """Corre os testes de _TESTES_SO_A_MAO (Ollama/ComfyUI ao vivo, Chrome/Edge verdadeiro) um de cada vez, para
+    lancar tu mesmo pelo painel do browser, sem competir pela placa grafica com uma conversa a decorrer. Fica em
+    testes-exaustivos.json."""
+    if not _a_testar_exaustivo.acquire(blocking=False):
+        return {"erro": "ja ha uma corrida destes testes a decorrer"}
+    try:
+        pasta = PASTA.parent / "testes"
+        res: dict = {"a_correr": True, "comecou": time.strftime("%Y-%m-%d %H:%M")}
+        TESTES_EXAUSTIVOS.parent.mkdir(parents=True, exist_ok=True)
+        TESTES_EXAUSTIVOS.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        testes, falharam = sorted(n for n in _TESTES_SO_A_MAO if (pasta / n).is_file()), []
+        for n in testes:
+            _, ok, saida = _correr_um_teste(pasta / n, pasta, 420)
+            res[n] = {"ok": ok, "saida": _tapar(saida)[-2000:]}
+            if not ok:
+                falharam.append(n)
+        res["a_correr"], res["acabou"] = False, time.strftime("%Y-%m-%d %H:%M")
+        res["resumo"] = "Passaram todos." if not falharam else f"Falharam: {', '.join(falharam)}."
+        TESTES_EXAUSTIVOS.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        return res
+    finally:
+        _a_testar_exaustivo.release()
 
 
 def _correr_um_teste(f: Path, pasta: Path, tempo_cada_s: int) -> tuple:
@@ -4266,7 +4293,8 @@ h1{font-size:22px}.c{background:var(--card);border-radius:14px;padding:14px 16px
 button.s{background:transparent;color:var(--acc);border:1px solid var(--acc);padding:4px 10px;font-size:14px;margin-left:auto}#msg{min-height:20px}
 </style></head><body><main><h1>Estado do portátil</h1><div id="msg" class="m"></div><div id="e" class="c">A carregar…</div>
 <h2 style="font-size:18px">Ficheiros por conversa</h2><div id="f" class="c m">A carregar…</div>
-<div class="c r"><button onclick="act('gpu')">Libertar a placa gráfica</button><button onclick="if(confirm('Pôr o portátil a dormir?'))act('dormir')">Pôr a dormir</button></div></main>
+<div class="c r"><button onclick="act('gpu')">Libertar a placa gráfica</button><button onclick="if(confirm('Pôr o portátil a dormir?'))act('dormir')">Pôr a dormir</button></div>
+<div class="c"><div class="r"><button onclick="act('testar-exaustivo')">Correr testes exaustivos</button><span class="m">testar_ia, testar_chrome, testar_cubo — vários minutos, um de cada vez</span></div><div id="tx" class="m"></div></div></main>
 <script>
 const k=new URLSearchParams(location.search).get('k')||'';const base=location.pathname.replace(/\/$/,'');
 async function load(){try{const r=await fetch(base+'/json?k='+encodeURIComponent(k));if(!r.ok)throw new Error(r.status);const j=await r.json();
@@ -4280,7 +4308,12 @@ async function ficheiros(){try{const r=await fetch(base+'/ficheiros?k='+encodeUR
 if(!g.length){e.textContent='Ainda não há ficheiros. Pede à IA para criar um (ex.: "cria o ficheiro snake.html").';return}
 e.innerHTML=g.map(x=>`<div style="margin:8px 0"><b>${esc(x.titulo)}</b> <span class="m">(${x.origem||'—'})</span>`+x.ficheiros.map(f=>{const u=base+'/ficheiro?k='+encodeURIComponent(k)+'&c='+encodeURIComponent(x.pasta)+'&n='+encodeURIComponent(f.nome);return `<div class="r"><a href="${u}" target="_blank" rel="noopener">${esc(f.nome)}</a><span class="m">${(f.tamanho/1024).toFixed(1)} KB</span><a class="m" style="margin-left:auto" href="${u}&dl=1">Descarregar</a></div>`}).join('')+'</div>').join('')}catch(e){document.getElementById('f').textContent='Sem ligação'}}
 function esc(t){return String(t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
-load();ficheiros();setInterval(load,15000);setInterval(ficheiros,20000);
+async function testesExaustivos(){try{const r=await fetch(base+'/testes-exaustivos?k='+encodeURIComponent(k));const j=await r.json();const e=document.getElementById('tx');
+if(!j.comecou){e.textContent='';return}
+let h=j.a_correr?`A correr (começou às ${j.comecou})…`:`${j.resumo||''} (acabou às ${j.acabou||'—'})`;
+for(const n of['testar_ia.py','testar_chrome.py','testar_cubo.py']){if(j[n])h+=`<div class="r"><span class="d" style="background:${j[n].ok?'var(--ok)':'var(--bad)'}"></span>${n}${j[n].ok?'':` <span class="m">${esc(j[n].saida.slice(-300))}</span>`}</div>`}
+e.innerHTML=h}catch(e){}}
+load();ficheiros();testesExaustivos();setInterval(load,15000);setInterval(ficheiros,20000);setInterval(testesExaustivos,8000);
 </script></body></html>"""
 
 
@@ -4999,6 +5032,14 @@ class ChaveDeAcesso:
         if path.rstrip("/").endswith("/estado/prova-revisao") and scope.get("method") == "GET":
             await self._resp(send, 200, json.dumps({"provas": _provas(), "versao": revisao.VERSAO_PROVA if revisao else 0, "a_medir": _a_rever.locked()}, ensure_ascii=False).encode())
             return
+        if path.rstrip("/").endswith("/estado/testes-exaustivos") and scope.get("method") == "GET":
+            try:
+                res = json.loads(TESTES_EXAUSTIVOS.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                res = {}
+            res["a_correr"] = _a_testar_exaustivo.locked()
+            await self._resp(send, 200, json.dumps(res, ensure_ascii=False).encode())
+            return
         if path.rstrip("/").endswith("/estado/passo") and scope.get("method") == "GET":
             cid = (query.get("c") or [""])[0]
             velha, nova = "telemovel-" + _slug(cid), "web-" + _slug("app-" + cid)
@@ -5170,6 +5211,12 @@ class ChaveDeAcesso:
                 elif a == "provar-revisao" and revisao:
                     threading.Thread(target=provar_revisao, daemon=True).start()
                     res = "A medir a revisao de codigo."
+                elif a == "testar-exaustivo":
+                    if _a_testar_exaustivo.locked():
+                        res = "Ja ha uma corrida destes testes a decorrer."
+                    else:
+                        threading.Thread(target=correr_testes_exaustivos, daemon=True).start()
+                        res = "A correr os testes exaustivos (testar_ia, testar_chrome, testar_cubo) — pode demorar varios minutos."
                 elif a == "pausar-revisao":
                     res = pausar_revisao()
                 elif a == "limpar" and espaco:

@@ -170,5 +170,17 @@ amao.mkdir(parents=True, exist_ok=True)
 passou, relatorio = S._correr_testes(amao)
 ok("testar_ia.py nao corre sozinho, so o resto da pasta", passou and "testar_ia" not in relatorio and "1 teste" in relatorio, relatorio)
 
+# botao "Correr testes exaustivos" do painel: corre so os 3 "a mao", um de cada vez, e fica em testes-exaustivos.json
+exaustivo_raiz = Path.home() / "exaustivo"
+(exaustivo_raiz / "testes").mkdir(parents=True, exist_ok=True)
+S.PASTA = exaustivo_raiz / "conectores"
+(exaustivo_raiz / "testes" / "testar_ia.py").write_text("print('TUDO CERTO')\n", encoding="utf-8")
+(exaustivo_raiz / "testes" / "testar_chrome.py").write_text("raise SystemExit('falhou de proposito')\n", encoding="utf-8")
+(exaustivo_raiz / "testes" / "testar_cubo.py").write_text("print('TUDO CERTO')\n", encoding="utf-8")
+S.TESTES_EXAUSTIVOS = Path(tempfile.mkdtemp()) / "testes-exaustivos.json"
+r = S.correr_testes_exaustivos()
+ok("corre so os 3 'a mao' e regista quem falhou", not r["a_correr"] and r["testar_ia.py"]["ok"] and not r["testar_chrome.py"]["ok"] and r["testar_cubo.py"]["ok"] and "testar_chrome.py" in r["resumo"], r)
+ok("fica gravado em testes-exaustivos.json", "testar_chrome.py" in S.TESTES_EXAUSTIVOS.read_text(encoding="utf-8"))
+
 print("\nTUDO CERTO" if not maus else f"\n{maus} FALHAS", flush=True)
 os._exit(1 if maus else 0)
