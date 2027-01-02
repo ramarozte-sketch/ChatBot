@@ -1385,6 +1385,21 @@ def _com_motor(texto: str) -> str:
     return _MOTOR.sub(lambda m: "" if "/*motor:cubo3d*/" in texto else "<script>\n" + js + "</script>", texto, count=1)
 
 
+def _testes_perto(p: Path) -> Path | None:
+    """Acha uma pasta 'testes' com testar_*.py perto do ficheiro mudado (ao lado, ou ate 3 pastas acima): so avisa quando ha mesmo testes para correr."""
+    if p.suffix.lower() != ".py" or "__pycache__" in p.parts or "testes" in p.parts:
+        return None
+    d = p.parent
+    for _ in range(4):
+        t = d / "testes"
+        if t.is_dir() and any(t.glob("testar_*.py")):
+            return t
+        if d.parent == d:
+            break
+        d = d.parent
+    return None
+
+
 def _editar_local(p: Path, alteracoes: list, tipo: str = "pc") -> str:
     """Troca excertos num ficheiro do portatil. Ou entram todas, ou nenhuma."""
     lista = [(str(a.get("procurar") or ""), str(a.get("substituir") or "")) for a in alteracoes or [] if isinstance(a, dict)]
@@ -1416,7 +1431,9 @@ def _editar_local(p: Path, alteracoes: list, tipo: str = "pc") -> str:
     p.with_name(p.name + (".anterior" if tipo == "ficheiros" else ".bak")).write_bytes(antes)
     p.write_bytes(final)
     _historico("pc", {"caminho": str(p)}, antes, final)
-    return f"Alterado: {p.name}, {len(lista)} troca(s), {len(t)} caracteres." + nota
+    pasta_testes = _testes_perto(p) if tipo == "pc" else None
+    nota_testes = f" A sintaxe esta certa, mas isso nao chega: corre os testes em {pasta_testes} (pc_executar, ex.: 'python testar_nome.py' em cada um) antes de dares isto como feito." if pasta_testes else ""
+    return f"Alterado: {p.name}, {len(lista)} troca(s), {len(t)} caracteres." + nota + nota_testes
 
 
 def _encolheu(antes: bytes | None, novo: str, nome: str) -> str:

@@ -133,5 +133,19 @@ ok("dentro de um zip, os dois ficam", z.read("p/a.txt") == b"UM\ndois\n" and z.r
 e = S.mcp._tool_manager._tools["github_editar"].parameters
 ok("o modelo so ve a lista", "procurar" not in e["properties"] and e["properties"]["alteracoes"]["type"] == "array" and e["required"] == ["repositorio", "alteracoes"], e)
 ok("sem nada para mudar explica", "vazio" in ed() or "faltou" in ed(), ed())
+
+# pc_editar num projeto com pasta "testes": lembra de correr os testes (a sintaxe certa nao chega para garantir que nada partiu)
+projetos = Path.home() / "Projetos"
+(projetos / "testes").mkdir(parents=True, exist_ok=True)
+(projetos / "testes" / "testar_algo.py").write_text("ok = True\n", encoding="utf-8")
+(projetos / "algo.py").write_text("def f():\n    return 1\n", encoding="utf-8")
+(projetos / "conectores").mkdir(exist_ok=True)
+(projetos / "conectores" / "servidor.py").write_text("x = 1\n", encoding="utf-8")
+r = S.pc_editar("algo.py", [{"procurar": "return 1", "substituir": "return 2"}])
+ok("lembra de correr os testes (pasta a seguir a um ficheiro)", r.startswith("Alterado") and str(projetos / "testes") in r and "corre os testes" in r, r)
+r = S.pc_editar("conectores/servidor.py", [{"procurar": "x = 1", "substituir": "x = 2"}])
+ok("lembra tambem numa sub-pasta", r.startswith("Alterado") and str(projetos / "testes") in r, r)
+r = S.pc_editar("testes/testar_algo.py", [{"procurar": "ok = True", "substituir": "ok = False"}])
+ok("editar o proprio ficheiro de teste nao se lembra a si mesmo", r.startswith("Alterado") and "corre os testes" not in r, r)
 print("\nTUDO CERTO" if not maus else f"\n{maus} FALHAS", flush=True)
 os._exit(1 if maus else 0)
