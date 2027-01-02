@@ -596,7 +596,7 @@ def _ler_repo(repo: str, caminho: str, ref: str = "") -> tuple:
 def _verificar_codigo(caminho: str, antes: bytes, novo: str) -> tuple:
     """(recusar, nota). So recusa o que estraga: um ficheiro que ja estava partido pode ser arranjado aos poucos."""
     nav = getattr(pessoal, "navegador", None)
-    if revisao and caminho.lower().endswith((".xml", ".json")):
+    if revisao and caminho.lower().endswith((".xml", ".json", ".py")):
         partido = lambda t: next((a["texto"] for a in revisao._escrita({caminho: t}, None)), "")
         e = partido(novo)
         if e and not (antes and partido(antes.decode("utf-8", "replace"))):

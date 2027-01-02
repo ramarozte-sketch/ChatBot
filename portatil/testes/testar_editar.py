@@ -73,7 +73,7 @@ S._gh = gh
 S._gh_bytes = lambda r, p, ref="": FI[p] if p in FI else (_ for _ in ()).throw(RuntimeError("GitHub 404"))
 S._contexto_conversa = lambda: ("c", "Jogo", "app")
 S.FICHEIROS_DIR = Path(tempfile.mkdtemp())
-A, B = "app/src/main/assets/a.js", "app/src/main/java/B.kt"
+A, B, C = "app/src/main/assets/a.js", "app/src/main/java/B.kt", "portatil/x.py"
 
 
 def limpo():
@@ -82,6 +82,7 @@ def limpo():
     S._POR_ESCREVER.clear()
     FI[A] = b"let a = 1;\r\nlet b = 2;\r\nlet c = 3;\r\n"
     FI[B] = "class B {\n    val é = 1\n    val z = 2\n}\n".encode()
+    FI[C] = b"def f():\n    return 1\n"
 
 
 def ed(*al, **k):
@@ -115,6 +116,11 @@ ok("a forma antiga continua a servir", b"z = 4" in FI[B], r)
 limpo()
 r = ed((A, "let a = 1;", "let a = (1;"), (A, "let b = 2;", "let b = 3;"))
 ok("codigo partido nao entra" if S.pessoal and getattr(S.pessoal, "navegador", None) else "sem Chrome nao se verifica o JavaScript", not commits or "Commit" in r, r)
+limpo()
+r = ed((C, "return 1", "return 1\n  x=2"))
+ok("python partido nao entra", not commits and "NAO gravei" in r and "erro de escrita em Python" in r, (r, FI[C]))
+r = ed((C, "return 1", "return 2"))
+ok("python bom entra", len(commits) == 1 and FI[C] == b"def f():\n    return 2\n", (r, FI[C]))
 b = io.BytesIO()
 with zipfile.ZipFile(b, "w") as z:
     z.writestr("p/a.txt", "um\ndois\n")
