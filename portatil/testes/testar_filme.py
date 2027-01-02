@@ -93,6 +93,12 @@ taref['falha']=0; r=pede('continua','web-app-c2'); ok('continua: so as que falta
 r=pede(TXT,'web-app-c7',True); n0=len(list(V.glob('filme-*/filme.json')))
 r=pede('cria mais duas cenas','web-app-c7'); j=M._ultimo_filme('web-app-c7',[])
 ok('"mais duas cenas" continua o filme existente, nao comeca outro',len(list(V.glob('filme-*/filme.json')))==n0 and len(j['cenas'])==5 and j['cenas'][3]['segue'] and j['cenas'][4]['segue'] and len(feitos)==2,(len(feitos),j.get('cenas'),r[-400:]))
+# pedido aberto, sem numero de cena nem "mais N cenas" ("adiciona uma cena de X", "continua a historia com Y"): tambem continua o mesmo filme
+r=pede(TXT,'web-app-c8',True); n0=len(list(V.glob('filme-*/filme.json')))
+r=pede('adiciona uma cena de uma tempestade','web-app-c8'); j=M._ultimo_filme('web-app-c8',[])
+ok('pedido aberto ("adiciona uma cena de...") continua o filme existente',len(list(V.glob('filme-*/filme.json')))==n0 and len(j['cenas'])==4 and j['cenas'][3]['segue'] and len(feitos)==1,(len(feitos),j.get('cenas'),r[-400:]))
+r=pede('continua a história com um final feliz','web-app-c8'); j=M._ultimo_filme('web-app-c8',[])
+ok('pedido aberto ("continua a historia com...") tambem continua, nao so "continua" sozinho',len(list(V.glob('filme-*/filme.json')))==n0 and len(j['cenas'])==5 and j['cenas'][4]['segue'] and len(feitos)==1,(len(feitos),j.get('cenas'),r[-400:]))
 # a ligacao cai a meio: o filme continua, e a mesma mensagem outra vez nao comeca outro
 async def cai():
     feitos.clear(); g=M._em_fundo(M.Pipe()._pipe_sync,{'model':'ia_local_media.video','messages':[{'role':'user','content':TXT}]},'web-app-c3'); t=''

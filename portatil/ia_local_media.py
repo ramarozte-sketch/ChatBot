@@ -1425,7 +1425,8 @@ def _segue_filme(pedido: str, msgs: list) -> bool:
     """Depois de um filme nesta conversa: "refaz a cena 2", "continua", "tira a cena 3", "para o filme"."""
     ant = next((m for m in reversed(msgs) if m.get("role") == "assistant"), {})
     return bool(re.search(r"\bfilme-\d{8}-\d{6}\b", _DATA_URI.sub("", _texto(ant)))) and len(pedido) < 1500 and bool(
-        _PARAR_FILME.match(pedido) or _CONTINUAR_FILME.match(pedido) or _TIRAR_CENA.search(pedido) or _REFAZER_CENA.search(pedido) or _MAIS_CENAS.search(pedido) or _cenas(pedido)[1])
+        _PARAR_FILME.match(pedido) or _CONTINUAR_FILME.match(pedido) or _TIRAR_CENA.search(pedido) or _REFAZER_CENA.search(pedido) or _MAIS_CENAS.search(pedido)
+        or _ACRESCENTA_LIVRE.match(pedido) or _cenas(pedido)[1])
 
 
 def _ajudante(cfg: dict) -> dict:
@@ -1791,18 +1792,23 @@ _REFAZER_CENA = re.compile(r"\b(refa[zç]\w*|repete\w*|faz\w*|muda\w*|altera\w*|
 # "cria mais duas cenas", sem dizer o que la vai: inventa-se a continuar a historia (ao contrario de "Cena 4: ...", que ja traz o texto)
 _NUM_PT = {"uma": 1, "um": 1, "dois": 2, "duas": 2, "tres": 3, "três": 3, "quatro": 4, "cinco": 5, "seis": 6}
 _MAIS_CENAS = re.compile(r"\bmais\s+(uma|um|dois|duas|tr[eê]s|quatro|cinco|seis|\d{1,2})\s*" + _NOME_CENA + r"s?\b", re.IGNORECASE)
+# Pedido aberto de continuacao/adicao, sem numero de cena nem "mais N cenas" ("adiciona uma cena de perseguicao",
+# "continua a historia com um final feliz", "mete mais acao"): o texto a seguir ao verbo e a direcao da cena nova,
+# em vez de se inventar as cegas. So conta quando _CONTINUAR_FILME nao apanhou a mensagem toda (senao e só "continua").
+_ACRESCENTA_LIVRE = re.compile(r"^\W*(continu\w*|acrescenta\w*|adiciona\w*|mete\w*|p[oõ]e\w*|inclui\w*|junta\w*)\b", re.IGNORECASE)
 
 
 def _numero_pt(s: str) -> int:
     return _NUM_PT.get(s.lower()) or (int(s) if s.isdigit() else 2)
 
 
-def _inventar_cenas(j: dict, n: int) -> list:
-    """O pedido nao diz o que acontece nas cenas novas: inventa-se a continuar a acao, no mesmo sitio, personagens e estilo."""
+def _inventar_cenas(j: dict, n: int, direcao: str = "") -> list:
+    """O pedido nao diz o que acontece nas cenas novas (ou diz em texto livre, em 'direcao'): inventa-se a continuar a acao, no mesmo sitio, personagens e estilo."""
     resumo = "\n".join(f"{c['n']}. {c['texto']}" for c in j["cenas"])
+    extra = f" The user asked for this direction for the new scene(s): {direcao.strip()!r}. Follow it, while keeping the same place, characters and style." if direcao.strip() else ""
     r = _perguntar("You continue a short AI-generated film made of separate clips. " + _PT_EN +
                    f" Given the look sheet and the scenes so far, invent exactly {n} new consecutive scene beats that continue the action, "
-                   "in the SAME place, characters and style. Reply in European Portuguese, one short beat per line (a simple action, under 20 words each), "
+                   "in the SAME place, characters and style." + extra + " Reply in European Portuguese, one short beat per line (a simple action, under 20 words each), "
                    "no numbering, no extra text, nothing else before or after.",
                    "LOOK SHEET: " + (j.get("ficha") or j.get("intro") or "nenhuma") + "\nCENAS ATE AGORA:\n" + resumo[-3000:], 260, 0.6)
     linhas = [re.sub(r"^\W+", "", l).strip() for l in r.splitlines() if l.strip()]
@@ -1810,16 +1816,16 @@ def _inventar_cenas(j: dict, n: int) -> list:
     return linhas
 
 
-def _mais_cenas(j: dict, n: int):
-    """Acrescenta n cenas novas, inventadas a continuar o filme, e volta a unir."""
+def _mais_cenas(j: dict, n: int, direcao: str = ""):
+    """Acrescenta n cenas novas, inventadas (ou guiadas por 'direcao') a continuar o filme, e volta a unir."""
     cenas = j["cenas"]
     n = max(0, min(n, _CENAS_MAX - len(cenas)))
     if n <= 0:
         yield f"O filme já tem o máximo de {_CENAS_MAX} cenas."
         return
-    for t in _inventar_cenas(j, n):
+    for t in _inventar_cenas(j, n, direcao):
         cenas.append({"n": len(cenas) + 1, "texto": t[:1200], "segue": True, "quadros": 121})
-    yield f"Vou imaginar e acrescentar {n} cena{'s' if n > 1 else ''}, a continuar o filme no mesmo estilo.\n\n*{j['pasta']}*\n\n"
+    yield f"Vou {'seguir essa ideia e ' if direcao.strip() else 'imaginar e '}acrescentar {n} cena{'s' if n > 1 else ''}, a continuar o filme no mesmo estilo.\n\n*{j['pasta']}*\n\n"
     yield from _arrancar_filme(j)
 
 
@@ -1843,7 +1849,9 @@ def _filme(pedido: str, msgs: list, body: dict, conversa: str, com_som: bool = F
     if _PARAR_FILME.match(pedido):
         return _parar_filme(a_correr)
     m, tira, mais = _REFAZER_CENA.search(pedido), _TIRAR_CENA.search(pedido), _MAIS_CENAS.search(pedido)
-    if not (cenas or m or tira or mais or _CONTINUAR_FILME.match(pedido)):
+    continua_cheio = _CONTINUAR_FILME.match(pedido)
+    livre = _ACRESCENTA_LIVRE.match(pedido) if not continua_cheio else None
+    if not (cenas or m or tira or mais or continua_cheio or livre):
         return simples()
     if a_correr:
         return _seguir_filme(j)
@@ -1856,6 +1864,8 @@ def _filme(pedido: str, msgs: list, body: dict, conversa: str, com_som: bool = F
     if m:
         texto = re.sub(r"\s+", " ", pedido[m.end():]).strip()
         return _mudar_filme(j, int(m[2]), {"texto": texto, "segue": int(m[2]) > 1 and not _CORTE.search(m[3] or ""), "quadros": 0}, True)
+    if livre:
+        return _mais_cenas(j, 1, re.sub(r"\s+", " ", pedido[livre.end():]).strip())
     if j.get("final") and all(c.get("f") for c in j["cenas"]) and (_FILMES / j["final"]).is_file() and not j["final"].startswith(j["pasta"] + "-parcial"):
         return _mostrar_filme(j)
     return _arrancar_filme(j)
