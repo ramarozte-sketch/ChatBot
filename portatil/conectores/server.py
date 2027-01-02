@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 import threading
 import wave
 from pathlib import Path
@@ -596,7 +597,7 @@ def _ler_repo(repo: str, caminho: str, ref: str = "") -> tuple:
 def _verificar_codigo(caminho: str, antes: bytes, novo: str) -> tuple:
     """(recusar, nota). So recusa o que estraga: um ficheiro que ja estava partido pode ser arranjado aos poucos."""
     nav = getattr(pessoal, "navegador", None)
-    if revisao and caminho.lower().endswith((".xml", ".json", ".py")):
+    if revisao and caminho.lower().endswith((".xml", ".json", ".py", ".kt", ".java")):
         partido = lambda t: next((a["texto"] for a in revisao._escrita({caminho: t}, None)), "")
         e = partido(novo)
         if e and not (antes and partido(antes.decode("utf-8", "replace"))):
@@ -1400,27 +1401,33 @@ def _testes_perto(p: Path) -> Path | None:
     return None
 
 
-def _correr_testes(pasta: Path, tempo_cada_s: int = 180) -> tuple:
-    """Corre todos os testar_*.py de uma pasta, um a um, num processo a parte. (passou, relatorio)."""
+def _correr_um_teste(f: Path, pasta: Path, tempo_cada_s: int) -> tuple:
+    """Corre um testar_*.py num processo a parte. (nome, ok, saida)."""
+    amb = {**os.environ, "PYTHONIOENCODING": "utf-8", "CI": "true"}
+    try:
+        extra: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {"start_new_session": True}
+        r = subprocess.run([sys.executable, str(f)], cwd=str(pasta), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                            stdin=subprocess.DEVNULL, timeout=tempo_cada_s, env=amb, text=True, errors="replace", **extra)
+        return f.name, r.returncode == 0, r.stdout or ""
+    except subprocess.TimeoutExpired as e:
+        return f.name, False, (e.output or "") + f"\n(parei: passou de {tempo_cada_s}s)"
+    except Exception as x:
+        return f.name, False, f"nao consegui correr: {x}"
+
+
+def _correr_testes(pasta: Path, tempo_cada_s: int = 180, paralelo: int = 4) -> tuple:
+    """Corre todos os testar_*.py de uma pasta em paralelo (nao usam o Ollama a serio, so CPU/IO). (passou, relatorio)."""
     ficheiros = sorted(pasta.glob("testar_*.py"))
     if not ficheiros:
         return True, ""
-    amb = {**os.environ, "PYTHONIOENCODING": "utf-8", "CI": "true"}
     falharam, pedacos = [], []
-    for f in ficheiros:
-        try:
-            extra: dict = {"creationflags": getattr(subprocess, "CREATE_NO_WINDOW", 0)} if os.name == "nt" else {"start_new_session": True}
-            r = subprocess.run([sys.executable, str(f)], cwd=str(pasta), stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                stdin=subprocess.DEVNULL, timeout=tempo_cada_s, env=amb, text=True, errors="replace", **extra)
-            ok, saida = r.returncode == 0, r.stdout or ""
-        except subprocess.TimeoutExpired as e:
-            ok, saida = False, (e.output or "") + f"\n(parei: passou de {tempo_cada_s}s)"
-        except Exception as x:
-            ok, saida = False, f"nao consegui correr: {x}"
-        if not ok:
-            falharam.append(f.name)
-            pedacos.append(f"--- {f.name} ---\n{_tapar(saida)[-1500:]}")
+    with ThreadPoolExecutor(max_workers=min(paralelo, len(ficheiros))) as executor:
+        for nome, ok, saida in executor.map(lambda f: _correr_um_teste(f, pasta, tempo_cada_s), ficheiros):
+            if not ok:
+                falharam.append(nome)
+                pedacos.append(f"--- {nome} ---\n{_tapar(saida)[-1500:]}")
     if falharam:
+        falharam.sort()
         return False, f"{len(falharam)} de {len(ficheiros)} testes falharam ({', '.join(falharam)}):\n" + "\n".join(pedacos)[-4000:]
     return True, f"{len(ficheiros)} teste{'s' if len(ficheiros) > 1 else ''} da pasta {pasta.name} passaram."
 

@@ -150,5 +150,17 @@ r = S.pc_editar("algo.py", [{"procurar": "return 2", "substituir": "return -1"}]
 ok("se os testes passarem a falhar, reverte e nao fica", r.startswith("NAO fica") and "testar_algo.py" in r and (projetos / "algo.py").read_text() == "def f():\n    return 2\n", (r, (projetos / "algo.py").read_text()))
 r = S.pc_editar("testes/testar_algo.py", [{"procurar": "TUDO CERTO", "substituir": "TUDO CERTO!"}])
 ok("editar o proprio ficheiro de teste nao se testa a si mesmo", r.startswith("Alterado") and "passaram" not in r, r)
+
+# os testes correm em paralelo, nao um a um (senao 6 testes de 1.5s cada demorariam ~9s, nao ~3s)
+import time
+paralelo = Path.home() / "paralelo" / "testes"
+paralelo.mkdir(parents=True, exist_ok=True)
+for i in range(6):
+    (paralelo / f"testar_p{i}.py").write_text("import time; time.sleep(1.5)\nprint('TUDO CERTO')\n", encoding="utf-8")
+t0 = time.time()
+passou, relatorio = S._correr_testes(paralelo)
+dt = time.time() - t0
+ok("6 testes de 1.5s correm em paralelo, nao em ~9s", passou and dt < 6, (dt, relatorio))
+
 print("\nTUDO CERTO" if not maus else f"\n{maus} FALHAS", flush=True)
 os._exit(1 if maus else 0)

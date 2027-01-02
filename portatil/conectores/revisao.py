@@ -94,6 +94,28 @@ def _binarios(ficheiros: dict) -> list:
             for c in ficheiros.get("//falsos") or []]
 
 
+_FECHA = {")": "(", "]": "[", "}": "{"}
+
+
+def _chavetas_desequilibradas(t: str):
+    """Verificacao leve, sem compilador Kotlin/Java: so apanha chavetas/parenteses/colchetes por fechar ou a mais,
+    fora de textos e comentarios. Nao e uma verificacao de sintaxe a serio (isso fica para a compilacao no GitHub),
+    so evita gastar minutos de CI com o erro mais estupido (um colchete a mais ou a menos)."""
+    limpo = _sem_comentarios(t)
+    pilha = []
+    for i, ch in enumerate(limpo):
+        if ch in "([{":
+            pilha.append((ch, i))
+        elif ch in ")]}":
+            if not pilha or pilha[-1][0] != _FECHA[ch]:
+                return _linha(t, i), f"'{ch}' sem o '{_FECHA[ch]}' correspondente antes"
+            pilha.pop()
+    if pilha:
+        ch, i = pilha[-1]
+        return _linha(t, i), f"'{ch}' nunca fecha"
+    return None
+
+
 def _escrita(ficheiros: dict, erros_js) -> list:
     ach = []
     for c, t in ficheiros.items():
@@ -119,6 +141,10 @@ def _escrita(ficheiros: dict, erros_js) -> list:
             e = erros_js(c, t)
             if e:
                 ach.append(_achado(c, 1, e, "js", True))
+        elif x.endswith((".kt", ".java")):
+            e = _chavetas_desequilibradas(t)
+            if e:
+                ach.append(_achado(c, e[0], f"chavetas/parenteses/colchetes por equilibrar: {e[1]}", "chavetas", True))
     return ach
 
 
